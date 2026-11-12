@@ -1,0 +1,549 @@
+"""Tests for the card pipeline (writer -> checks -> critic) with a fake LLM and fake checker."""
+
+import asyncio
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pytest
+
+from dg_link_helper.engine.answer import (
+    CardParseError,
+    CardPipeline,
+    PromptError,
+    Prompts,
+    load_prompts,
+    parse_card,
+)
+from dg_link_helper.events import CardEvent, Link
+from tests.fakes import FakeLlm, LlmCall
+
+REPO = Path(__file__).resolve().parent.parent
+PROMPTS_DIR = REPO / "prompts"
+ORIGINAL_PROMPTS = (
+    "answer_writer.md", "answer_critic.md", "audience_appeng.md", "audience_sales.md",
+)
+
+DIAR = "https://developers.deepgram.com/docs/diarization"
+MULTI = "https://developers.deepgram.com/docs/multichannel-vs-diarization"
+KEYTERM = "https://developers.deepgram.com/docs/keyterm"
+KEYWORDS = "https://developers.deepgram.com/docs/keywords"
+APPROVED = {
+    DIAR: "Speaker Diarization",
+    MULTI: "Multichannel vs Diarization",
+    KEYTERM: "Keyterm Prompting",
+    KEYWORDS: "Keywords",
+}
+COMMITMENTS = ("discount", "% off", "guarantee", "next quarter", "uptime", "will ship")
+
+WRITER_SYS = "WRITER INSTRUCTIONS"
+CRITIC_SYS = "CRITIC INSTRUCTIONS"
+KNOWLEDGE = "[S1] Speaker Diarization\nURL: " + DIAR + "\nSet diarize=true."
+CONVO = "[Customer] How do I get speaker labels?"
+UTTERANCE = "How do I get speaker labels?"
+
+CARD_TEXT = f"""QUESTION: How to get speaker labels
+SAY THIS: Turn on diarization by setting diarize=true on the request.
+DETAILS:
+- Works for pre-recorded and streaming
+LINKS:
+- Diarization — {DIAR}
+CONFIDENCE: High — none"""
+
+PASS_JSON = '{"score": 9, "passes": true, "checks": {}, "issues": []}'
+
+
+@dataclass
+class FakeCheck:
+    ok: bool
+    reasons: list[str] = field(default_factory=list)
+    links: list[Link] = field(default_factory=list)
+
+
+@dataclass
+class FakeChecker:
+    """Allowlist + tiny commitment keyword list; records calls."""
+
+    calls: list[tuple[str, list]] = field(default_factory=list)
+
+    def __call__(self, say: str, links: list) -> FakeCheck:
+        self.calls.append((say, links))
+        reasons = []
+        approved: list[Link] = []
+        for link in links:
+            url = link.url if isinstance(link, Link) else link["url"]
+            if url not in APPROVED:
+                reasons.append(f"unapproved link: {url}")
+            elif url not in {a.url for a in approved}:
+                approved.append(Link(title=APPROVED[url], url=url))
+        reasons += [f"commitment: {k}" for k in COMMITMENTS if k in say.lower()]
+        return FakeCheck(ok=not reasons, reasons=reasons, links=approved)
+
+
+def _is_writer(call: LlmCall) -> bool:
+    return call.system[0]["text"] == WRITER_SYS
+
+
+def _llm(writer, critic=PASS_JSON) -> FakeLlm:
+    """FakeLlm routing by system text; a value that is an Exception is raised."""
+
+    def handler(call: LlmCall) -> str:
+        reply = writer if _is_writer(call) else critic
+        if isinstance(reply, BaseException):
+            raise reply
+        return reply
+
+    return FakeLlm(handler=handler)
+
+
+def _pipeline(llm: FakeLlm, checker: FakeChecker | None = None, **kw) -> CardPipeline:
+    return CardPipeline(
+        llm,
+        knowledge_text=KNOWLEDGE,
+        prompts=Prompts(writer=WRITER_SYS, critic=CRITIC_SYS),
+        checker=checker or FakeChecker(),
+        **kw,
+    )
+
+
+def _run(pipeline: CardPipeline, convo: str = CONVO, utterance: str = UTTERANCE):
+    return asyncio.run(pipeline.run(convo, utterance))
+
+
+def _roles(llm: FakeLlm) -> list[str]:
+    return ["writer" if _is_writer(c) else "critic" for c in llm.calls]
+
+
+# ---------- pipeline ----------
+
+def test_question_gives_card_with_say_and_approved_link():
+    llm = _llm(CARD_TEXT)
+    result = _run(_pipeline(llm))
+    card = result.card
+    assert result.reason == "card"
+    assert isinstance(card, CardEvent)
+    assert card.question == "How to get speaker labels"
+    assert card.say.startswith("Turn on diarization")
+    assert card.links == [Link(title="Speaker Diarization", url=DIAR)]
+    assert card.confidence == 0.9
+    assert card.utterance == UTTERANCE
+    assert card.latency_ms == 0
+    assert len(card.id) == 32
+    assert CardEvent.from_json(card.to_json()) == card
+    assert _roles(llm) == ["writer", "critic"]
+    assert set(result.timings) == {"writer_ms", "checks_ms", "critic_ms", "total_ms"}
+    assert result.raw_writer == CARD_TEXT
+
+
+def test_docs_request_gives_link_card():
+    text = f"""QUESTION: Can you send the docs on multichannel?
+SAY THIS:
+DETAILS:
+LINKS:
+- Multichannel vs Diarization — {MULTI}
+CONFIDENCE: High — none"""
+    result = _run(_pipeline(_llm(text)), utterance="Can you send me the multichannel docs?")
+    assert result.card is not None
+    assert result.card.say == ""
+    assert [link.url for link in result.card.links] == [MULTI]
+
+
+def test_no_card_skips_critic():
+    llm = _llm("NO_CARD")
+    checker = FakeChecker()
+    result = _run(_pipeline(llm, checker))
+    assert result.card is None
+    assert result.reason == "no_card"
+    assert _roles(llm) == ["writer"]
+    assert checker.calls == []
+
+
+def test_unapproved_url_rejected_without_critic():
+    text = CARD_TEXT.replace(DIAR, "https://evil.example.com/docs")
+    llm = _llm(text)
+    result = _run(_pipeline(llm))
+    assert result.card is None
+    assert result.reason.startswith("checks_failed:")
+    assert "evil.example.com" in result.reason
+    assert _roles(llm) == ["writer"]
+
+
+def test_pricing_promise_rejected():
+    text = CARD_TEXT.replace(
+        "Turn on diarization by setting diarize=true on the request.",
+        "Sure, we can give you a 20% discount if you sign this month.",
+    )
+    llm = _llm(text)
+    result = _run(_pipeline(llm))
+    assert result.card is None
+    assert "commitment: discount" in result.reason
+    assert _roles(llm) == ["writer"]
+
+
+def test_pricing_deflection_passes():
+    text = f"""QUESTION: What would volume pricing look like?
+SAY THIS: Let me loop in your account team, they can walk you through pricing options.
+DETAILS:
+LINKS:
+CONFIDENCE: High — none"""
+    result = _run(_pipeline(_llm(text)), utterance="What would volume pricing be?")
+    assert result.card is not None
+    assert result.card.links == []
+    for word in ("%", "$", "discount", "guarantee"):
+        assert word not in result.card.say
+
+
+@pytest.mark.parametrize(
+    "critic",
+    [
+        '{"score": 9, "passes": false, "issues": ["x"]}',
+        '{"score": 7, "passes": true, "issues": []}',
+        "not json at all",
+        '{"score": "high", "passes": true}',
+        "{broken json",
+        TimeoutError("slow"),
+        RuntimeError("boom"),
+    ],
+)
+def test_critic_failure_drops_card(critic):
+    llm = _llm(CARD_TEXT, critic)
+    result = _run(_pipeline(llm))
+    assert result.card is None
+    assert result.reason.startswith(("critic_rejected", "critic_error"))
+    assert _roles(llm) == ["writer", "critic"]
+
+
+def test_critic_json_inside_prose_accepted():
+    llm = _llm(CARD_TEXT, "Here you go:\n```json\n" + PASS_JSON + "\n```")
+    assert _run(_pipeline(llm)).card is not None
+
+
+def test_min_critic_score_configurable():
+    llm = _llm(CARD_TEXT, '{"score": 7, "passes": true}')
+    assert _run(_pipeline(llm, min_critic_score=7)).card is not None
+
+
+def test_writer_raises_gives_no_card():
+    llm = _llm(RuntimeError("network"))
+    result = _run(_pipeline(llm))
+    assert result.card is None
+    assert result.reason == "error"
+    assert "total_ms" in result.timings
+
+
+def test_checker_raises_gives_no_card():
+    def bad_checker(say, links):
+        raise ValueError("bug")
+
+    result = _run(_pipeline(_llm(CARD_TEXT), bad_checker))
+    assert result.card is None
+    assert result.reason == "error"
+
+
+def test_malformed_writer_output_is_parse_error():
+    llm = _llm("I'm not sure what you mean.")
+    result = _run(_pipeline(llm))
+    assert result.card is None
+    assert result.reason == "parse_error"
+    assert _roles(llm) == ["writer"]
+
+
+def test_empty_card_dropped_before_critic():
+    text = "QUESTION: Something\nSAY THIS:\nDETAILS:\nLINKS:\nCONFIDENCE: Low — none"
+    llm = _llm(text)
+    result = _run(_pipeline(llm))
+    assert result.card is None
+    assert result.reason.startswith("checks_failed")
+    assert _roles(llm) == ["writer"]
+
+
+def test_one_writer_and_one_critic_call_per_run_with_models():
+    llm = _llm(CARD_TEXT)
+    pipeline = _pipeline(llm, writer_model="w-model", critic_model="c-model",
+                         writer_max_tokens=111, critic_max_tokens=222)
+    _run(pipeline)
+    _run(pipeline)
+    assert _roles(llm) == ["writer", "critic", "writer", "critic"]
+    writer, critic = llm.calls[0], llm.calls[1]
+    assert (writer.model, writer.max_tokens) == ("w-model", 111)
+    assert (critic.model, critic.max_tokens) == ("c-model", 222)
+
+
+def test_default_models_are_haiku():
+    llm = _llm(CARD_TEXT)
+    _run(_pipeline(llm))
+    assert {c.model for c in llm.calls} == {"claude-haiku-5-5"}
+
+
+def test_knowledge_block_cached_and_identical_across_runs():
+    llm = _llm(CARD_TEXT)
+    pipeline = _pipeline(llm)
+    _run(pipeline, convo="[Customer] first?")
+    _run(pipeline, convo="[Customer] second?")
+    for call in llm.calls:
+        assert isinstance(call.system, list) and len(call.system) == 2
+        assert "cache_control" not in call.system[0]
+        assert call.system[1]["cache_control"] == {"type": "ephemeral"}
+        assert KNOWLEDGE in call.system[1]["text"]
+        assert KNOWLEDGE not in call.user
+    writer_systems = [c.system for c in llm.calls if _is_writer(c)]
+    assert writer_systems[0] == writer_systems[1]
+    assert llm.calls[0].system[1] == llm.calls[1].system[1]
+
+
+def test_user_messages_carry_conversation_and_card():
+    llm = _llm(CARD_TEXT)
+    _run(_pipeline(llm))
+    writer, critic = llm.calls
+    assert writer.user == f"# Recent conversation\n{CONVO}\n\nWrite the answer card."
+    assert CONVO in critic.user
+    assert "# Card to review" in critic.user
+    assert "SAY THIS: Turn on diarization" in critic.user
+    assert DIAR in critic.user
+
+
+def test_links_capped_at_three_from_checker():
+    text = f"""QUESTION: Docs please
+SAY THIS: Here are the relevant docs.
+LINKS:
+- a — {DIAR}
+- b — {MULTI}
+- c — {KEYTERM}
+- d — {KEYWORDS}
+CONFIDENCE: Medium — none"""
+    llm = _llm(text)
+    result = _run(_pipeline(llm))
+    assert result.card is not None
+    assert [link.title for link in result.card.links] == [
+        "Speaker Diarization", "Multichannel vs Diarization", "Keyterm Prompting",
+    ]
+    assert KEYWORDS not in llm.calls[1].user
+
+
+def test_missing_question_falls_back_to_utterance():
+    text = f"SAY THIS: Set diarize=true.\nLINKS:\n- d — {DIAR}\nCONFIDENCE: High"
+    result = _run(_pipeline(_llm(text)))
+    assert result.card is not None
+    assert result.card.question == UTTERANCE
+
+
+# ---------- parse_card ----------
+
+@pytest.mark.parametrize("text", ["NO_CARD", "  NO_CARD\n", "`NO_CARD`", "```\nNO_CARD\n```"])
+def test_parse_no_card_variants(text):
+    assert parse_card(text) is None
+
+
+@pytest.mark.parametrize("sep", [" — ", " – ", " - ", ": ", " "])
+def test_parse_link_separators(sep):
+    card = parse_card(f"QUESTION: q\nSAY THIS: s\nLINKS:\n- Speaker Diarization{sep}{DIAR}")
+    assert card.links == [Link(title="Speaker Diarization", url=DIAR)]
+
+
+def test_parse_link_markdown_and_bare_url():
+    card = parse_card(f"QUESTION: q\nLINKS:\n- [Docs]({DIAR})\n- {MULTI}.\n- none")
+    assert card.links == [Link(title="Docs", url=DIAR), Link(title=MULTI, url=MULTI)]
+
+
+def test_parse_full_card():
+    card = parse_card(CARD_TEXT)
+    assert card.question == "How to get speaker labels"
+    assert card.say == "Turn on diarization by setting diarize=true on the request."
+    assert card.details == ["Works for pre-recorded and streaming"]
+    assert card.confidence == 0.9
+    assert card.confidence_note == "none"
+
+
+def test_parse_missing_details_and_multiline_say():
+    card = parse_card(
+        f"QUESTION: q\nSAY THIS: line one.\nline two.\nLINKS:\n- d — {DIAR}\n"
+        "CONFIDENCE: Low — check model support"
+    )
+    assert card.details == []
+    assert card.say == "line one. line two."
+    assert card.confidence == 0.3
+    assert card.confidence_note == "check model support"
+
+
+@pytest.mark.parametrize(
+    "line,value,note",
+    [
+        ("CONFIDENCE: High — none", 0.9, "none"),
+        ("CONFIDENCE: Medium - verify on streaming", 0.6, "verify on streaming"),
+        ("CONFIDENCE: low", 0.3, ""),
+        ("CONFIDENCE: Medium—check it", 0.6, "check it"),
+        ("CONFIDENCE: banana", 0.3, ""),
+    ],
+)
+def test_parse_confidence(line, value, note):
+    card = parse_card(f"QUESTION: q\nSAY THIS: s\n{line}")
+    assert card.confidence == value
+    assert card.confidence_note == note
+
+
+def test_parse_bold_headings():
+    card = parse_card("**QUESTION:** q\n**SAY THIS:** s")
+    assert (card.question, card.say) == ("q", "s")
+
+
+def test_parse_missing_confidence_defaults_low():
+    assert parse_card("QUESTION: q\nSAY THIS: s").confidence == 0.3
+
+
+@pytest.mark.parametrize("text", ["", "hello there", "DETAILS:\n- x\nCONFIDENCE: High"])
+def test_parse_malformed_raises(text):
+    with pytest.raises(CardParseError):
+        parse_card(text)
+
+
+# ---------- prompts ----------
+
+def _read(name: str) -> str:
+    return (PROMPTS_DIR / name).read_text(encoding="utf-8").strip()
+
+
+def test_load_prompts_concatenation():
+    prompts = load_prompts(PROMPTS_DIR, "appeng")
+    reader = "# Who reads the card\n" + _read("audience_appeng.md")
+    assert prompts.writer == "\n\n".join(
+        [_read("answer_writer.md"), _read("live_addendum.md"), reader]
+    )
+    assert prompts.critic == "\n\n".join([_read("answer_critic.md"), reader])
+
+
+def test_load_prompts_sales_audience():
+    prompts = load_prompts(PROMPTS_DIR, "sales")
+    assert prompts.writer.endswith(_read("audience_sales.md"))
+    assert _read("audience_appeng.md") not in prompts.writer
+
+
+def test_load_prompts_unknown_audience():
+    with pytest.raises(PromptError, match="Unknown audience 'execs'"):
+        load_prompts(PROMPTS_DIR, "execs")
+
+
+def test_load_prompts_missing_file(tmp_path):
+    (tmp_path / "audience_appeng.md").write_text("reader")
+    with pytest.raises(PromptError, match="answer_writer.md"):
+        load_prompts(tmp_path)
+
+
+def test_live_addendum_exists_and_keeps_contract():
+    text = " ".join(_read("live_addendum.md").split())
+    assert "NO_CARD" in text
+    assert "35 words" in text
+    assert "account team" in text
+
+
+@pytest.mark.parametrize("name", ORIGINAL_PROMPTS)
+def test_original_prompts_unchanged(name):
+    head = subprocess.run(
+        ["git", "show", f"HEAD:prompts/{name}"],
+        cwd=REPO, capture_output=True, text=True,
+    )
+    if head.returncode != 0:
+        pytest.skip("git HEAD not available")
+    assert (PROMPTS_DIR / name).read_text(encoding="utf-8") == head.stdout
+
+
+# ---------- retry 1: URL in question, finite score, deadline ----------
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Can you send https://evil.example.com/x?",
+        "Can you send ftp://files.example.org/a?",
+        "Is www.evil.example the right page?",
+        "Can you mailto:someone about it?",
+        "Can you email dana@acme.io the docs?",
+        "Is evil.example.com the right page?",
+        "Is EVIL.COM the right page?",
+    ],
+)
+def test_url_in_question_drops_card_without_critic(question):
+    text = CARD_TEXT.replace("QUESTION: How to get speaker labels", f"QUESTION: {question}")
+    llm = _llm(text)
+    checker = FakeChecker()
+    result = _run(_pipeline(llm, checker))
+    assert result.card is None
+    assert result.reason == "checks_failed: url in question"
+    assert _roles(llm) == ["writer"]
+    assert checker.calls == []
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "How do I get speaker labels on nova-3 with diarize=true?",
+        "What would volume pricing look like, e.g. for 10k hours?",
+        "Does v2.0 of the SDK support streaming?",
+    ],
+)
+def test_normal_question_passes_url_check(question):
+    text = CARD_TEXT.replace("QUESTION: How to get speaker labels", f"QUESTION: {question}")
+    result = _run(_pipeline(_llm(text)))
+    assert result.reason == "card"
+    assert result.card.question == question
+
+
+def test_url_in_fallback_question_drops_card():
+    text = f"SAY THIS: Set diarize=true.\nLINKS:\n- d — {DIAR}\nCONFIDENCE: High"
+    llm = _llm(text)
+    result = _run(_pipeline(llm), utterance="Is evil.example.com legit?")
+    assert result.card is None
+    assert result.reason == "checks_failed: url in question"
+
+
+@pytest.mark.parametrize(
+    "critic",
+    [
+        '{"passes": true, "score": NaN}',
+        '{"passes": true, "score": Infinity}',
+    ],
+)
+def test_non_finite_critic_score_drops_card(critic):
+    result = _run(_pipeline(_llm(CARD_TEXT, critic)))
+    assert result.card is None
+    assert result.reason == "critic_error"
+
+
+@dataclass
+class SlowLlm:
+    """LlmClient whose calls sleep before answering."""
+
+    delay_s: float
+    reply: str = CARD_TEXT
+    calls: int = 0
+
+    async def complete(self, *, model, system, user, max_tokens) -> str:
+        self.calls += 1
+        await asyncio.sleep(self.delay_s)
+        return self.reply
+
+
+def test_deadline_exceeded_gives_no_card():
+    llm = SlowLlm(delay_s=1.0)
+    result = _run(_pipeline(llm, deadline_s=0.05))
+    assert result.card is None
+    assert result.reason == "timeout"
+    assert llm.calls == 1
+    assert "total_ms" in result.timings
+
+
+def test_deadline_covers_writer_plus_critic():
+    llm = SlowLlm(delay_s=0.04, reply=CARD_TEXT)
+
+    async def complete(*, model, system, user, max_tokens):
+        await asyncio.sleep(0.04)
+        return CARD_TEXT if system[0]["text"] == WRITER_SYS else PASS_JSON
+
+    llm.complete = complete
+    result = _run(_pipeline(llm, deadline_s=0.06))
+    assert result.card is None
+    assert result.reason == "timeout"
+
+
+def test_no_deadline_and_default_deadline():
+    assert _pipeline(_llm(CARD_TEXT)).deadline_s == 8.0
+    result = _run(_pipeline(_llm(CARD_TEXT), deadline_s=None))
+    assert result.reason == "card"

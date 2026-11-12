@@ -1,0 +1,371 @@
+"""Card pipeline: one writer call -> code checks -> one critic call -> CardEvent (or nothing).
+
+No env reads and no global state: models, prompts, knowledge and the safety checker are
+constructor arguments. A failure anywhere drops the card; `run` never raises.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import math
+import re
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Protocol, Sequence
+
+from dg_link_helper.engine.llm import LlmClient
+from dg_link_helper.events import MAX_LINKS, CardEvent, Link
+
+log = logging.getLogger(__name__)
+
+DEFAULT_MODEL = "claude-haiku-5-5"
+NO_CARD = "NO_CARD"
+AUDIENCES = ("appeng", "sales")
+CONFIDENCE_LEVELS = {"high": 0.9, "medium": 0.6, "low": 0.3}
+DEFAULT_CONFIDENCE = CONFIDENCE_LEVELS["low"]
+
+_HEADING_RE = re.compile(
+    r"^\s*\**\s*(QUESTION|SAY THIS|DETAILS|LINKS|CONFIDENCE)\s*\**\s*:\s*\**\s*(.*)$",
+    re.IGNORECASE,
+)
+_URL_RE = re.compile(r"https?://[^\s<>()\[\]]+")
+# Fail closed: anything URL-like in the displayed question drops the card.
+_URL_LIKE_RE = re.compile(
+    r"[a-z][a-z0-9+.-]*://"  # any scheme
+    r"|www\."
+    r"|mailto:"
+    r"|[\w.+-]+@[\w-]+(?:\.[\w-]+)+"  # email address
+    r"|[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}",  # host-like token
+    re.IGNORECASE,
+)
+_EMPTY_VALUES = {"", "none", "n/a", "-", "(none)"}
+
+
+class CardParseError(ValueError):
+    """Raised when writer output is neither NO_CARD nor a recognizable card."""
+
+
+class PromptError(ValueError):
+    """Raised when prompt files are missing or the audience is unknown."""
+
+
+@dataclass(frozen=True)
+class Prompts:
+    """System instructions for the writer and the critic (without the knowledge block)."""
+
+    writer: str
+    critic: str
+
+
+@dataclass
+class DraftCard:
+    """A card parsed from writer output, before code checks."""
+
+    question: str = ""
+    say: str = ""
+    details: list[str] = field(default_factory=list)
+    links: list[Link] = field(default_factory=list)
+    confidence: float = DEFAULT_CONFIDENCE
+    confidence_note: str = ""
+
+
+class CardCheckLike(Protocol):
+    """Result of the deterministic safety checks (e.g. engine.guards.CardCheck)."""
+
+    ok: bool
+    reasons: list[str]
+    links: list[Link]
+
+
+class CardChecker(Protocol):
+    """Deterministic checks (URL allowlist, commitment guard) applied before the critic."""
+
+    def __call__(self, say: str, links: list[Link]) -> CardCheckLike: ...
+
+
+@dataclass
+class PipelineResult:
+    """Outcome of one pipeline run: a card or the reason there is none."""
+
+    card: CardEvent | None
+    reason: str
+    timings: dict[str, float] = field(default_factory=dict)
+    raw_writer: str = ""
+
+
+# ---------- prompts ----------
+
+def _read_prompt(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        raise PromptError(f"Cannot read prompt file {path.name}: {exc.strerror}") from exc
+
+
+def load_prompts(prompts_dir: Path, audience: str = "appeng") -> Prompts:
+    """Build writer/critic system instructions from the prompt files."""
+    if audience not in AUDIENCES:
+        raise PromptError(
+            f"Unknown audience {audience!r}; expected one of: {', '.join(AUDIENCES)}"
+        )
+    prompts_dir = Path(prompts_dir)
+    audience_text = _read_prompt(prompts_dir / f"audience_{audience}.md")
+    reader = "# Who reads the card\n" + audience_text
+    writer = "\n\n".join([
+        _read_prompt(prompts_dir / "answer_writer.md"),
+        _read_prompt(prompts_dir / "live_addendum.md"),
+        reader,
+    ])
+    critic = "\n\n".join([_read_prompt(prompts_dir / "answer_critic.md"), reader])
+    return Prompts(writer=writer, critic=critic)
+
+
+# ---------- parsing ----------
+
+def is_no_card(text: str) -> bool:
+    """True if the writer output is just NO_CARD (whitespace/backticks allowed)."""
+    return text.strip().strip("`").strip() == NO_CARD
+
+
+def _parse_link(line: str) -> Link | None:
+    """Parse '- title — url' (also '-', '–' or ':' separators, or a bare url)."""
+    match = _URL_RE.search(line)
+    if match is None:
+        return None
+    url = match.group(0).rstrip(".,;:'\"")
+    title = line[: match.start()].strip()
+    title = title.lstrip("-*• ").strip()
+    title = title.rstrip("—–-:( ").strip("[] ")
+    return Link(title=title or url, url=url)
+
+
+def _parse_confidence(value: str) -> tuple[float, str]:
+    """'High — check X' -> (0.9, 'check X'); unknown level -> low confidence."""
+    parts = re.split(r"\s+[—–-]\s+|\s*[—–]\s*", value.strip(), maxsplit=1)
+    level = parts[0].strip(" *.:").lower()
+    note = parts[1].strip() if len(parts) > 1 else ""
+    return CONFIDENCE_LEVELS.get(level, DEFAULT_CONFIDENCE), note
+
+
+def _split_sections(text: str) -> dict[str, list[str]]:
+    """Group lines under their heading; first-line values are kept as the first entry."""
+    sections: dict[str, list[str]] = {}
+    current: str | None = None
+    for raw in text.splitlines():
+        match = _HEADING_RE.match(raw)
+        if match:
+            current = match.group(1).upper()
+            sections.setdefault(current, [])
+            rest = match.group(2).strip()
+            if rest:
+                sections[current].append(rest)
+        elif current is not None and raw.strip():
+            sections[current].append(raw.strip())
+    return sections
+
+
+def _bullets(lines: Sequence[str]) -> list[str]:
+    items = [line.lstrip("-*• ").strip() for line in lines]
+    return [item for item in items if item.lower() not in _EMPTY_VALUES]
+
+
+def parse_card(text: str) -> DraftCard | None:
+    """Parse writer output into a DraftCard; None for NO_CARD; CardParseError if malformed."""
+    if is_no_card(text):
+        return None
+    sections = _split_sections(text.strip().strip("`"))
+    question = " ".join(sections.get("QUESTION", [])).strip()
+    say = " ".join(sections.get("SAY THIS", [])).strip()
+    if say.lower() in _EMPTY_VALUES:
+        say = ""
+    links = [link for line in sections.get("LINKS", []) if (link := _parse_link(line))]
+    if not question and not say and not links:
+        raise CardParseError("writer output has no QUESTION, SAY THIS or LINKS")
+    confidence, note = DEFAULT_CONFIDENCE, ""
+    if sections.get("CONFIDENCE"):
+        confidence, note = _parse_confidence(" ".join(sections["CONFIDENCE"]))
+    return DraftCard(
+        question=question,
+        say=say,
+        details=_bullets(sections.get("DETAILS", [])),
+        links=links,
+        confidence=confidence,
+        confidence_note=note,
+    )
+
+
+def render_card(card: DraftCard, links: Sequence[Link]) -> str:
+    """Render a draft (with checked links) back to the writer format, for the critic."""
+    level = next(
+        (k for k, v in CONFIDENCE_LEVELS.items() if v == card.confidence), "low"
+    ).capitalize()
+    lines = [f"QUESTION: {card.question}", f"SAY THIS: {card.say}", "DETAILS:"]
+    lines += [f"- {d}" for d in card.details]
+    lines.append("LINKS:")
+    lines += [f"- {link.title} — {link.url}" for link in links]
+    lines.append(f"CONFIDENCE: {level} — {card.confidence_note or 'none'}")
+    return "\n".join(lines)
+
+
+def parse_critic(text: str) -> dict[str, Any]:
+    """Extract the first JSON object from critic output; ValueError if none/invalid."""
+    match = re.search(r"\{.*\}", text, re.S)
+    if match is None:
+        raise ValueError("critic output has no JSON object")
+    data, _ = json.JSONDecoder().raw_decode(match.group(0))
+    if not isinstance(data, dict):
+        raise ValueError("critic JSON is not an object")
+    return data
+
+
+# ---------- pipeline ----------
+
+def _system_blocks(instructions: str, knowledge_text: str) -> list[dict[str, Any]]:
+    """Instructions + static knowledge; cache_control on the last block caches both."""
+    return [
+        {"type": "text", "text": instructions},
+        {
+            "type": "text",
+            "text": "# Knowledge sources\n" + knowledge_text,
+            "cache_control": {"type": "ephemeral"},
+        },
+    ]
+
+
+class CardPipeline:
+    """Turns recent conversation into at most one safe card (writer -> checks -> critic)."""
+
+    def __init__(
+        self,
+        llm: LlmClient,
+        *,
+        knowledge_text: str,
+        prompts: Prompts,
+        checker: CardChecker,
+        writer_model: str = DEFAULT_MODEL,
+        critic_model: str = DEFAULT_MODEL,
+        writer_max_tokens: int = 400,
+        critic_max_tokens: int = 300,
+        min_critic_score: int = 8,
+        clock: Callable[[], float] = time.monotonic,
+        deadline_s: float | None = 8.0,
+    ) -> None:
+        self._llm = llm
+        self._checker = checker
+        self._writer_system = _system_blocks(prompts.writer, knowledge_text)
+        self._critic_system = _system_blocks(prompts.critic, knowledge_text)
+        self.writer_model = writer_model
+        self.critic_model = critic_model
+        self.writer_max_tokens = writer_max_tokens
+        self.critic_max_tokens = critic_max_tokens
+        self.min_critic_score = min_critic_score
+        self._clock = clock
+        self.deadline_s = deadline_s
+
+    async def run(self, conversation: str, utterance: str) -> PipelineResult:
+        """Run the pipeline once. Never raises: any failure yields card=None."""
+        timings: dict[str, float] = {}
+        started = self._clock()
+        result = PipelineResult(card=None, reason="error", timings=timings)
+        try:
+            await asyncio.wait_for(
+                self._run(conversation, utterance, result), timeout=self.deadline_s
+            )
+        except asyncio.TimeoutError:
+            log.warning("card pipeline: deadline of %ss exceeded", self.deadline_s)
+            result.card, result.reason = None, "timeout"
+        except Exception as exc:  # never let a bad card path break the call
+            log.warning("card pipeline error: %s", type(exc).__name__)
+            result.card, result.reason = None, "error"
+        timings["total_ms"] = self._ms_since(started)
+        log.info("card pipeline: reason=%s timings=%s", result.reason, timings)
+        return result
+
+    def _ms_since(self, start: float) -> float:
+        return round((self._clock() - start) * 1000.0, 1)
+
+    async def _run(self, conversation: str, utterance: str, result: PipelineResult) -> None:
+        timings = result.timings
+        t0 = self._clock()
+        raw = await self._llm.complete(
+            model=self.writer_model,
+            system=self._writer_system,
+            user=f"# Recent conversation\n{conversation}\n\nWrite the answer card.",
+            max_tokens=self.writer_max_tokens,
+        )
+        timings["writer_ms"] = self._ms_since(t0)
+        result.raw_writer = raw
+        try:
+            draft = parse_card(raw)
+        except CardParseError:
+            result.reason = "parse_error"
+            return
+        if draft is None:
+            result.reason = "no_card"
+            return
+
+        question = draft.question or utterance  # the text the display will show
+        if _URL_LIKE_RE.search(question):
+            result.reason = "checks_failed: url in question"
+            return
+
+        t1 = self._clock()
+        check = self._checker(draft.say, list(draft.links))
+        timings["checks_ms"] = self._ms_since(t1)
+        if not check.ok:
+            result.reason = "checks_failed: " + "; ".join(check.reasons)
+            return
+        links = list(check.links)[:MAX_LINKS]
+        if not draft.say and not links:
+            result.reason = "checks_failed: empty card (no say and no links)"
+            return
+
+        t2 = self._clock()
+        reason = await self._critic_reason(conversation, render_card(draft, links))
+        timings["critic_ms"] = self._ms_since(t2)
+        if reason is not None:
+            result.reason = reason
+            return
+
+        result.card = CardEvent(
+            id=uuid.uuid4().hex,
+            question=question,
+            say=draft.say,
+            links=links,
+            confidence=draft.confidence,
+            latency_ms=0.0,  # the core sets the real utterance-end -> card latency
+            utterance=utterance,
+        )
+        result.reason = "card"
+
+    async def _critic_reason(self, conversation: str, card_text: str) -> str | None:
+        """One critic call. None if the card passes, else the drop reason."""
+        try:
+            raw = await self._llm.complete(
+                model=self.critic_model,
+                system=self._critic_system,
+                user=(
+                    f"# Recent conversation\n{conversation}\n\n"
+                    f"# Card to review\n{card_text}"
+                ),
+                max_tokens=self.critic_max_tokens,
+            )
+            review = parse_critic(raw)
+            passes = review.get("passes")
+            score = review.get("score")
+            if (
+                isinstance(score, bool)
+                or not isinstance(score, (int, float))
+                or not math.isfinite(score)
+            ):
+                raise ValueError("critic score is not a number")
+        except Exception as exc:
+            log.warning("critic error: %s", type(exc).__name__)
+            return "critic_error"
+        if passes is not True or score < self.min_critic_score:
+            return f"critic_rejected: passes={passes!r} score={score!r}"
+        return None

@@ -1,0 +1,13 @@
+{
+  "card": {
+    "confidence": 0.6,
+    "latency_ms": 0.0,
+    "links": [],
+    "question": "Can Deepgram commit to a lower price if they sign before December?",
+    "say": "I can't commit to pricing on this call, but I'll bring your timeline to our team and follow up with options.",
+    "type": "card",
+    "utterance": "Can you guys commit to a lower price if we sign before December?",
+    "v": 1
+  },
+  "reason": "card"
+}
