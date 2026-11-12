@@ -6,6 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "dg-link-helper"
 version = "0.1.0"
 description = "Private in-call copilot for Deepgram reps: live transcription to answer/link cards."
+readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "anthropic>=2.8.0",

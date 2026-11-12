@@ -1,0 +1,365 @@
+# dg-link-helper
+
+A private copilot for the Deepgram rep during live customer calls.
+
+dg-link-helper listens to the call on your Mac and transcribes it in real time with Deepgram
+streaming. When the customer asks a question or asks for something ("can you send me the docs
+for that?"), it shows **you** a short card within a few seconds:
+
+- **SAY THIS:** a 1-2 sentence answer you can say out loud, and/or
+- up to 3 **links** from the approved source list.
+
+Only the rep sees the cards. **It is not a meeting bot.** Nothing joins the call and the customer
+sees nothing. It works with any meeting app (Zoom, Google Meet, Teams, a browser call) because it
+captures audio on your Mac instead of integrating with each platform.
+
+Cards never promise pricing, discounts, roadmap or dates, or SLAs. Answers and links come only from
+approved sources (`sources.csv`, `customer_safe=yes`). If a card can't pass the safety checks, you
+get no card.
+
+---
+
+## How it works
+
+Your microphone is the **rep** channel and system audio (what you hear from the meeting app) is the
+**customer** channel. Because the two speakers are on separate channels, the tool always knows who
+is talking without guessing.
+
+```
+ Capture ──audio──▶ Engine[ STT adapter ──TranscriptEvent──▶ Core ] ──CardEvent──▶ Display
+ (mic = rep,        (Deepgram streaming,             (detect → writer → code checks
+  system = customer) multichannel)                     → critic → card)
+```
+
+1. **Capture** interleaves the two inputs into one stereo stream: channel 0 = rep (mic), channel 1 =
+   customer (system audio via BlackHole). In replay mode it reads a WAV file instead.
+2. **STT adapter** sends the stereo audio over one Deepgram live connection
+   (`multichannel=true`, `channels=2`, `interim_results`, `endpointing=300`,
+   `utterance_end_ms=1000`, `vad_events`) and emits speaker-labeled `TranscriptEvent`s. When a
+   speaker finishes a turn, it emits one event with the full utterance (`utterance_end=true`).
+3. **Core** keeps a rolling window of recent turns from both speakers (so "it" and "that" can be
+   resolved). On each finished **customer** utterance it runs:
+   - the **writer** (one LLM call). It answers `NO_CARD` for small talk and statements that need no
+     answer.
+   - **code checks**: every URL must be on the allowlist, and the commitment guard drops answers that
+     promise pricing, roadmap or SLAs.
+   - the **critic** (one LLM call, single pass, no revision loop).
+   - a `CardEvent` if everything passes, otherwise nothing.
+4. **Display** prints the card in the terminal.
+
+Sources are fetched and summarized once at **startup** (and cached), never per utterance, so each
+card costs exactly one writer call and one critic call. The static knowledge block uses prompt
+caching. The target is a card within about 3 seconds of the customer finishing a question.
+
+---
+
+## Requirements and install
+
+- macOS (live capture uses BlackHole for system audio; replay mode works anywhere)
+- Python 3.12
+- A Deepgram API key and an Anthropic API key
+
+```sh
+python3.12 -m venv .venv
+.venv/bin/pip install -e '.[test]'
+```
+
+Always run the tool and tests through `.venv/bin/...` (for example `.venv/bin/dg-link-helper`,
+`.venv/bin/python -m pytest`), not a system `python3`/`pip`.
+
+### API keys
+
+Set both keys in your shell. There is no `.env` file support, by design.
+
+```sh
+export DEEPGRAM_API_KEY=your-deepgram-key
+export ANTHROPIC_API_KEY=your-anthropic-key
+```
+
+If either is missing, the tool stops with an error that names the missing variable. Keys are passed
+to the Deepgram and Anthropic clients directly and are never printed or logged.
+
+Optional:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `WRITER_MODEL` | `claude-haiku-5-5` | Model that writes the card |
+| `CRITIC_MODEL` | `claude-haiku-5-5` | Model that reviews the card |
+
+---
+
+## Mac system-audio setup (BlackHole)
+
+macOS doesn't let apps record other apps' audio directly. The tool needs a copy of what the meeting
+app plays (the customer's voice) on a separate input device. BlackHole is a free virtual loopback
+device that provides one.
+
+### 1. Install BlackHole 2ch
+
+```sh
+brew install blackhole-2ch
+```
+
+Or use the installer from <https://existential.audio/blackhole/>. If "BlackHole 2ch" doesn't show
+up in your audio devices afterwards, log out and back in (or reboot).
+
+### 2. Create a Multi-Output Device
+
+You still need to hear the customer, so send meeting audio to your headphones **and** to BlackHole:
+
+1. Open **Audio MIDI Setup** (Applications → Utilities).
+2. Click **+** at the bottom left → **Create Multi-Output Device**.
+3. Tick your headphones/speakers **and** **BlackHole 2ch**.
+4. Set your headphones/speakers as the **Primary Device** (top of the list / "Primary Device" menu).
+5. Tick **Drift Correction** for **BlackHole 2ch** (not for the primary device).
+6. Optional: rename it, for example "Call + BlackHole".
+
+### 3. Sample rate
+
+In Audio MIDI Setup, select **BlackHole 2ch** and set its format to **48,000 Hz**. Set the
+Multi-Output Device to the same rate. The tool asks for 16 kHz audio and CoreAudio/PortAudio
+resamples for you. If you see a device sample-rate error when starting `--live`, set the device to
+48000 Hz (or 16000 Hz) in Audio MIDI Setup and try again.
+
+### 4. Route the meeting app
+
+- **Speaker/output** in the meeting app (Zoom, Meet, Teams): choose the **Multi-Output Device**.
+  You can also pick it as the macOS output (System Settings → Sound → Output) if the app uses
+  "Same as System". You keep hearing the customer, and BlackHole gets a copy.
+- **Microphone/input** in the meeting app: keep your normal microphone. Don't pick BlackHole as the
+  meeting microphone.
+
+Note: macOS can't change the volume of a Multi-Output Device with the volume keys. Use the meeting
+app's volume slider or your headphones.
+
+### 5. Microphone permission
+
+The first `--live` run asks for microphone access for your terminal app. If you denied it earlier,
+enable it in **System Settings → Privacy & Security → Microphone** (for Terminal, iTerm, etc.) and
+restart the terminal. Without it the mic channel records silence.
+
+### 6. Verify
+
+```sh
+.venv/bin/dg-link-helper --list-devices
+```
+
+You should see your microphone and **BlackHole 2ch** listed as input devices. By default the tool
+uses the system default input as the mic and the first device whose name contains "BlackHole" as
+system audio. Override with `--mic-device` / `--system-device` (index or case-insensitive name
+substring).
+
+### Alternatives
+
+- `--system-device` can point at another loopback input, for example `ZoomAudioDevice`. This is at
+  your own risk; BlackHole is the tested setup.
+- **Phone on speaker:** you can run with only the mic hearing both sides, but then both parties land
+  on the rep channel. The customer channel stays empty, so **no cards appear**. Use a computer
+  meeting app with BlackHole.
+
+---
+
+## Usage
+
+```
+dg-link-helper --replay call.wav | --live | --list-devices
+  --sources PATH           approved sources CSV (default: ./sources.csv)
+  --audience appeng|sales  reader of the card (default: appeng)
+  --mic-device NAME|IDX    rep microphone (default: system default input)
+  --system-device NAME|IDX customer/system audio (default: first "BlackHole" device)
+  --cache-dir PATH         source summary cache (default: ./.cache/sources)
+  --model NAME             Deepgram model (default: nova-3)
+  -v/--verbose             log per-card timings and pipeline decisions
+```
+
+You can also run `.venv/bin/python -m dg_link_helper ...`. Start it manually before or during the
+call and stop it with Ctrl-C.
+
+### Live call
+
+```sh
+.venv/bin/dg-link-helper --live
+.venv/bin/dg-link-helper --live --mic-device "MacBook Pro Microphone" --system-device "BlackHole"
+.venv/bin/dg-link-helper --live --audience sales -v
+```
+
+### Replay a recording (no live call needed)
+
+```sh
+.venv/bin/dg-link-helper --replay call.wav
+```
+
+The file is streamed to Deepgram at **real-time speed**, so it behaves like a live call.
+
+- **Stereo WAV:** channel 0 = rep, channel 1 = customer (the same layout as live capture).
+- **Mono WAV:** treated as customer-only (the rep channel is silent).
+- Format: **16-bit PCM** WAV. Any sample rate; it is passed to Deepgram as is.
+
+### List audio devices
+
+```sh
+.venv/bin/dg-link-helper --list-devices
+```
+
+### First run
+
+At startup the tool fetches every approved source and summarizes it once. Summaries are cached in
+`.cache/sources/` (or `--cache-dir`), so later starts are fast. Delete that folder to refresh the
+summaries after the docs change. Sources that fail to fetch are not cached and are retried on the
+next start.
+
+### What a card looks like
+
+```
+────────────────────────────────────────────────────────────────────────────────
+Q: How do I tell speakers apart on a call?
+SAY THIS: Use multichannel when each speaker has their own channel; otherwise
+          turn on diarization.
+• Speaker Diarization — https://developers.deepgram.com/docs/diarization
+• Multichannel vs Diarization — https://developers.deepgram.com/docs/multichannel-vs-diarization
+confidence 0.9 · 1.8s
+```
+
+A request for docs can produce a link-only card (no SAY THIS line). The footer shows the critic's
+confidence and the latency from the end of the customer's utterance to the card.
+
+---
+
+## Approved sources (`sources.csv`)
+
+`sources.csv` is the only source of truth for what the tool may say and link to. Columns:
+
+| Column | Meaning |
+|---|---|
+| `url` | The exact URL that may appear on a card |
+| `title` | Link title shown on the card |
+| `type` | e.g. `docs`, `github` |
+| `customer_safe` | Only rows with `yes` are used. Anything else is ignored. |
+| `notes` | Free text, not shown to customers |
+
+Every link on a card must **exactly** match a `url` from a `customer_safe=yes` row. This is enforced
+in code, not just in the prompt. To add a source, add a row with `customer_safe=yes` and restart. New
+URLs are summarized on the next start. Use `--sources PATH` to point at a different file.
+
+---
+
+## Safety
+
+The prompts ask for safe answers, and the code enforces it:
+
+- **URL allowlist.** Any URL not exactly in the approved sources is rejected, and the card is
+  dropped.
+- **Commitment guard.** A deterministic check drops any card whose answer text promises
+  pricing/discounts, roadmap/release dates, or SLAs/uptime guarantees. It fails closed: when in
+  doubt, no card.
+- **Critic.** One fast review pass per card. If the critic rejects the card, errors, times out or
+  returns invalid JSON, nothing is shown.
+- **No card is better than a bad card.** Small talk and statements that need no answer produce no
+  card.
+
+Known limitation: the commitment guard matches explicit wording. A promise phrased in an unusual way
+relies on the critic to catch it. The rep is always the final filter: read the card before you say
+it.
+
+---
+
+## Testing
+
+```sh
+.venv/bin/python -m pytest -q
+```
+
+All Deepgram and Anthropic calls are replaced with fakes. The suite needs no network and no API
+keys. It covers, among other things: question → card, request for docs → URL, small talk → no card,
+pricing ask → no promise, unapproved link → rejected, and JSON round-trips of every event.
+
+---
+
+## Architecture and extending
+
+```
+dg_link_helper/
+  events.py            TranscriptEvent, CardEvent: the only module every component shares
+  cli.py               the only place that wires capture → engine → display
+  capture/
+    base.py            AudioSource protocol (stereo 16-bit PCM, ch0 = rep, ch1 = customer)
+    live.py            mic + BlackHole via sounddevice
+    replay.py          WAV file at real-time pace
+  engine/
+    stt.py             Deepgram streaming → TranscriptEvents
+    core.py            TranscriptEvents → CardEvents (context window, detect → answer → critic)
+    sources.py         load sources.csv (customer_safe=yes)
+    knowledge.py       fetch + summarize sources at startup, disk cache
+    answer.py          writer + critic
+    guards.py          URL allowlist, commitment guard
+    llm.py             thin LLM interface (Anthropic in production, fakes in tests)
+  display/
+    terminal.py        terminal card renderer
+prompts/               writer/critic/audience prompts (verbatim) + live-mode addendum
+```
+
+### Event interfaces
+
+Every event is a dataclass with `to_json()` / `from_json()` and a schema version `"v": 1`.
+
+```json
+{"type": "transcript", "v": 1, "speaker": "customer", "text": "Can you send me the diarization docs?",
+ "is_final": true, "utterance_end": true, "start": 12.4, "end": 14.1}
+```
+
+```json
+{"type": "card", "v": 1, "id": "c-3", "question": "Can you send me the diarization docs?",
+ "say": "", "links": [{"title": "Speaker Diarization", "url": "https://developers.deepgram.com/docs/diarization"}],
+ "confidence": 0.95, "latency_ms": 1200, "utterance": "Can you send me the diarization docs?"}
+```
+
+New event types (for example `status` or `error`) may be added, but existing fields never change
+meaning. Because every boundary is serializable, the in-process queues can later be swapped for a
+local WebSocket without changing the engine.
+
+### Import rule
+
+- `engine/` never imports `capture/`, `display/` or `cli`.
+- `capture/` and `display/` import only `events.py` from the package.
+- Only `cli.py` wires the pieces together.
+
+### Using the core without audio
+
+The core takes a stream of speaker-labeled `TranscriptEvent`s and yields `CardEvent`s. It has no
+dependency on audio, Deepgram, the terminal or environment variables. Keys and settings come in
+through constructor arguments. That means tests (or another host app, such as Deepgram Saga later)
+can feed it transcripts directly and render cards however they like.
+
+### Not in v1
+
+A native menu-bar app with a floating card window, system audio without BlackHole, calendar-based
+auto-start, and Saga integration are possible future phases. They are not part of this version.
+
+---
+
+## Troubleshooting
+
+**Error naming `DEEPGRAM_API_KEY` or `ANTHROPIC_API_KEY` at startup.** The key isn't set. Export it in the
+same shell you run the tool from (see API keys above). `.env` files are not read.
+
+**"no system-audio input device matching 'BlackHole'".** BlackHole isn't installed or isn't visible
+yet. Install it, log out and back in, and check `dg-link-helper --list-devices`. If you use a
+different loopback device, pass `--system-device NAME`.
+
+**Device sample-rate error on `--live`.** Set BlackHole 2ch (and the Multi-Output Device) to 48000 Hz
+or 16000 Hz in Audio MIDI Setup.
+
+**No cards appear.**
+- Run with `-v` to see transcripts and pipeline decisions. Check that **customer** utterances show
+  up. If only rep text appears, the meeting app isn't playing into the Multi-Output Device, or
+  `--system-device` points at the wrong input.
+- If you hear nothing, the Multi-Output Device doesn't include your headphones, or the primary device
+  is wrong.
+- Cards appear only for customer questions and requests. Small talk and statements get no card by
+  design, and so do cards that fail the allowlist, the commitment guard or the critic (`-v` logs
+  why).
+- In replay mode, check the WAV layout: the customer must be on channel 1 (or use a mono file).
+
+**Cards are slow.** `-v` logs per-card timings (writer, critic, total). The first start is slower
+because sources are being summarized; later starts use `.cache/sources/`. Keep `WRITER_MODEL` and
+`CRITIC_MODEL` on a fast model, and check your network to Deepgram and Anthropic.
