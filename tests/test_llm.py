@@ -102,3 +102,87 @@ def test_builds_real_async_client_without_network() -> None:
     assert inner.max_retries == 1
     assert inner.timeout == 3.0
     assert SECRET not in repr(llm)
+
+
+# ---------- thinking / effort / empty-output logging ----------
+
+class SdkMessages:
+    """Fake `messages` returning an SDK-shaped response (content, stop_reason, usage)."""
+
+    def __init__(self, response: SimpleNamespace) -> None:
+        self.response = response
+        self.kwargs: dict | None = None
+
+    async def create(self, **kwargs):
+        self.kwargs = kwargs
+        return self.response
+
+
+def _usage(output: int = 7, cache_read: int = 0, cache_creation: int = 0) -> SimpleNamespace:
+    return SimpleNamespace(
+        input_tokens=11,
+        cache_creation_input_tokens=cache_creation,
+        cache_read_input_tokens=cache_read,
+        output_tokens=output,
+    )
+
+
+def _sdk_llm(content: list, stop_reason: str = "end_turn", usage=None):
+    response = SimpleNamespace(
+        content=content, stop_reason=stop_reason, usage=usage or _usage()
+    )
+    messages = SdkMessages(response)
+    return AnthropicLlm(SECRET, client=SimpleNamespace(messages=messages)), messages
+
+
+def test_thinking_and_effort_forwarded_when_given() -> None:
+    llm, messages = _sdk_llm([_block("text", text="ok")])
+    asyncio.run(llm.complete(model="m", system="s", user="u", max_tokens=5,
+                             thinking={"type": "disabled"}, effort="low"))
+    assert messages.kwargs["thinking"] == {"type": "disabled"}
+    assert messages.kwargs["output_config"] == {"effort": "low"}
+    assert "effort" not in messages.kwargs
+
+
+def test_thinking_and_effort_omitted_by_default() -> None:
+    llm, messages = _sdk_llm([_block("text", text="ok")])
+    asyncio.run(llm.complete(model="m", system="s", user="u", max_tokens=5))
+    assert "thinking" not in messages.kwargs
+    assert "output_config" not in messages.kwargs
+
+
+def test_only_thinking_blocks_returns_empty_and_warns(caplog) -> None:
+    content = [_block("thinking", thinking=""), _block("thinking", thinking="")]
+    llm, _ = _sdk_llm(content, stop_reason="max_tokens", usage=_usage(output=400))
+    with caplog.at_level("INFO", logger="dg_link_helper.llm"):
+        out = asyncio.run(llm.complete(model="m", system="SYSTEM-PROMPT",
+                                       user="USER-PROMPT", max_tokens=400))
+    assert out == ""
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1
+    msg = warnings[0].getMessage()
+    assert warnings[0].name == "dg_link_helper.llm"
+    assert "stop_reason=max_tokens" in msg
+    assert "['thinking', 'thinking']" in msg
+    assert "output_tokens=400" in msg
+    for record in caplog.records:
+        text = record.getMessage()
+        assert "SYSTEM-PROMPT" not in text and "USER-PROMPT" not in text
+        assert SECRET not in text
+
+
+def test_usage_logged_at_info_without_warning(caplog) -> None:
+    llm, _ = _sdk_llm([_block("text", text="hi")],
+                      usage=_usage(output=3, cache_read=900, cache_creation=0))
+    with caplog.at_level("INFO", logger="dg_link_helper.llm"):
+        assert asyncio.run(llm.complete(model="m", system="s", user="u", max_tokens=5)) == "hi"
+    infos = [r.getMessage() for r in caplog.records if r.levelname == "INFO"]
+    assert any("input=11" in m and "cache_creation=0" in m and "cache_read=900" in m
+               and "output=3" in m and "stop_reason=end_turn" in m
+               and "blocks=['text']" in m for m in infos)
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+
+
+def test_missing_usage_and_stop_reason_tolerated() -> None:
+    llm = AnthropicLlm(SECRET, client=_client([]))  # response has content only
+    assert asyncio.run(llm.complete(model="m", system="s", user="u", max_tokens=5)) == ""

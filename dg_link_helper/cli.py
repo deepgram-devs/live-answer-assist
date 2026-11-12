@@ -28,6 +28,7 @@ from dg_link_helper.capture.replay import ReplayCapture  # noqa: E402
 from dg_link_helper.display.terminal import TerminalDisplay  # noqa: E402
 from dg_link_helper.engine.answer import (  # noqa: E402
     AUDIENCES,
+    DEFAULT_EFFORT,
     DEFAULT_MODEL,
     CardPipeline,
     load_prompts,
@@ -48,6 +49,8 @@ from dg_link_helper.engine.stt import DeepgramStt  # noqa: E402
 
 PROG = "dg-link-helper"
 KEY_VARS = ("DEEPGRAM_API_KEY", "ANTHROPIC_API_KEY")
+# Thinking is disabled for writer/critic, which the API allows only at effort "high" or below.
+EFFORT_LEVELS = ("low", "medium", "high")
 EXIT_OK, EXIT_ERROR, EXIT_USAGE = 0, 1, 2
 
 log = logging.getLogger("dg_link_helper.cli")
@@ -119,6 +122,18 @@ def read_keys(environ: Mapping[str, str]) -> dict[str, str]:
 
 def _env_model(environ: Mapping[str, str], name: str) -> str:
     return environ.get(name, "").strip() or DEFAULT_MODEL
+
+
+def _env_effort(environ: Mapping[str, str], name: str) -> str:
+    value = environ.get(name, "").strip().lower()
+    if not value:
+        return DEFAULT_EFFORT
+    if value not in EFFORT_LEVELS:
+        log.warning(
+            "%s must be one of %s; using %s", name, ", ".join(EFFORT_LEVELS), DEFAULT_EFFORT
+        )
+        return DEFAULT_EFFORT
+    return value
 
 
 def configure_logging(verbose: bool) -> None:
@@ -202,6 +217,8 @@ async def run(
             checker=lambda say, links: check_card(say, links, allowlist),
             writer_model=_env_model(environ, "WRITER_MODEL"),
             critic_model=_env_model(environ, "CRITIC_MODEL"),
+            writer_effort=_env_effort(environ, "WRITER_EFFORT"),
+            critic_effort=_env_effort(environ, "CRITIC_EFFORT"),
         )
         core = Core(pipeline)
         stt = DeepgramStt(

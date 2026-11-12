@@ -533,7 +533,7 @@ class SlowLlm:
     reply: str = CARD_TEXT
     calls: int = 0
 
-    async def complete(self, *, model, system, user, max_tokens) -> str:
+    async def complete(self, *, model, system, user, max_tokens, **_opts) -> str:
         self.calls += 1
         await asyncio.sleep(self.delay_s)
         return self.reply
@@ -551,7 +551,7 @@ def test_deadline_exceeded_gives_no_card():
 def test_deadline_covers_writer_plus_critic():
     llm = SlowLlm(delay_s=0.1, reply=CARD_TEXT)
 
-    async def complete(*, model, system, user, max_tokens):
+    async def complete(*, model, system, user, max_tokens, **_opts):
         await asyncio.sleep(0.1)
         return CARD_TEXT if system[0]["text"] == WRITER_SYS else PASS_JSON
 
@@ -565,3 +565,101 @@ def test_no_deadline_and_default_deadline():
     assert _pipeline(_llm(CARD_TEXT)).deadline_s == 8.0
     result = _run(_pipeline(_llm(CARD_TEXT), deadline_s=None))
     assert result.reason == "card"
+
+
+# ---------- thinking / effort with SDK-shaped responses ----------
+
+class _SdkMessages:
+    """Fake `AsyncAnthropic.messages`: writer/critic responses picked by system text."""
+
+    def __init__(self, writer, critic) -> None:
+        self.writer, self.critic = writer, critic
+        self.calls: list[dict] = []
+
+    async def create(self, **kwargs):
+        self.calls.append(kwargs)
+        return self.writer if kwargs["system"][0]["text"] == WRITER_SYS else self.critic
+
+
+def _sdk_response(content: list, stop_reason: str = "end_turn"):
+    from types import SimpleNamespace
+
+    usage = SimpleNamespace(input_tokens=10, cache_creation_input_tokens=0,
+                            cache_read_input_tokens=600, output_tokens=len(content))
+    return SimpleNamespace(content=content, stop_reason=stop_reason, usage=usage)
+
+
+def _sdk_block(type_: str, **kw):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(type=type_, **kw)
+
+
+def _sdk_pipeline(writer, critic=None, **kw):
+    from types import SimpleNamespace
+
+    from dg_link_helper.engine.llm import AnthropicLlm
+
+    critic = critic or _sdk_response([_sdk_block("text", text=PASS_JSON)])
+    messages = _SdkMessages(writer, critic)
+    llm = AnthropicLlm("sk-ant-test-key", client=SimpleNamespace(messages=messages))
+    return _pipeline(llm, **kw), messages
+
+
+def test_thinking_only_writer_response_is_parse_error_with_warning(caplog):
+    writer = _sdk_response([_sdk_block("thinking", thinking="")], stop_reason="max_tokens")
+    pipeline, messages = _sdk_pipeline(writer)
+    with caplog.at_level("WARNING", logger="dg_link_helper.llm"):
+        result = _run(pipeline)
+    assert result.card is None
+    assert result.reason == "parse_error"
+    assert len(messages.calls) == 1  # no critic call
+    warnings = [r.getMessage() for r in caplog.records
+                if r.name == "dg_link_helper.llm" and r.levelname == "WARNING"]
+    assert len(warnings) == 1 and "stop_reason=max_tokens" in warnings[0]
+
+
+def test_text_block_writer_response_gives_card():
+    writer = _sdk_response([_sdk_block("thinking", thinking=""),
+                            _sdk_block("text", text=CARD_TEXT)])
+    pipeline, messages = _sdk_pipeline(writer)
+    result = _run(pipeline)
+    assert result.reason == "card"
+    assert result.card.links == [Link(title="Speaker Diarization", url=DIAR)]
+    assert len(messages.calls) == 2
+
+
+def test_default_thinking_disabled_and_effort_low_reach_sdk():
+    writer = _sdk_response([_sdk_block("text", text=CARD_TEXT)])
+    pipeline, messages = _sdk_pipeline(writer)
+    _run(pipeline)
+    for call in messages.calls:
+        assert call["thinking"] == {"type": "disabled"}
+        assert call["output_config"] == {"effort": "low"}
+        assert "temperature" not in call and "top_p" not in call and "top_k" not in call
+    writer_call, critic_call = messages.calls
+    assert writer_call["max_tokens"] == 500
+    assert critic_call["max_tokens"] == 300
+
+
+def test_thinking_and_effort_configurable_per_role():
+    llm = _llm(CARD_TEXT)
+    pipeline = _pipeline(
+        llm,
+        writer_thinking={"type": "adaptive"},
+        critic_thinking=None,
+        writer_effort="medium",
+        critic_effort=None,
+    )
+    _run(pipeline)
+    writer, critic = llm.calls
+    assert (writer.thinking, writer.effort) == ({"type": "adaptive"}, "medium")
+    assert (critic.thinking, critic.effort) == (None, None)
+
+
+def test_default_thinking_not_shared_between_pipelines():
+    first = _pipeline(_llm(CARD_TEXT))
+    first.writer_thinking["type"] = "adaptive"
+    second = _pipeline(_llm(CARD_TEXT))
+    assert second.writer_thinking == {"type": "disabled"}
+    assert second.critic_thinking == {"type": "disabled"}

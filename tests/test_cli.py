@@ -51,6 +51,8 @@ def keys(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ANTHROPIC_API_KEY", SECRET_AN)
     monkeypatch.delenv("WRITER_MODEL", raising=False)
     monkeypatch.delenv("CRITIC_MODEL", raising=False)
+    monkeypatch.delenv("WRITER_EFFORT", raising=False)
+    monkeypatch.delenv("CRITIC_EFFORT", raising=False)
 
 
 def _wav(path: Path, seconds: float = 0.2, rate: int = 16000, channels: int = 1) -> Path:
@@ -289,6 +291,26 @@ def test_env_models_are_used(fakes, monkeypatch, capsys):
     monkeypatch.setenv("CRITIC_MODEL", "critic-y")
     assert cli.main(_replay_args(fakes)) == 0
     assert [c.model for c in fakes["llm"].calls] == ["writer-x", "critic-y"]
+
+
+def test_default_effort_low_and_thinking_disabled(fakes, capsys):
+    assert cli.main(_replay_args(fakes)) == 0
+    calls = fakes["llm"].calls
+    assert [(c.effort, c.thinking) for c in calls] == [("low", {"type": "disabled"})] * 2
+
+
+def test_env_efforts_are_used(fakes, monkeypatch, capsys):
+    monkeypatch.setenv("WRITER_EFFORT", "medium")
+    monkeypatch.setenv("CRITIC_EFFORT", " HIGH ")
+    assert cli.main(_replay_args(fakes)) == 0
+    assert [c.effort for c in fakes["llm"].calls] == ["medium", "high"]
+
+
+def test_invalid_env_effort_falls_back_to_low(fakes, monkeypatch, capsys, caplog):
+    monkeypatch.setenv("WRITER_EFFORT", "max")
+    assert cli.main(_replay_args(fakes)) == 0
+    assert [c.effort for c in fakes["llm"].calls] == ["low", "low"]
+    assert any("WRITER_EFFORT" in r.getMessage() for r in caplog.records)
 
 
 def test_display_renders_question_not_utterance(fakes, capsys):

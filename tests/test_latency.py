@@ -127,7 +127,9 @@ class SleepyLlm:
     def __init__(self) -> None:
         self.slept_s = 0.0
 
-    async def complete(self, *, model: str, system: Any, user: str, max_tokens: int) -> str:
+    async def complete(
+        self, *, model: str, system: Any, user: str, max_tokens: int, **_opts: Any
+    ) -> str:
         is_writer = system[0]["text"] == WRITER_SYS
         delay = WRITER_S if is_writer else CRITIC_S
         await asyncio.sleep(delay)

@@ -14,6 +14,8 @@ class LlmCall:
     system: Any
     user: str
     max_tokens: int
+    thinking: dict[str, Any] | None = None
+    effort: str | None = None
 
 
 @dataclass
@@ -28,8 +30,24 @@ class FakeLlm:
     handler: Callable[[LlmCall], str] | None = None
     calls: list[LlmCall] = field(default_factory=list)
 
-    async def complete(self, *, model: str, system: Any, user: str, max_tokens: int) -> str:
-        call = LlmCall(model=model, system=system, user=user, max_tokens=max_tokens)
+    async def complete(
+        self,
+        *,
+        model: str,
+        system: Any,
+        user: str,
+        max_tokens: int,
+        thinking: dict[str, Any] | None = None,
+        effort: str | None = None,
+    ) -> str:
+        call = LlmCall(
+            model=model,
+            system=system,
+            user=user,
+            max_tokens=max_tokens,
+            thinking=thinking,
+            effort=effort,
+        )
         self.calls.append(call)
         if self.handler is not None:
             return self.handler(call)

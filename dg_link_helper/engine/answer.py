@@ -24,6 +24,10 @@ from dg_link_helper.events import MAX_LINKS, CardEvent, Link
 log = logging.getLogger(__name__)
 
 DEFAULT_MODEL = "claude-haiku-5-5"
+# Haiku 5.5 thinks adaptively by default, which can eat the whole token budget and leave no
+# text; a short card needs no thinking. Disabling thinking requires effort "high" or below.
+DEFAULT_THINKING: dict[str, Any] = {"type": "disabled"}
+DEFAULT_EFFORT = "low"
 NO_CARD = "NO_CARD"
 AUDIENCES = ("appeng", "sales")
 CONFIDENCE_LEVELS = {"high": 0.9, "medium": 0.6, "low": 0.3}
@@ -266,8 +270,12 @@ class CardPipeline:
         checker: CardChecker,
         writer_model: str = DEFAULT_MODEL,
         critic_model: str = DEFAULT_MODEL,
-        writer_max_tokens: int = 400,
+        writer_max_tokens: int = 500,
         critic_max_tokens: int = 300,
+        writer_thinking: dict[str, Any] | None = DEFAULT_THINKING,
+        critic_thinking: dict[str, Any] | None = DEFAULT_THINKING,
+        writer_effort: str | None = DEFAULT_EFFORT,
+        critic_effort: str | None = DEFAULT_EFFORT,
         min_critic_score: int = 8,
         clock: Callable[[], float] = time.monotonic,
         deadline_s: float | None = 8.0,
@@ -280,6 +288,10 @@ class CardPipeline:
         self.critic_model = critic_model
         self.writer_max_tokens = writer_max_tokens
         self.critic_max_tokens = critic_max_tokens
+        self.writer_thinking = dict(writer_thinking) if writer_thinking is not None else None
+        self.critic_thinking = dict(critic_thinking) if critic_thinking is not None else None
+        self.writer_effort = writer_effort
+        self.critic_effort = critic_effort
         self.min_critic_score = min_critic_score
         self._clock = clock
         self.deadline_s = deadline_s
@@ -314,6 +326,8 @@ class CardPipeline:
             system=self._writer_system,
             user=f"# Recent conversation\n{conversation}\n\nWrite the answer card.",
             max_tokens=self.writer_max_tokens,
+            thinking=self.writer_thinking,
+            effort=self.writer_effort,
         )
         timings["writer_ms"] = self._ms_since(t0)
         result.raw_writer = raw
@@ -375,6 +389,8 @@ class CardPipeline:
                     f"# Card to review\n{card_text}"
                 ),
                 max_tokens=self.critic_max_tokens,
+                thinking=self.critic_thinking,
+                effort=self.critic_effort,
             )
             review = parse_critic(raw)
             passes = review.get("passes")

@@ -85,6 +85,11 @@ Optional:
 |---|---|---|
 | `WRITER_MODEL` | `claude-haiku-5-5` | Model that writes the card |
 | `CRITIC_MODEL` | `claude-haiku-5-5` | Model that reviews the card |
+| `WRITER_EFFORT` | `low` | Writer effort: `low`, `medium` or `high` |
+| `CRITIC_EFFORT` | `low` | Critic effort: `low`, `medium` or `high` |
+
+Writer and critic calls run with extended thinking disabled and effort `low` to stay within the
+~3 s latency budget.
 
 ---
 

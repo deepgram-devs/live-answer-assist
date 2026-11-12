@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Protocol
+
+log = logging.getLogger("dg_link_helper.llm")
 
 SystemPrompt = str | list[dict[str, Any]]
 
@@ -11,9 +14,20 @@ class LlmClient(Protocol):
     """Anything that can turn a system prompt + user message into text."""
 
     async def complete(
-        self, *, model: str, system: SystemPrompt, user: str, max_tokens: int
+        self,
+        *,
+        model: str,
+        system: SystemPrompt,
+        user: str,
+        max_tokens: int,
+        thinking: dict[str, Any] | None = None,
+        effort: str | None = None,
     ) -> str:
-        """Return the model's text output (text blocks joined, other blocks ignored)."""
+        """Return the model's text output (text blocks joined, other blocks ignored).
+
+        `thinking` (e.g. `{"type": "disabled"}`) and `effort` (e.g. `"low"`) are optional;
+        None means "use the model's default".
+        """
         ...
 
 
@@ -68,13 +82,59 @@ class AnthropicLlm:
     __str__ = __repr__
 
     async def complete(
-        self, *, model: str, system: SystemPrompt, user: str, max_tokens: int
+        self,
+        *,
+        model: str,
+        system: SystemPrompt,
+        user: str,
+        max_tokens: int,
+        thinking: dict[str, Any] | None = None,
+        effort: str | None = None,
     ) -> str:
-        """Send one user message and return the joined text output."""
-        response = await self._client.messages.create(
-            model=model,
-            max_tokens=max_tokens,
-            system=system,
-            messages=[{"role": "user", "content": user}],
+        """Send one user message and return the joined text output ('' if there is none)."""
+        kwargs: dict[str, Any] = {
+            "model": model,
+            "max_tokens": max_tokens,
+            "system": system,
+            "messages": [{"role": "user", "content": user}],
+        }
+        if thinking is not None:
+            kwargs["thinking"] = thinking
+        if effort is not None:
+            kwargs["output_config"] = {"effort": effort}
+        response = await self._client.messages.create(**kwargs)
+        content = getattr(response, "content", None)
+        usage = _usage_counts(getattr(response, "usage", None))
+        stop_reason = getattr(response, "stop_reason", None)
+        blocks = [getattr(block, "type", None) for block in content or []]
+        log.info(
+            "llm usage: model=%s input=%s cache_creation=%s cache_read=%s output=%s "
+            "stop_reason=%s blocks=%s",
+            model,
+            usage["input"],
+            usage["cache_creation"],
+            usage["cache_read"],
+            usage["output"],
+            stop_reason,
+            blocks,
         )
-        return join_text_blocks(getattr(response, "content", None))
+        text = join_text_blocks(content)
+        if not text:
+            log.warning(
+                "llm returned no text: model=%s stop_reason=%s blocks=%s output_tokens=%s",
+                model,
+                stop_reason,
+                blocks,
+                usage["output"],
+            )
+        return text
+
+
+def _usage_counts(usage: Any) -> dict[str, Any]:
+    """Token counts from an SDK `usage` object (None where missing); never any content."""
+    return {
+        "input": getattr(usage, "input_tokens", None),
+        "cache_creation": getattr(usage, "cache_creation_input_tokens", None),
+        "cache_read": getattr(usage, "cache_read_input_tokens", None),
+        "output": getattr(usage, "output_tokens", None),
+    }
