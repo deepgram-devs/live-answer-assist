@@ -163,3 +163,38 @@ def test_card_schema_keys() -> None:
         "type", "v", "id", "question", "say", "links", "confidence", "latency_ms", "utterance",
     }
     assert set(data["links"][0]) == {"title", "url"}
+
+
+@pytest.mark.parametrize("field_name", ["start", "end"])
+@pytest.mark.parametrize("bad", ["abc", None, [1], True])
+def test_transcript_bad_float_raises_event_error(field_name: str, bad: object) -> None:
+    data = _transcript().to_dict()
+    data[field_name] = bad
+    with pytest.raises(EventError):
+        TranscriptEvent.from_dict(data)
+
+
+@pytest.mark.parametrize("field_name", ["confidence", "latency_ms"])
+@pytest.mark.parametrize("bad", ["abc", None, {"x": 1}, False])
+def test_card_bad_float_raises_event_error(field_name: str, bad: object) -> None:
+    data = _card().to_dict()
+    data[field_name] = bad
+    with pytest.raises(EventError):
+        CardEvent.from_dict(data)
+
+
+def test_numeric_strings_and_ints_coerced_to_float() -> None:
+    card = _card()
+    assert isinstance(card.latency_ms, float) and card.latency_ms == 1840.0
+    data = _transcript().to_dict()
+    data["start"] = "2"
+    assert TranscriptEvent.from_dict(data).start == 2.0
+
+
+@pytest.mark.parametrize("field_name", ["question", "say", "utterance"])
+@pytest.mark.parametrize("bad", [None, 3, ["x"]])
+def test_card_text_fields_must_be_str(field_name: str, bad: object) -> None:
+    data = _card().to_dict()
+    data[field_name] = bad
+    with pytest.raises(EventError):
+        CardEvent.from_dict(data)

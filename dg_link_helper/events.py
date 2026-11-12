@@ -33,6 +33,16 @@ def _check_header(obj: Any, expected_type: str) -> None:
         raise EventError(f"unsupported schema version v={obj.v!r} (supported: {SCHEMA_VERSION})")
 
 
+def _to_float(value: Any, name: str) -> float:
+    """Convert ``value`` to float, raising EventError (not ValueError/TypeError) on failure."""
+    if isinstance(value, bool):
+        raise EventError(f"{name} must be a number, got {value!r}")
+    try:
+        return float(value)
+    except (TypeError, ValueError) as exc:
+        raise EventError(f"{name} must be a number, got {value!r}") from exc
+
+
 def _loads_object(json_str: str) -> dict[str, Any]:
     """Parse a JSON string that must contain an object."""
     try:
@@ -67,8 +77,8 @@ class TranscriptEvent:
             raise EventError("text must be a string")
         if not isinstance(self.is_final, bool) or not isinstance(self.utterance_end, bool):
             raise EventError("is_final and utterance_end must be booleans")
-        self.start = float(self.start)
-        self.end = float(self.end)
+        self.start = _to_float(self.start, "start")
+        self.end = _to_float(self.end, "end")
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -133,12 +143,16 @@ class CardEvent:
         _check_header(self, self.TYPE)
         if not isinstance(self.id, str) or not self.id:
             raise EventError("card id must be a non-empty string")
+        for name in ("question", "say", "utterance"):
+            if not isinstance(getattr(self, name), str):
+                raise EventError(f"{name} must be a string")
         if not isinstance(self.links, list):
             raise EventError("links must be a list")
         self.links = [x if isinstance(x, Link) else Link.from_dict(x) for x in self.links]
         if len(self.links) > MAX_LINKS:
             raise EventError(f"at most {MAX_LINKS} links allowed, got {len(self.links)}")
-        self.confidence = float(self.confidence)
+        self.confidence = _to_float(self.confidence, "confidence")
+        self.latency_ms = _to_float(self.latency_ms, "latency_ms")
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
