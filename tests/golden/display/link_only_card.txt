@@ -1,0 +1,4 @@
+────────────────────────────────────────────────────────────────────────────────
+Q: Can you send me the diarization docs?
+• Speaker Diarization — https://developers.deepgram.com/docs/diarization
+confidence 0.95 · 1.2s
