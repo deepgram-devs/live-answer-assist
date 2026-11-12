@@ -6,12 +6,13 @@ Imports only ``dg_link_helper.events`` and the stdlib (no engine, capture or cli
 from __future__ import annotations
 
 import os
+import re
 import sys
 import textwrap
 from collections.abc import AsyncIterator
 from typing import TextIO
 
-from dg_link_helper.events import CardEvent
+from dg_link_helper.events import MAX_LINKS, CardEvent
 
 RESET = "\x1b[0m"
 BOLD = "\x1b[1m"
@@ -19,6 +20,14 @@ DIM = "\x1b[2m"
 CYAN = "\x1b[36m"
 
 MIN_WIDTH = 20
+
+_WHITESPACE_CONTROLS_RE = re.compile(r"[\t\n\r\v\f]+")
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def _clean(text: str) -> str:
+    """Turn tabs/newlines into spaces and drop other C0, DEL and C1 control chars (incl. ESC)."""
+    return _CONTROL_RE.sub("", _WHITESPACE_CONTROLS_RE.sub(" ", text))
 
 
 def _style(text: str, code: str, color: bool) -> str:
@@ -51,11 +60,12 @@ def render_card(card: CardEvent, *, color: bool = False, width: int = 80) -> str
     """Render a card as a multi-line string. URLs are never wrapped or truncated."""
     width = max(width, MIN_WIDTH)
     lines = [_style("─" * width, DIM, color)]
-    lines += _wrap_labeled("Q: ", card.question, width, color, BOLD)
-    if card.say.strip():
-        lines += _wrap_labeled("SAY THIS: ", card.say.strip(), width, color, BOLD)
-    for link in card.links:
-        lines.append(f"• {link.title} — {_style(link.url, CYAN, color)}")
+    lines += _wrap_labeled("Q: ", _clean(card.question), width, color, BOLD)
+    say = _clean(card.say).strip()
+    if say:
+        lines += _wrap_labeled("SAY THIS: ", say, width, color, BOLD)
+    for link in card.links[:MAX_LINKS]:
+        lines.append(f"• {_clean(link.title)} — {_style(_clean(link.url), CYAN, color)}")
     lines.append(_style(_footer(card), DIM, color))
     return "\n".join(lines)
 
@@ -91,7 +101,7 @@ class TerminalDisplay:
 
     def status(self, msg: str) -> None:
         """Write a dim one-line status message."""
-        self.stream.write(_style(msg, DIM, self.color) + "\n")
+        self.stream.write(_style(_clean(msg), DIM, self.color) + "\n")
         self.stream.flush()
 
     async def run(self, cards: AsyncIterator[CardEvent]) -> None:

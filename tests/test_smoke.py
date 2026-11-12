@@ -1,4 +1,4 @@
-"""Smoke tests: package and subpackages import, CLI stub runs."""
+"""Smoke tests: package and subpackages import, CLI help runs."""
 
 import importlib
 
@@ -23,5 +23,7 @@ def test_imports(name: str) -> None:
 def test_cli_main_prints_help(capsys: pytest.CaptureFixture[str]) -> None:
     from dg_link_helper.cli import main
 
-    assert main([]) == 0
+    with pytest.raises(SystemExit) as exc:
+        main(["--help"])
+    assert exc.value.code == 0
     assert "dg-link-helper" in capsys.readouterr().out

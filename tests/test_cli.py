@@ -1,0 +1,475 @@
+"""Tests for the CLI wiring (no network, no audio devices, no real keys)."""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import logging
+import os
+import re
+import signal
+import wave
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from dg_link_helper import cli
+from dg_link_helper.engine.guards import check_commitments
+from dg_link_helper.engine.knowledge import KnowledgeBase
+from dg_link_helper.engine.stt import SttError
+from dg_link_helper.events import TranscriptEvent
+from tests.fakes import FakeLlm, LlmCall
+
+REPO = Path(__file__).resolve().parent.parent
+PACKAGE = REPO / "dg_link_helper"
+DIAR = "https://developers.deepgram.com/docs/diarization"
+QUESTION = "Can you send me the diarization docs?"
+SECRET_DG = "dg-test-SECRET-123"
+SECRET_AN = "sk-test-SECRET-456"
+
+WRITER_CARD = f"""QUESTION: {QUESTION}
+SAY THIS: Turn on diarization with diarize=true; each word gets a speaker label.
+DETAILS:
+LINKS:
+- Speaker Diarization — {DIAR}
+CONFIDENCE: High — none"""
+PASS_JSON = '{"score": 9, "passes": true, "checks": {}, "issues": []}'
+
+
+@pytest.fixture(autouse=True)
+def _restore_logging():
+    logger = logging.getLogger("dg_link_helper")
+    level = logger.level
+    yield
+    logger.setLevel(level)
+
+
+@pytest.fixture
+def keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DEEPGRAM_API_KEY", SECRET_DG)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", SECRET_AN)
+    monkeypatch.delenv("WRITER_MODEL", raising=False)
+    monkeypatch.delenv("CRITIC_MODEL", raising=False)
+
+
+def _wav(path: Path, seconds: float = 0.2, rate: int = 16000, channels: int = 1) -> Path:
+    with wave.open(str(path), "wb") as wav:
+        wav.setnchannels(channels)
+        wav.setsampwidth(2)
+        wav.setframerate(rate)
+        wav.writeframes(b"\x00\x00" * channels * int(rate * seconds))
+    return path
+
+
+# ---------- argument parsing ----------
+
+def test_modes_are_required_and_exclusive(capsys):
+    parser = cli.build_parser()
+    with pytest.raises(SystemExit) as exc:
+        parser.parse_args([])
+    assert exc.value.code == 2
+    with pytest.raises(SystemExit) as exc:
+        parser.parse_args(["--live", "--replay", "x.wav"])
+    assert exc.value.code == 2
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--live", "--list-devices"])
+
+
+def test_defaults():
+    args = cli.build_parser().parse_args(["--live"])
+    assert args.live and args.replay is None and not args.list_devices
+    assert args.sources == Path("sources.csv")
+    assert args.audience == "appeng"
+    assert args.mic_device is None and args.system_device is None
+    assert args.cache_dir == Path(".cache/sources")
+    assert args.prompts_dir is None
+    assert args.model == "nova-3"
+    assert args.verbose is False
+
+
+def test_device_specs_digit_to_int():
+    args = cli.build_parser().parse_args(
+        ["--live", "--mic-device", "3", "--system-device", "BlackHole 2ch", "-v"]
+    )
+    assert args.mic_device == 3
+    assert args.system_device == "BlackHole 2ch"
+    assert args.verbose is True
+    assert cli.device_spec(" 12 ") == 12
+    assert cli.device_spec("MacBook Pro Microphone") == "MacBook Pro Microphone"
+
+
+def test_audience_choices():
+    assert cli.build_parser().parse_args(["--live", "--audience", "sales"]).audience == "sales"
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["--live", "--audience", "cfo"])
+
+
+def test_default_prompts_dir_is_repo_prompts():
+    assert cli.default_prompts_dir() == REPO / "prompts"
+
+
+# ---------- keys ----------
+
+@pytest.mark.parametrize(
+    ("env", "missing"),
+    [
+        ({}, ["DEEPGRAM_API_KEY", "ANTHROPIC_API_KEY"]),
+        ({"DEEPGRAM_API_KEY": SECRET_DG}, ["ANTHROPIC_API_KEY"]),
+        ({"ANTHROPIC_API_KEY": SECRET_AN, "DEEPGRAM_API_KEY": "  "}, ["DEEPGRAM_API_KEY"]),
+    ],
+)
+def test_missing_keys_exit_2_names_vars_never_values(monkeypatch, capsys, tmp_path, env, missing):
+    monkeypatch.delenv("DEEPGRAM_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+
+    def boom(*a: Any, **k: Any) -> None:
+        raise AssertionError("must not start anything before keys are checked")
+
+    monkeypatch.setattr(cli, "load_sources", boom)
+    monkeypatch.setattr(cli, "ReplayCapture", boom)
+    code = cli.main(["--replay", str(_wav(tmp_path / "a.wav"))])
+    out, err = capsys.readouterr()
+    assert code == 2
+    assert out == ""
+    assert len(err.strip().splitlines()) == 1
+    for name in missing:
+        assert name in err
+    for name in set(cli.KEY_VARS) - set(missing):
+        assert name not in err
+    assert SECRET_DG not in out + err and SECRET_AN not in out + err
+
+
+def test_read_keys_strips_and_returns_both():
+    keys = cli.read_keys({"DEEPGRAM_API_KEY": " a ", "ANTHROPIC_API_KEY": "b"})
+    assert keys == {"DEEPGRAM_API_KEY": "a", "ANTHROPIC_API_KEY": "b"}
+
+
+# ---------- --list-devices ----------
+
+def test_list_devices_needs_no_keys(monkeypatch, capsys):
+    monkeypatch.delenv("DEEPGRAM_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setattr(
+        cli, "list_input_devices", lambda: [(0, "MacBook Pro Microphone", 1), (4, "BlackHole 2ch", 2)]
+    )
+    assert cli.main(["--list-devices"]) == 0
+    out, err = capsys.readouterr()
+    assert "  0  MacBook Pro Microphone  (1 ch)" in out
+    assert "  4  BlackHole 2ch  (2 ch)" in out
+    assert err == ""
+
+
+def test_list_devices_error_exit_1(monkeypatch, capsys):
+    def broken() -> list:
+        raise OSError("PortAudio not available")
+
+    monkeypatch.setattr(cli, "list_input_devices", broken)
+    assert cli.main(["--list-devices"]) == 1
+    err = capsys.readouterr().err
+    assert err.strip() == "dg-link-helper: error: PortAudio not available"
+
+
+# ---------- end-to-end replay wiring with fakes ----------
+
+class FakeStt:
+    """Stands in for DeepgramStt: drains the audio, then yields scripted events."""
+
+    instances: list["FakeStt"] = []
+    events: list[TranscriptEvent] = []
+    action: Any = None  # optional async callable run after the audio is drained
+
+    def __init__(self, **kwargs: Any) -> None:
+        self.kwargs = kwargs
+        self.chunks = 0
+        FakeStt.instances.append(self)
+
+    async def stream(self, audio):
+        async for _ in audio:
+            self.chunks += 1
+        if FakeStt.action is not None:
+            await FakeStt.action()
+        for event in FakeStt.events:
+            yield event
+
+
+def _customer(text: str) -> TranscriptEvent:
+    return TranscriptEvent(speaker="customer", text=text, is_final=True, utterance_end=True)
+
+
+@pytest.fixture
+def fakes(monkeypatch, keys, tmp_path):
+    """Patch network-facing pieces; return the FakeLlm and recorded state."""
+
+    def handler(call: LlmCall) -> str:
+        return PASS_JSON if "# Card to review" in call.user else WRITER_CARD
+
+    llm = FakeLlm(handler=handler)
+    state: dict[str, Any] = {"llm_keys": [], "closed": []}
+
+    def make_llm(api_key: str, **kw: Any) -> FakeLlm:
+        state["llm_keys"].append(api_key)
+        return llm
+
+    async def fake_load_knowledge(sources, summarizer, **kw):
+        state["summarizer"] = summarizer
+        return KnowledgeBase(
+            text="[S1] Speaker Diarization\nURL: " + DIAR,
+            source_count=len(sources),
+            statuses={s.url: "cached" for s in sources},
+            elapsed_s=0.0,
+        )
+
+    real_replay = cli.ReplayCapture
+
+    def make_replay(path):
+        capture = real_replay(path)
+        original_close = capture.close
+
+        def close() -> None:
+            state["closed"].append(True)
+            original_close()
+
+        capture.close = close
+        return capture
+
+    FakeStt.instances = []
+    FakeStt.events = [
+        TranscriptEvent(speaker="rep", text="Hi, thanks for joining.", is_final=True,
+                        utterance_end=True),
+        TranscriptEvent(speaker="customer", text="Can you send", is_final=False),
+        _customer(QUESTION),
+    ]
+    FakeStt.action = None
+    monkeypatch.setattr(cli, "AnthropicLlm", make_llm)
+    monkeypatch.setattr(cli, "load_knowledge", fake_load_knowledge)
+    monkeypatch.setattr(cli, "DeepgramStt", FakeStt)
+    monkeypatch.setattr(cli, "ReplayCapture", make_replay)
+    state["llm"] = llm
+    state["wav"] = _wav(tmp_path / "call.wav")
+    state["cache"] = tmp_path / "cache"
+    return state
+
+
+def _replay_args(fakes: dict[str, Any], *extra: str) -> list[str]:
+    return [
+        "--replay", str(fakes["wav"]), "--sources", str(REPO / "sources.csv"),
+        "--cache-dir", str(fakes["cache"]), *extra,
+    ]
+
+
+def test_replay_end_to_end_prints_one_card(fakes, capsys):
+    code = cli.main(_replay_args(fakes, "--model", "nova-2"))
+    out, err = capsys.readouterr()
+    assert code == 0, err
+    assert err == ""
+    assert out.count("SAY THIS:") == 1
+    assert f"Q: {QUESTION}" in out
+    assert f"• Speaker Diarization — {DIAR}" in out
+    assert "confidence 0.9" in out
+    assert re.search(r"loading \d+ approved sources…", out)
+    assert "knowledge ready in 0.0s (" in out and "cached, 0 fetched, 0 failed)" in out
+    assert out.rstrip().endswith("replay finished")
+    # wiring
+    stt = FakeStt.instances[0]
+    assert stt.kwargs == {
+        "api_key": SECRET_DG, "sample_rate": 16000, "channels": 2, "model": "nova-2",
+    }
+    assert stt.chunks == 2  # 0.2 s at 100 ms chunks
+    assert fakes["llm_keys"] == [SECRET_AN]
+    assert [c.model for c in fakes["llm"].calls] == ["claude-haiku-5-5"] * 2
+    assert fakes["closed"]
+    assert SECRET_DG not in out and SECRET_AN not in out
+
+
+def test_env_models_are_used(fakes, monkeypatch, capsys):
+    monkeypatch.setenv("WRITER_MODEL", "writer-x")
+    monkeypatch.setenv("CRITIC_MODEL", "critic-y")
+    assert cli.main(_replay_args(fakes)) == 0
+    assert [c.model for c in fakes["llm"].calls] == ["writer-x", "critic-y"]
+
+
+def test_display_renders_question_not_utterance(fakes, capsys):
+    FakeStt.events = [_customer("so um can you like send the diarization docs")]
+    assert cli.main(_replay_args(fakes)) == 0
+    out = capsys.readouterr().out
+    assert f"Q: {QUESTION}" in out
+    assert "so um can you like" not in out
+
+
+def test_unapproved_link_gives_no_card(fakes, capsys):
+    bad = WRITER_CARD.replace(DIAR, "https://evil.example.com/docs")
+    fakes["llm"].handler = lambda call: PASS_JSON if "# Card to review" in call.user else bad
+    assert cli.main(_replay_args(fakes)) == 0
+    out = capsys.readouterr().out
+    assert "SAY THIS" not in out and "evil" not in out
+
+
+def test_keyboard_interrupt_exits_0_and_closes_capture(fakes, capsys):
+    async def interrupt() -> None:
+        os.kill(os.getpid(), signal.SIGINT)
+        await asyncio.sleep(5)
+
+    FakeStt.action = interrupt
+    code = cli.main(_replay_args(fakes))
+    out, err = capsys.readouterr()
+    assert code == 0
+    assert out.rstrip().endswith("stopping…\nstopped")
+    assert "Traceback" not in err
+    assert fakes["closed"]
+
+
+def test_keyboard_interrupt_during_startup_prints_stopping(fakes, monkeypatch, capsys):
+    async def slow_knowledge(sources, summarizer, **kw):
+        os.kill(os.getpid(), signal.SIGINT)
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(cli, "load_knowledge", slow_knowledge)
+    code = cli.main(_replay_args(fakes))
+    out, err = capsys.readouterr()
+    assert code == 0
+    assert "loading" in out
+    assert out.rstrip().endswith("stopping…\nstopped")
+    assert not FakeStt.instances  # never got as far as STT
+    assert fakes["closed"]
+
+
+def test_stt_error_exits_1_with_one_line(fakes, capsys):
+    async def fail() -> None:
+        raise SttError(f"Deepgram error (Error): bad auth for {SECRET_DG}")
+
+    FakeStt.action = fail
+    code = cli.main(_replay_args(fakes))
+    out, err = capsys.readouterr()
+    assert code == 1
+    assert err.strip().splitlines() == [
+        "dg-link-helper: error: Deepgram error (Error): bad auth for ***"
+    ]
+    assert SECRET_DG not in err
+    assert fakes["closed"]
+
+
+def test_stt_error_with_verbose_shows_traceback(fakes, capsys):
+    async def fail() -> None:
+        raise SttError("boom")
+
+    FakeStt.action = fail
+    assert cli.main(_replay_args(fakes, "-v")) == 1
+    assert "Traceback" in capsys.readouterr().err
+
+
+def test_missing_replay_file_exits_1(fakes, capsys, tmp_path):
+    code = cli.main(["--replay", str(tmp_path / "nope.wav"), "--sources", str(REPO / "sources.csv")])
+    err = capsys.readouterr().err
+    assert code == 1
+    assert len(err.strip().splitlines()) == 1
+    assert "replay file not found" in err
+    assert not fakes["llm_keys"]  # failed before any network client was built
+
+
+def test_sources_error_exits_1(fakes, capsys, tmp_path):
+    code = cli.main(["--replay", str(fakes["wav"]), "--sources", str(tmp_path / "none.csv")])
+    err = capsys.readouterr().err
+    assert code == 1
+    assert err.strip() == f"dg-link-helper: error: sources file not found: {tmp_path / 'none.csv'}"
+
+
+def test_verbose_enables_info_logging(fakes, capsys):
+    assert cli.main(_replay_args(fakes, "-v")) == 0
+    assert logging.getLogger("dg_link_helper").getEffectiveLevel() == logging.INFO
+
+
+# ---------- consistency ----------
+
+def _public_flags() -> set[str]:
+    flags = set()
+    for action in cli.build_parser()._actions:
+        flags |= {opt for opt in action.option_strings if opt.startswith("--")}
+    return flags - {"--help"}
+
+
+def test_readme_flags_match_parser():
+    readme = (REPO / "README.md").read_text(encoding="utf-8")
+    mentioned = set(re.findall(r"(?<![\w-])--[a-z][a-z0-9-]*", readme))
+    assert mentioned == _public_flags()
+
+
+def test_addendum_example_deflections_pass_commitment_guard():
+    text = " ".join((REPO / "prompts" / "live_addendum.md").read_text(encoding="utf-8").split())
+    examples = [q for q in re.findall(r'"([^"]+)"', text) if len(q.split()) >= 5]
+    assert len(examples) == 2
+    for example in examples:
+        assert check_commitments(example) == [], example
+
+
+# ---------- import rule ----------
+
+COMPONENTS = ("capture", "engine", "display")
+
+
+def _imports(path: Path) -> set[str]:
+    """Absolute dg_link_helper.* modules imported anywhere in a file (incl. inside functions)."""
+    module_parts = list(path.relative_to(REPO).with_suffix("").parts)
+    package = module_parts[:-1]  # the containing package (also right for __init__.py)
+    found: set[str] = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            found |= {alias.name for alias in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                base = package[: len(package) - node.level + 1]
+                module = ".".join(base + ([node.module] if node.module else []))
+            else:
+                module = node.module or ""
+            found.add(module)
+            found |= {f"{module}.{alias.name}" for alias in node.names}
+    return {m for m in found if m == "dg_link_helper" or m.startswith("dg_link_helper.")}
+
+
+def _component(module: str) -> str | None:
+    parts = module.split(".")
+    if len(parts) > 1 and parts[1] in COMPONENTS:
+        return parts[1]
+    if len(parts) > 1 and parts[1] == "cli":
+        return "cli"
+    return None
+
+
+def _package_files() -> dict[str, set[str]]:
+    return {
+        str(path.relative_to(REPO)): _imports(path) for path in sorted(PACKAGE.rglob("*.py"))
+    }
+
+
+def _only(imports: set[str], *allowed: str) -> set[str]:
+    """Imports that are not one of ``allowed`` (or a name inside one of them)."""
+    return {m for m in imports if not any(m == a or m.startswith(a + ".") for a in allowed)}
+
+
+def test_import_rule():
+    files = _package_files()
+    assert "dg_link_helper/cli.py" in files
+    for name, imports in files.items():
+        if name.startswith("dg_link_helper/engine/"):
+            bad = {m for m in imports if _component(m) in ("capture", "display", "cli")}
+            assert not bad, (name, bad)
+        elif name.startswith("dg_link_helper/capture/"):
+            bad = _only(imports, "dg_link_helper.events", "dg_link_helper.capture.base")
+            assert not bad, (name, bad)
+        elif name.startswith("dg_link_helper/display/"):
+            bad = _only(imports, "dg_link_helper.events")
+            assert not bad, (name, bad)
+        elif name == "dg_link_helper/events.py":
+            assert not imports, (name, imports)
+        elif name == "dg_link_helper/__main__.py":
+            assert not _only(imports, "dg_link_helper.cli"), (name, imports)
+
+
+def test_only_cli_imports_across_components():
+    crossing = {
+        name for name, imports in _package_files().items()
+        if len({_component(m) for m in imports} - {None, "cli"}) >= 2
+    }
+    assert crossing == {"dg_link_helper/cli.py"}

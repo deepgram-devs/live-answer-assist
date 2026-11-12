@@ -1,19 +1,251 @@
-"""Command-line entry point. The only module that wires capture, engine and display."""
+"""Command-line entry point. The only module that wires capture, engine and display.
+
+It is also the only place that reads environment variables: API keys and optional model names
+are read here and passed to the engine as constructor arguments.
+"""
+
+from __future__ import annotations
 
 import argparse
+import asyncio
+import contextlib
+import logging
+import os
+import sys
+import traceback
+import warnings
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+# The Deepgram SDK imports websockets.legacy, which warns on import. Silence only that warning.
+warnings.filterwarnings(
+    "ignore", message=r"websockets\.legacy is deprecated", category=DeprecationWarning
+)
+
+from dg_link_helper.capture.live import LiveCapture, list_input_devices  # noqa: E402
+from dg_link_helper.capture.replay import ReplayCapture  # noqa: E402
+from dg_link_helper.display.terminal import TerminalDisplay  # noqa: E402
+from dg_link_helper.engine.answer import (  # noqa: E402
+    AUDIENCES,
+    DEFAULT_MODEL,
+    CardPipeline,
+    load_prompts,
+)
+from dg_link_helper.engine.core import Core  # noqa: E402
+from dg_link_helper.engine.guards import check_card  # noqa: E402
+from dg_link_helper.engine.knowledge import (  # noqa: E402
+    STATUS_CACHED,
+    STATUS_SUMMARIZED,
+    KnowledgeBase,
+    SourceSummarizer,
+    load_knowledge,
+)
+from dg_link_helper.engine.llm import AnthropicLlm  # noqa: E402
+from dg_link_helper.engine.sources import Allowlist, SourcesError, load_sources  # noqa: E402
+from dg_link_helper.engine.stt import DEFAULT_MODEL as DEFAULT_STT_MODEL  # noqa: E402
+from dg_link_helper.engine.stt import DeepgramStt  # noqa: E402
+
+PROG = "dg-link-helper"
+KEY_VARS = ("DEEPGRAM_API_KEY", "ANTHROPIC_API_KEY")
+EXIT_OK, EXIT_ERROR, EXIT_USAGE = 0, 1, 2
+
+log = logging.getLogger("dg_link_helper.cli")
+
+
+class MissingKeysError(RuntimeError):
+    """Raised when required API key environment variables are missing or empty."""
+
+    def __init__(self, names: list[str]) -> None:
+        self.names = names
+        super().__init__(
+            f"missing required environment variable(s): {', '.join(names)}. "
+            "Export them in this shell (see README, API keys)."
+        )
+
+
+def default_prompts_dir() -> Path:
+    """The repo's prompts/ next to the package, falling back to ./prompts."""
+    repo_prompts = Path(__file__).resolve().parent.parent / "prompts"
+    return repo_prompts if repo_prompts.is_dir() else Path("prompts")
+
+
+def device_spec(value: str) -> int | str:
+    """Device index (digit string -> int) or a name substring."""
+    stripped = value.strip()
+    return int(stripped) if stripped.isdigit() else stripped
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Return the argument parser (stub; real options arrive with CLI wiring)."""
-    return argparse.ArgumentParser(
-        prog="dg-link-helper",
+    """Return the argument parser (flags are documented in README.md, Usage)."""
+    parser = argparse.ArgumentParser(
+        prog=PROG,
         description="Private in-call copilot: shows answer/link cards to the Deepgram rep.",
+    )
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--replay", metavar="FILE", type=Path,
+                      help="stream a 16-bit PCM WAV at real-time speed (ch0 = rep, ch1 = customer)")
+    mode.add_argument("--live", action="store_true",
+                      help="capture mic (rep) + system audio (customer)")
+    mode.add_argument("--list-devices", action="store_true",
+                      help="list audio input devices and exit")
+    parser.add_argument("--sources", metavar="PATH", type=Path, default=Path("sources.csv"),
+                        help="approved sources CSV (default: ./sources.csv)")
+    parser.add_argument("--audience", choices=AUDIENCES, default="appeng",
+                        help="reader of the card (default: appeng)")
+    parser.add_argument("--mic-device", metavar="NAME|IDX", type=device_spec, default=None,
+                        help="rep microphone (default: system default input)")
+    parser.add_argument("--system-device", metavar="NAME|IDX", type=device_spec, default=None,
+                        help='customer/system audio (default: first "BlackHole" device)')
+    parser.add_argument("--cache-dir", metavar="PATH", type=Path,
+                        default=Path(".cache") / "sources",
+                        help="source summary cache (default: ./.cache/sources)")
+    parser.add_argument("--prompts-dir", metavar="PATH", type=Path, default=None,
+                        help="prompt files (default: the repo's prompts/)")
+    parser.add_argument("--model", metavar="NAME", default=DEFAULT_STT_MODEL,
+                        help=f"Deepgram model (default: {DEFAULT_STT_MODEL})")
+    parser.add_argument("-v", "--verbose", action="store_true",
+                        help="log per-card timings and pipeline decisions")
+    return parser
+
+
+def read_keys(environ: Mapping[str, str]) -> dict[str, str]:
+    """Return the API keys; raise MissingKeysError naming every missing/empty variable."""
+    missing = [name for name in KEY_VARS if not environ.get(name, "").strip()]
+    if missing:
+        raise MissingKeysError(missing)
+    return {name: environ[name].strip() for name in KEY_VARS}
+
+
+def _env_model(environ: Mapping[str, str], name: str) -> str:
+    return environ.get(name, "").strip() or DEFAULT_MODEL
+
+
+def configure_logging(verbose: bool) -> None:
+    """WARNING by default; -v turns on INFO for dg_link_helper.* (logs go to stderr)."""
+    logging.basicConfig(
+        level=logging.WARNING,
+        stream=sys.stderr,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    if verbose:
+        logging.getLogger("dg_link_helper").setLevel(logging.INFO)
+
+
+def _redact(text: str, secrets: Mapping[str, str]) -> str:
+    """Remove any key value from a message before printing it."""
+    for value in secrets.values():
+        if value:
+            text = text.replace(value, "***")
+    return text
+
+
+def _error(exc: BaseException, secrets: Mapping[str, str], verbose: bool) -> None:
+    """Print a one-line error to stderr (plus a traceback with -v)."""
+    detail = " ".join(str(exc).split()) or type(exc).__name__
+    print(f"{PROG}: error: {_redact(detail, secrets)}", file=sys.stderr)
+    if verbose:
+        tb = "".join(traceback.format_exception(exc))
+        print(_redact(tb, secrets), file=sys.stderr, end="")
+
+
+def list_devices() -> int:
+    """Print input devices (index, name, channels)."""
+    devices = list_input_devices()
+    if not devices:
+        print("no audio input devices found")
+    for index, name, channels in devices:
+        print(f"{index:>3}  {name}  ({channels} ch)")
+    return EXIT_OK
+
+
+def _knowledge_status(kb: KnowledgeBase) -> str:
+    statuses = list(kb.statuses.values())
+    cached = statuses.count(STATUS_CACHED)
+    fetched = statuses.count(STATUS_SUMMARIZED)
+    failed = len(statuses) - cached - fetched
+    return (
+        f"knowledge ready in {kb.elapsed_s:.1f}s "
+        f"({cached} cached, {fetched} fetched, {failed} failed)"
     )
 
 
+def _make_capture(args: argparse.Namespace) -> Any:
+    if args.replay is not None:
+        return ReplayCapture(args.replay)
+    return LiveCapture(mic_device=args.mic_device, system_device=args.system_device)
+
+
+async def run(
+    args: argparse.Namespace,
+    keys: Mapping[str, str],
+    environ: Mapping[str, str],
+    display: TerminalDisplay,
+) -> None:
+    """Start up (sources, knowledge, prompts) and stream capture -> engine -> display."""
+    sources = load_sources(args.sources)
+    if not sources:
+        raise SourcesError(f"no customer_safe=yes sources in {args.sources}")
+    allowlist = Allowlist(sources)
+    prompts = load_prompts(args.prompts_dir or default_prompts_dir(), args.audience)
+    capture = _make_capture(args)  # validates the WAV / devices before any network work
+    try:
+        display.status(f"loading {len(sources)} approved sources…")
+        llm = AnthropicLlm(keys["ANTHROPIC_API_KEY"])
+        summarizer = SourceSummarizer(llm, cache_dir=args.cache_dir)
+        knowledge = await load_knowledge(sources, summarizer)
+        display.status(_knowledge_status(knowledge))
+        pipeline = CardPipeline(
+            llm,
+            knowledge_text=knowledge.text,
+            prompts=prompts,
+            checker=lambda say, links: check_card(say, links, allowlist),
+            writer_model=_env_model(environ, "WRITER_MODEL"),
+            critic_model=_env_model(environ, "CRITIC_MODEL"),
+        )
+        core = Core(pipeline)
+        stt = DeepgramStt(
+            api_key=keys["DEEPGRAM_API_KEY"],
+            sample_rate=capture.sample_rate,
+            channels=capture.channels,
+            model=args.model,
+        )
+        source = f"replaying {args.replay}" if args.replay is not None else "listening"
+        display.status(f"{source} (Ctrl-C to stop)")
+        async with contextlib.aclosing(stt.stream(capture.chunks())) as transcripts:
+            async with contextlib.aclosing(core.run(transcripts)) as cards:
+                async for card in cards:
+                    display.show(card)
+    except asyncio.CancelledError:  # Ctrl-C: shutdown may still wait on network/threads
+        display.status("stopping…")
+        raise
+    finally:
+        capture.close()
+    display.status("replay finished" if args.replay is not None else "capture ended")
+
+
 def main(argv: list[str] | None = None) -> int:
-    """Parse arguments and print help (placeholder until wiring is implemented)."""
-    parser = build_parser()
-    parser.parse_args(argv)
-    parser.print_help()
-    return 0
+    """Parse arguments, check keys, run. Exit 0 ok/Ctrl-C, 1 runtime error, 2 usage/keys."""
+    args = build_parser().parse_args(argv)
+    configure_logging(args.verbose)
+    if args.list_devices:
+        try:
+            return list_devices()
+        except Exception as exc:
+            _error(exc, {}, args.verbose)
+            return EXIT_ERROR
+    try:
+        keys = read_keys(os.environ)
+    except MissingKeysError as exc:
+        print(f"{PROG}: error: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    display = TerminalDisplay()
+    try:
+        asyncio.run(run(args, keys, os.environ, display))
+    except KeyboardInterrupt:
+        display.status("stopped")
+        return EXIT_OK
+    except Exception as exc:
+        _error(exc, keys, args.verbose)
+        return EXIT_ERROR
+    return EXIT_OK

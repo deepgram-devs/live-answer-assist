@@ -12,8 +12,10 @@ from dg_link_helper.engine.answer import (
     CardPipeline,
     PromptError,
     Prompts,
+    _URL_LIKE_RE,
     load_prompts,
     parse_card,
+    redact_urls,
 )
 from dg_link_helper.events import CardEvent, Link
 from tests.fakes import FakeLlm, LlmCall
@@ -460,15 +462,31 @@ def test_original_prompts_unchanged(name):
         "Is EVIL.COM the right page?",
     ],
 )
-def test_url_in_question_drops_card_without_critic(question):
+def test_url_in_question_is_redacted_and_card_kept(question):
     text = CARD_TEXT.replace("QUESTION: How to get speaker labels", f"QUESTION: {question}")
     llm = _llm(text)
     checker = FakeChecker()
     result = _run(_pipeline(llm, checker))
-    assert result.card is None
-    assert result.reason == "checks_failed: url in question"
-    assert _roles(llm) == ["writer"]
-    assert checker.calls == []
+    assert result.reason == "card"
+    assert "[link]" in result.card.question
+    assert _URL_LIKE_RE.search(result.card.question) is None
+    assert _roles(llm) == ["writer", "critic"]
+    assert len(checker.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("Can you send https://evil.example.com/x?", "Can you send [link]?"),
+        ("Is (www.evil.example) right?", "Is ([link]) right?"),
+        ("Email dana@acme.io, please.", "Email [link], please."),
+        ("Is evil\u200b.com ok?", "Is [link] ok?"),
+        ("Is evil\uff0ecom ok?", "Is [link] ok?"),
+        ("Use diarize=true on nova-3, e.g. v2.0?", "Use diarize=true on nova-3, e.g. v2.0?"),
+    ],
+)
+def test_redact_urls(question, expected):
+    assert redact_urls(question) == expected
 
 
 @pytest.mark.parametrize(
@@ -486,12 +504,12 @@ def test_normal_question_passes_url_check(question):
     assert result.card.question == question
 
 
-def test_url_in_fallback_question_drops_card():
+def test_url_in_fallback_question_is_redacted():
     text = f"SAY THIS: Set diarize=true.\nLINKS:\n- d — {DIAR}\nCONFIDENCE: High"
     llm = _llm(text)
     result = _run(_pipeline(llm), utterance="Is evil.example.com legit?")
-    assert result.card is None
-    assert result.reason == "checks_failed: url in question"
+    assert result.reason == "card"
+    assert result.card.question == "Is [link] legit?"
 
 
 @pytest.mark.parametrize(
@@ -531,14 +549,14 @@ def test_deadline_exceeded_gives_no_card():
 
 
 def test_deadline_covers_writer_plus_critic():
-    llm = SlowLlm(delay_s=0.04, reply=CARD_TEXT)
+    llm = SlowLlm(delay_s=0.1, reply=CARD_TEXT)
 
     async def complete(*, model, system, user, max_tokens):
-        await asyncio.sleep(0.04)
+        await asyncio.sleep(0.1)
         return CARD_TEXT if system[0]["text"] == WRITER_SYS else PASS_JSON
 
     llm.complete = complete
-    result = _run(_pipeline(llm, deadline_s=0.06))
+    result = _run(_pipeline(llm, deadline_s=0.15))
     assert result.card is None
     assert result.reason == "timeout"
 

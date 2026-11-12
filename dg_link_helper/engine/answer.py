@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence
 
 from dg_link_helper.engine.llm import LlmClient
+from dg_link_helper.engine.text import sanitize_text
 from dg_link_helper.events import MAX_LINKS, CardEvent, Link
 
 log = logging.getLogger(__name__)
@@ -33,7 +34,7 @@ _HEADING_RE = re.compile(
     re.IGNORECASE,
 )
 _URL_RE = re.compile(r"https?://[^\s<>()\[\]]+")
-# Fail closed: anything URL-like in the displayed question drops the card.
+# Anything URL-like in the displayed question is redacted to "[link]".
 _URL_LIKE_RE = re.compile(
     r"[a-z][a-z0-9+.-]*://"  # any scheme
     r"|www\."
@@ -42,6 +43,9 @@ _URL_LIKE_RE = re.compile(
     r"|[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}",  # host-like token
     re.IGNORECASE,
 )
+_TOKEN_RE = re.compile(r"\S+")
+_EDGE_PUNCT = "\"'()<>.,;:!?"
+URL_REDACTION = "[link]"
 _EMPTY_VALUES = {"", "none", "n/a", "-", "(none)"}
 
 
@@ -125,6 +129,20 @@ def load_prompts(prompts_dir: Path, audience: str = "appeng") -> Prompts:
 
 
 # ---------- parsing ----------
+
+def _redact_token(match: re.Match[str]) -> str:
+    token = match.group(0)
+    if not _URL_LIKE_RE.search(token):
+        return token
+    lead = token[: len(token) - len(token.lstrip(_EDGE_PUNCT))]
+    trail = token[len(token.rstrip(_EDGE_PUNCT)):] if len(lead) < len(token) else ""
+    return lead + URL_REDACTION + trail
+
+
+def redact_urls(text: str) -> str:
+    """Sanitize, then replace every token that looks like a URL/host/email with [link]."""
+    return _TOKEN_RE.sub(_redact_token, sanitize_text(text))
+
 
 def is_no_card(text: str) -> bool:
     """True if the writer output is just NO_CARD (whitespace/backticks allowed)."""
@@ -308,10 +326,10 @@ class CardPipeline:
             result.reason = "no_card"
             return
 
-        question = draft.question or utterance  # the text the display will show
-        if _URL_LIKE_RE.search(question):
-            result.reason = "checks_failed: url in question"
-            return
+        # Sanitize once, before any check: the checked text is exactly the shown text.
+        draft.say = sanitize_text(draft.say)
+        # URL-like tokens never reach the screen.
+        question = redact_urls(draft.question) or redact_urls(utterance)
 
         t1 = self._clock()
         check = self._checker(draft.say, list(draft.links))
@@ -319,12 +337,16 @@ class CardPipeline:
         if not check.ok:
             result.reason = "checks_failed: " + "; ".join(check.reasons)
             return
-        links = list(check.links)[:MAX_LINKS]
+        links = [
+            Link(title=sanitize_text(link.title) or link.url, url=link.url)
+            for link in list(check.links)[:MAX_LINKS]
+        ]
         if not draft.say and not links:
             result.reason = "checks_failed: empty card (no say and no links)"
             return
 
         t2 = self._clock()
+        draft.question = question
         reason = await self._critic_reason(conversation, render_card(draft, links))
         timings["critic_ms"] = self._ms_since(t2)
         if reason is not None:

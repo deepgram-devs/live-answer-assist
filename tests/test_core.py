@@ -1,6 +1,7 @@
 """Tests for the engine core (TranscriptEvents -> CardEvents) with a fake LLM and fake checker."""
 
 import asyncio
+import contextlib
 import logging
 import re
 from dataclasses import dataclass, field
@@ -273,7 +274,18 @@ def test_context_keeps_newest_turn_truncated_when_huge():
     _run(Core(pipeline, max_context_chars=50), [_customer("x" * 200 + " end?")])
     conversation, utterance = pipeline.calls[-1]
     assert len(conversation) == 50 and conversation.endswith("end?")
+    assert conversation.startswith("[Customer] x")
     assert utterance.endswith("end?")
+
+
+def test_truncated_rep_turn_keeps_label():
+    pipeline = RecordingPipeline()
+    _run(Core(pipeline, max_context_chars=60), [_rep("y" * 300), _customer("ok?")])
+    conversation = pipeline.calls[-1][0]
+    assert conversation == "[Customer] ok?"  # the huge rep turn is dropped for the budget
+    core = Core(RecordingPipeline(), max_context_chars=40)
+    core._add_turn("rep", "z" * 100)
+    assert core.conversation() == "[Deepgram - Rep] " + "z" * 23
 
 
 def test_call_context_header_present_when_given():
@@ -371,6 +383,52 @@ def test_input_error_propagates():
 
     with pytest.raises(RuntimeError, match="stream broke"):
         asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
+def test_worker_error_surfaces_while_input_still_open():
+    """A pipeline that returns a non-CardEvent breaks the worker; the error must not wait for input."""
+    class BadPipeline:
+        async def run(self, conversation: str, utterance: str) -> PipelineResult:
+            return PipelineResult(card="not a card", reason="card")  # type: ignore[arg-type]
+
+    state = {"input_closed": False}
+
+    async def events():
+        try:
+            yield _customer("q1")
+            await asyncio.Event().wait()  # input stays open forever
+        finally:
+            state["input_closed"] = True
+
+    async def scenario():
+        return [c async for c in Core(BadPipeline()).run(events())]
+
+    with pytest.raises(TypeError):
+        asyncio.run(asyncio.wait_for(scenario(), timeout=2))
+    assert state["input_closed"]
+
+
+def test_early_break_cancels_intake_and_closes_input():
+    state = {"input_closed": False, "cancelled": False}
+
+    async def events():
+        try:
+            yield _customer("q1")
+            await asyncio.Event().wait()  # more input would come later
+        except asyncio.CancelledError:
+            state["cancelled"] = True
+            raise
+        finally:
+            state["input_closed"] = True
+
+    async def scenario():
+        async with contextlib.aclosing(Core(RecordingPipeline()).run(events())) as cards:
+            async for card in cards:
+                assert card.utterance == "q1"
+                break
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=2))
+    assert state == {"input_closed": True, "cancelled": True}
 
 
 # ---------- latency + logging ----------

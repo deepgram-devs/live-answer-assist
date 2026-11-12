@@ -273,6 +273,42 @@ def test_connection_closing_early_raises():
         asyncio.run(collect())
 
 
+class ClosableAudio:
+    """Async iterator (not a generator) that blocks forever and records aclose()."""
+
+    def __init__(self, fail_close: bool = False) -> None:
+        self.closed = False
+        self.fail_close = fail_close
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self) -> bytes:
+        await asyncio.Event().wait()
+        raise StopAsyncIteration
+
+    async def aclose(self) -> None:
+        self.closed = True
+        if self.fail_close:
+            raise RuntimeError("close failed")
+
+
+@pytest.mark.parametrize("fail_close", [False, True])
+def test_stream_closes_audio_iterator_on_exit(fail_close):
+    conn = FakeConnection([{"type": "Error", "description": "bad"}])
+    adapter = DeepgramStt(api_key="", sample_rate=16000, connection_factory=lambda _: conn)
+    audio = ClosableAudio(fail_close=fail_close)
+
+    async def collect() -> None:
+        async for _ in adapter.stream(audio):
+            pass
+
+    with pytest.raises(SttError, match="bad"):
+        asyncio.run(asyncio.wait_for(collect(), timeout=2))
+    assert audio.closed
+    assert "close" in conn.calls
+
+
 def test_keepalive_sent_when_audio_pauses():
     async def paused_audio():
         yield b"abcd"

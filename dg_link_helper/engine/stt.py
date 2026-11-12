@@ -273,6 +273,10 @@ class DeepgramStt:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await task
+            aclose = getattr(audio_chunks, "aclose", None)
+            if aclose is not None:
+                with contextlib.suppress(Exception):
+                    await aclose()
             await conn.close()
 
     async def _pump(

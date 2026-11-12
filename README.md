@@ -168,6 +168,7 @@ dg-link-helper --replay call.wav | --live | --list-devices
   --mic-device NAME|IDX    rep microphone (default: system default input)
   --system-device NAME|IDX customer/system audio (default: first "BlackHole" device)
   --cache-dir PATH         source summary cache (default: ./.cache/sources)
+  --prompts-dir PATH       prompt files (default: the repo's prompts/)
   --model NAME             Deepgram model (default: nova-3)
   -v/--verbose             log per-card timings and pipeline decisions
 ```
@@ -359,6 +360,10 @@ or 16000 Hz in Audio MIDI Setup.
   design, and so do cards that fail the allowlist, the commitment guard or the critic (`-v` logs
   why).
 - In replay mode, check the WAV layout: the customer must be on channel 1 (or use a mono file).
+
+**Ctrl-C doesn't stop it right away.** After Ctrl-C it prints `stopping…` and finishes any
+network call in flight (for example fetching sources at startup). If it hasn't stopped within a
+few seconds, press Ctrl-C again.
 
 **Cards are slow.** `-v` logs per-card timings (writer, critic, total). The first start is slower
 because sources are being summarized; later starts use `.cache/sources/`. Keep `WRITER_MODEL` and

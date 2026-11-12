@@ -10,11 +10,11 @@ Both checks fail closed: a false match only drops a card, which is the safe outc
 from __future__ import annotations
 
 import re
-import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
 from dg_link_helper.engine.sources import Allowlist
+from dg_link_helper.engine.text import sanitize_text
 from dg_link_helper.events import EventError, Link
 
 # Anything URL-like: scheme URLs (any scheme), mailto:, email addresses, IPv4 addresses,
@@ -263,8 +263,8 @@ class CardCheck:
 
 
 def _normalize(text: str) -> str:
-    """NFKC-normalize and drop zero-width/bidi control chars (closes look-alike bypasses)."""
-    return _ZERO_WIDTH_RE.sub("", unicodedata.normalize("NFKC", text))
+    """Sanitize like the card text (NFKC, no control/format chars, dot look-alikes -> ".")."""
+    return _ZERO_WIDTH_RE.sub("", sanitize_text(text))
 
 
 def find_urls(text: str) -> list[str]:

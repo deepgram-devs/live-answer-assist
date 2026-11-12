@@ -108,9 +108,12 @@ class Core:
 
     def _add_turn(self, speaker: str, text: str) -> None:
         """Append a labeled turn; drop oldest turns beyond the char budget."""
-        line = f"{LABELS[speaker]} {text}"
+        prefix = f"{LABELS[speaker]} "
+        line = prefix + text
         if len(line) > self.max_context_chars:
-            line = line[-self.max_context_chars:]
+            budget = self.max_context_chars - len(prefix)
+            # Keep the speaker label and cut only the oldest part of the text.
+            line = prefix + text[-budget:] if budget > 0 else line[-self.max_context_chars:]
         self._turns.append(line)
         while len(self._turns) > 1 and self._turns_chars() > self.max_context_chars:
             self._turns.popleft()
@@ -217,8 +220,8 @@ class Core:
                 if item is _DONE:
                     break
                 yield item
+            await worker  # surface a worker error first, without waiting on open input
             await intake  # re-raise an input error, if any
-            await worker
         finally:
             for task in (intake, worker):
                 if not task.done():

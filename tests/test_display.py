@@ -127,3 +127,31 @@ def test_auto_color_on_for_tty_unless_no_color(monkeypatch: pytest.MonkeyPatch) 
     assert TerminalDisplay(stream=FakeTty()).color is True
     monkeypatch.setenv("NO_COLOR", "1")
     assert TerminalDisplay(stream=FakeTty()).color is False
+
+
+def test_control_and_escape_chars_are_stripped() -> None:
+    card = make_card(
+        question="Q\x1b[31mred\x1b[0m\x07 ok\x9b2J?",
+        say="Line one\nline\ttwo\x00\x7f.",
+        links=[Link("Dia\x1b]0;pwned\x07rization", "https://developers.deepgram.com/docs/diarization")],
+    )
+    out = render_card(card, color=False, width=80)
+    for ch in ("\x1b", "\x07", "\x00", "\x7f", "\x9b"):
+        assert ch not in out
+    assert "Q: Q[31mred[0m ok2J?" in out
+    assert "SAY THIS: Line one line two." in out
+    assert "• Dia]0;pwnedrization — https://developers.deepgram.com/docs/diarization" in out
+
+
+def test_status_strips_control_chars() -> None:
+    buf = io.StringIO()
+    TerminalDisplay(stream=buf, color=False).status("hi\x1b[2Jthere\nnext")
+    assert buf.getvalue() == "hi[2Jthere next\n"
+
+
+def test_render_caps_links_at_three() -> None:
+    card = make_card()
+    card.links.append(Link("Fourth", "https://developers.deepgram.com/docs/keyterm"))
+    out = render_card(card, color=False, width=80)
+    assert out.count("• ") == 3
+    assert "Fourth" not in out
