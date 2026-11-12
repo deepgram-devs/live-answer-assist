@@ -267,7 +267,7 @@ def test_replay_end_to_end_prints_one_card(fakes, capsys):
     out, err = capsys.readouterr()
     assert code == 0, err
     assert err == ""
-    assert out.count("SAY THIS:") == 1
+    assert out.count("ANSWER:") == 1
     assert f"Q: {QUESTION}" in out
     assert f"• Speaker Diarization — {DIAR}" in out
     assert "confidence 0.9" in out
@@ -326,7 +326,7 @@ def test_unapproved_link_gives_no_card(fakes, capsys):
     fakes["llm"].handler = lambda call: PASS_JSON if "# Card to review" in call.user else bad
     assert cli.main(_replay_args(fakes)) == 0
     out = capsys.readouterr().out
-    assert "SAY THIS" not in out and "evil" not in out
+    assert "ANSWER" not in out and "evil" not in out
 
 
 def test_keyboard_interrupt_exits_0_and_closes_capture(fakes, capsys):
@@ -436,7 +436,8 @@ def test_readme_flags_match_parser():
 
 def test_addendum_example_deflections_pass_commitment_guard():
     text = " ".join((REPO / "prompts" / "live_addendum.md").read_text(encoding="utf-8").split())
-    examples = [q for q in re.findall(r'"([^"]+)"', text) if len(q.split()) >= 5]
+    deflection = text.split("For any pricing, discount, roadmap, release-date or SLA question", 1)[1]
+    examples = [q for q in re.findall(r'"([^"]+)"', deflection) if len(q.split()) >= 5]
     assert len(examples) == 2
     for example in examples:
         assert check_commitments(example) == [], example

@@ -2,11 +2,11 @@
 Q: We have a contact center with thousands of concurrent calls recorded in
    stereo and we want to separate agent and customer reliably, what do you
    recommend?
-SAY THIS: Because agent and customer are already on separate stereo channels,
-          send the audio with multichannel enabled so each channel is
-          transcribed independently, which is more reliable than diarization for
-          this layout. Diarization is the fallback for mono recordings where
-          several people share one channel.
+ANSWER: Because agent and customer are already on separate stereo channels, send
+        the audio with multichannel enabled so each channel is transcribed
+        independently, which is more reliable than diarization for this layout.
+        Diarization is the fallback for mono recordings where several people
+        share one channel.
 • Multichannel vs Diarization — https://developers.deepgram.com/docs/multichannel-vs-diarization
 • Speaker Diarization — https://developers.deepgram.com/docs/diarization
 • Speaker Diarization again — https://developers.deepgram.com/docs/diarization

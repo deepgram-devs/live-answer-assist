@@ -1,7 +1,7 @@
 ────────────────────────────────────────────────────────────────────────────────
 Q: How do I tell speakers apart on a call?
-SAY THIS: Use multichannel when each speaker has their own channel; otherwise
-          turn on diarization.
+ANSWER: Use multichannel when each speaker has their own channel; otherwise turn
+        on diarization.
 • Speaker Diarization — https://developers.deepgram.com/docs/diarization
 • Multichannel vs Diarization — https://developers.deepgram.com/docs/multichannel-vs-diarization
 confidence 0.9 · 1.8s

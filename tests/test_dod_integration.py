@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from dg_link_helper.engine.answer import CardPipeline, Prompts
+from dg_link_helper.display.terminal import render_card
 from dg_link_helper.engine.core import Core, aiter_events, transcript_events_from_text
 from dg_link_helper.events import CardEvent, TranscriptEvent
 from tests.fakes import FakeLlm, LlmCall, critic_json
@@ -102,6 +103,25 @@ def test_docs_request_gives_url(checker):
     cards = _run(llm, checker, _customer("Can you send me the docs on multichannel?"))
     assert len(cards) == 1
     assert [link.url for link in cards[0].links] == [MULTI]
+
+
+def test_docs_request_gives_link_only_card_rendered_without_answer(checker):
+    # Live-format writer output: no DETAILS, empty SAY THIS, one allowlisted link.
+    writer = (
+        "QUESTION: Docs for keyterm prompting\nSAY THIS:\nLINKS:\n"
+        f"- Keyterm Prompting — {KEYTERM}\nCONFIDENCE: High — none"
+    )
+    llm = _llm(writer)
+    cards = _run(llm, checker, _customer("Can you send me the docs for keyterm prompting?"))
+    assert len(cards) == 1
+    card = CardEvent.from_json(cards[0].to_json())
+    assert card.say == ""
+    assert [link.url for link in card.links] == [KEYTERM]
+    critic_user = next(c.user for c in llm.calls if c.system[0]["text"] == CRITIC_SYS)
+    assert "SAY THIS: \n" in critic_user and KEYTERM in critic_user
+    out = render_card(card, color=False, width=80)
+    assert "ANSWER" not in out and "SAY THIS" not in out
+    assert f"• Keyterm Prompting — {KEYTERM}" in out
 
 
 def test_small_talk_gives_no_card(checker):

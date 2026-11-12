@@ -442,7 +442,7 @@ def test_load_prompts_missing_file(tmp_path):
 def test_live_addendum_exists_and_keeps_contract():
     text = " ".join(_read("live_addendum.md").split())
     assert "NO_CARD" in text
-    assert "35 words" in text
+    assert "25 words" in text
     assert "account team" in text
 
 
@@ -924,12 +924,39 @@ def test_live_addendum_pricing_always_gets_deflection_card():
     assert "no numbers" in text
 
 
-def test_live_addendum_docs_requests_hand_over_link_now():
+def test_live_addendum_docs_requests_get_link_only_card():
     text = " ".join(_read("live_addendum.md").split())
-    assert "put the most relevant source link on the card" in text
-    assert "here's the doc" in text
+    assert "give a link-only card" in text
+    assert "leave SAY THIS empty" in text
     assert "Never promise to send docs or links later" in text
-    for phrase in ('"I\'ll send"', '"after the call"'):
+
+
+def test_live_addendum_has_no_scripted_hand_over_example():
+    text = " ".join(_read("live_addendum.md").split())
+    assert "hand it over now" not in text
+    assert "(e.g. here's the doc, it's on my screen)" not in text
+    # The phrases may only appear in the list of things SAY THIS must never say.
+    banned = text.split("SAY THIS never describes what the reader will do:", 1)
+    assert len(banned) == 2
+    assert "on my screen" not in banned[0]
+    for phrase in ('"it\'s on my screen"', '"I\'ll walk you through"', '"I\'ll send"',
+                   '"after the call"', '"here\'s the doc"'):
+        assert phrase in banned[1]
+
+
+def test_live_addendum_concept_answers_are_short_plain_language():
+    text = " ".join(_read("live_addendum.md").split())
+    assert "not a script" in text
+    assert "one short plain-language sentence (two only if truly needed), 25 words max" in text
+    assert "no parameter names, code or jargon unless the customer used them" in text
+
+
+def test_live_critic_addendum_accepts_link_only_and_rejects_rep_actions():
+    text = " ".join(_read("live_critic_addendum.md").split())
+    assert "a link-only card (empty SAY THIS, one or more relevant links) is the correct format" in text
+    assert "A plain, informational one-sentence answer is correct" in text
+    assert "Fail speakable when SAY THIS describes what the reader will do" in text
+    for phrase in ('"it\'s on my screen"', '"I\'ll walk you through"'):
         assert phrase in text
 
 

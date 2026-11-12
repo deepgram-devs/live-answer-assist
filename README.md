@@ -6,7 +6,7 @@ dg-link-helper listens to the call on your Mac and transcribes it in real time w
 streaming. When the customer asks a question or asks for something ("can you send me the docs
 for that?"), it shows **you** a short card within a few seconds:
 
-- **SAY THIS:** a 1-2 sentence answer you can say out loud, and/or
+- **ANSWER:** a short, plain-language answer (usually one sentence), and/or
 - up to 3 **links** from the approved source list.
 
 Only the rep sees the cards. **It is not a meeting bot.** Nothing joins the call and the customer
@@ -220,15 +220,15 @@ next start.
 ```
 ────────────────────────────────────────────────────────────────────────────────
 Q: How do I tell speakers apart on a call?
-SAY THIS: Use multichannel when each speaker has their own channel; otherwise
-          turn on diarization.
+ANSWER: Use multichannel when each speaker has their own channel; otherwise turn
+        on diarization.
 • Speaker Diarization — https://developers.deepgram.com/docs/diarization
 • Multichannel vs Diarization — https://developers.deepgram.com/docs/multichannel-vs-diarization
 confidence 0.9 · 1.8s
 ```
 
-A request for docs can produce a link-only card (no SAY THIS line). The footer shows the critic's
-confidence and the latency from the end of the customer's utterance to the card.
+A request for docs gets a link-only card: just the link(s), no ANSWER line. The footer shows
+the critic's confidence and the latency from the end of the customer's utterance to the card.
 
 ---
 

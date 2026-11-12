@@ -37,7 +37,7 @@ def test_full_card_render() -> None:
     lines = out.splitlines()
     assert lines[0] == "─" * 80
     assert "Q: Does Deepgram support speaker diarization?" in lines
-    assert "SAY THIS: Yes, set diarize=true and each word gets a speaker label." in lines
+    assert "ANSWER: Yes, set diarize=true and each word gets a speaker label." in lines
     link_lines = [ln for ln in lines if ln.startswith("• ")]
     assert link_lines == [
         "• Diarization — https://developers.deepgram.com/docs/diarization",
@@ -49,7 +49,7 @@ def test_full_card_render() -> None:
 
 def test_link_only_card_has_no_say_line() -> None:
     out = render_card(make_card(say=""))
-    assert "SAY THIS" not in out
+    assert "ANSWER" not in out and "SAY THIS" not in out
     assert "• Diarization — https://developers.deepgram.com/docs/diarization" in out
 
 
@@ -59,8 +59,8 @@ def test_long_text_wraps_and_urls_stay_intact() -> None:
                      links=[Link("Long doc", LONG_URL)])
     out = render_card(card, width=40)
     lines = out.splitlines()
-    say_start = next(i for i, ln in enumerate(lines) if ln.startswith("SAY THIS: "))
-    assert lines[say_start + 1].startswith(" " * len("SAY THIS: "))
+    say_start = next(i for i, ln in enumerate(lines) if ln.startswith("ANSWER: "))
+    assert lines[say_start + 1].startswith(" " * len("ANSWER: "))
     for ln in lines:
         if LONG_URL not in ln:
             assert len(ln) <= 40
@@ -76,7 +76,7 @@ def test_no_color_has_no_escape_codes() -> None:
 
 def test_color_has_ansi_codes() -> None:
     out = render_card(make_card(), color=True)
-    assert "\x1b[1mSAY THIS:" in out
+    assert "\x1b[1mANSWER:" in out
     assert "\x1b[36mhttps://developers.deepgram.com/docs/diarization\x1b[0m" in out
 
 
@@ -139,7 +139,7 @@ def test_control_and_escape_chars_are_stripped() -> None:
     for ch in ("\x1b", "\x07", "\x00", "\x7f", "\x9b"):
         assert ch not in out
     assert "Q: Q[31mred[0m ok2J?" in out
-    assert "SAY THIS: Line one line two." in out
+    assert "ANSWER: Line one line two." in out
     assert "• Dia]0;pwnedrization — https://developers.deepgram.com/docs/diarization" in out
 
 

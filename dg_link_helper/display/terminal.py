@@ -20,6 +20,8 @@ DIM = "\x1b[2m"
 CYAN = "\x1b[36m"
 
 MIN_WIDTH = 20
+# Shown to the rep. "ANSWER", not "SAY THIS": the card is information, not a script.
+ANSWER_LABEL = "ANSWER: "
 
 _WHITESPACE_CONTROLS_RE = re.compile(r"[\t\n\r\v\f]+")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
@@ -63,7 +65,7 @@ def render_card(card: CardEvent, *, color: bool = False, width: int = 80) -> str
     lines += _wrap_labeled("Q: ", _clean(card.question), width, color, BOLD)
     say = _clean(card.say).strip()
     if say:
-        lines += _wrap_labeled("SAY THIS: ", say, width, color, BOLD)
+        lines += _wrap_labeled(ANSWER_LABEL, say, width, color, BOLD)
     for link in card.links[:MAX_LINKS]:
         lines.append(f"• {_clean(link.title)} — {_style(_clean(link.url), CYAN, color)}")
     lines.append(_style(_footer(card), DIM, color))
