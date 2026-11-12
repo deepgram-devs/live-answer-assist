@@ -47,9 +47,11 @@ is talking without guessing.
    - a `CardEvent` if everything passes, otherwise nothing.
 4. **Display** prints the card in the terminal.
 
-Sources are fetched and summarized once at **startup** (and cached), never per utterance, so each
-card costs exactly one writer call and one critic call. The static knowledge block uses prompt
-caching. The target is a card within about 3 seconds of the customer finishing a question.
+Docs pages are fetched once at **startup** (as Markdown, cached on disk) and split into small
+heading-based chunks in a local search index. For each customer question, a fast keyword search
+(BM25, no LLM, a few milliseconds) picks the most relevant chunks, and only those go to the writer
+and critic. Each card costs exactly one writer call and one critic call. The static prompts use
+prompt caching. The target is a card within about 3 seconds of the customer finishing a question.
 
 ---
 
@@ -172,7 +174,8 @@ dg-link-helper --replay call.wav | --live | --list-devices
   --audience appeng|sales  reader of the card (default: appeng)
   --mic-device NAME|IDX    rep microphone (default: system default input)
   --system-device NAME|IDX customer/system audio (default: first "BlackHole" device)
-  --cache-dir PATH         source summary cache (default: ./.cache/sources)
+  --cache-dir PATH         docs page cache (default: ./.cache/sources)
+  --refresh-sources        refetch every docs page instead of using the cache
   --prompts-dir PATH       prompt files (default: the repo's prompts/)
   --model NAME             Deepgram model (default: nova-3)
   -v/--verbose             log per-card timings and pipeline decisions
@@ -210,10 +213,16 @@ The file is streamed to Deepgram at **real-time speed**, so it behaves like a li
 
 ### First run
 
-At startup the tool fetches every approved source and summarizes it once. Summaries are cached in
-`.cache/sources/` (or `--cache-dir`), so later starts are fast. Delete that folder to refresh the
-summaries after the docs change. Sources that fail to fetch are not cached and are retried on the
-next start.
+At startup the tool fetches the Markdown version (`<url>.md`) of every approved
+`developers.deepgram.com` page, a few at a time, and splits each page into heading-based chunks
+(about 400 tokens max) for the local search index. Nothing is summarized by an LLM. Pages are
+cached in `.cache/sources/docs-v1/` (or under `--cache-dir`), so later starts read from disk and are
+fast. A page that fails to fetch is retried after an hour; until then the index uses its title and
+`notes` from `sources.csv`. Other sources (for example the GitHub link) are never fetched: they are
+indexed by title and `notes` only.
+
+When the docs change, run once with `--refresh-sources` to refetch every page (a page that fails
+to refetch keeps its cached copy). Deleting the cache folder has the same effect.
 
 ### What a card looks like
 
@@ -242,11 +251,12 @@ the critic's confidence and the latency from the end of the customer's utterance
 | `title` | Link title shown on the card |
 | `type` | e.g. `docs`, `github` |
 | `customer_safe` | Only rows with `yes` are used. Anything else is ignored. |
-| `notes` | Free text, not shown to customers |
+| `notes` | Short description; indexed for search, not shown on cards |
+| `topic` | Optional docs area (e.g. `Speech-to-text`), indexed for search |
 
 Every link on a card must **exactly** match a `url` from a `customer_safe=yes` row. This is enforced
 in code, not just in the prompt. To add a source, add a row with `customer_safe=yes` and restart. New
-URLs are summarized on the next start. Use `--sources PATH` to point at a different file.
+URLs are fetched and indexed on the next start. Use `--sources PATH` to point at a different file.
 
 ---
 
@@ -296,7 +306,8 @@ dg_link_helper/
     stt.py             Deepgram streaming → TranscriptEvents
     core.py            TranscriptEvents → CardEvents (context window, detect → answer → critic)
     sources.py         load sources.csv (customer_safe=yes)
-    knowledge.py       fetch + summarize sources at startup, disk cache
+    knowledge.py       page fetching (timeouts, size cap, failure reasons); legacy summarizer
+    docs_index.py      docs pages → cached Markdown → heading chunks → BM25 search
     answer.py          writer + critic
     guards.py          URL allowlist, commitment guard
     llm.py             thin LLM interface (Anthropic in production, fakes in tests)
@@ -372,5 +383,5 @@ network call in flight (for example fetching sources at startup). If it hasn't s
 few seconds, press Ctrl-C again.
 
 **Cards are slow.** `-v` logs per-card timings (writer, critic, total). The first start is slower
-because sources are being summarized; later starts use `.cache/sources/`. Keep `WRITER_MODEL` and
+because docs pages are being fetched; later starts use `.cache/sources/`. Keep `WRITER_MODEL` and
 `CRITIC_MODEL` on a fast model, and check your network to Deepgram and Anthropic.

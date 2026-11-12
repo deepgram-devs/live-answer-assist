@@ -226,6 +226,15 @@ def write_rows(rows: Iterable[Row], out: Path) -> None:
             writer.writerow(row.as_dict())
 
 
+def topic_counts(rows: Iterable[Row]) -> list[tuple[str, int]]:
+    """Rows per topic, most first (ties by name); a blank topic is reported as '(none)'."""
+    counts: dict[str, int] = {}
+    for row in rows:
+        name = row.topic or "(none)"
+        counts[name] = counts.get(name, 0) + 1
+    return sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+
+
 def fetch_llms(url: str) -> str:
     """Download llms.txt."""
     resp = requests.get(url, timeout=30)
@@ -256,6 +265,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"build_sources: error: could not fetch {args.llms_url}: {exc}", file=sys.stderr)
         return 1
     print(f"wrote {len(rows)} rows to {args.out}")
+    for topic, count in topic_counts(rows):
+        print(f"  {count:>4}  {topic}")
     return 0
 
 

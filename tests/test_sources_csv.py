@@ -2,12 +2,15 @@
 
 import csv
 from pathlib import Path
+from urllib.parse import urlparse
 
 from dg_link_helper.engine.sources import Allowlist, load_sources
 
 REPO = Path(__file__).resolve().parent.parent
 SOURCES = REPO / "sources.csv"
 MANUAL = REPO / "scripts" / "manual_sources.csv"
+DOCS_HOST = "developers.deepgram.com"
+NON_DOCS_URLS = {"https://github.com/deepgram"}
 
 
 def _rows(path: Path) -> list[dict[str, str]]:
@@ -50,3 +53,9 @@ def test_repo_sources_keep_manual_rows_verbatim() -> None:
             assert got[col] == m[col], (m["url"], col)
         if m["notes"]:
             assert got["notes"] == m["notes"], m["url"]
+
+
+def test_repo_sources_hosts_are_docs_except_github() -> None:
+    urls = [r["url"] for r in _rows(SOURCES)]
+    others = {u for u in urls if urlparse(u).hostname != DOCS_HOST}
+    assert others == NON_DOCS_URLS

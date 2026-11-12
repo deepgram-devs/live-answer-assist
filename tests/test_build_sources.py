@@ -168,6 +168,10 @@ def test_main_uses_requests_and_reports_fetch_error(tmp_path, monkeypatch, llms_
     assert code == 0
     assert seen == ["https://llms.example/x"]
     assert load_sources(out)
+    printed = capsys.readouterr().out.splitlines()
+    assert printed[0].startswith("wrote ")
+    counts = bs.topic_counts(bs.rows_from_llms(llms_text))
+    assert printed[1:] == [f"  {n:>4}  {t}" for t, n in counts]
 
     def boom(url, timeout):
         raise requests.ConnectionError("offline")
@@ -175,6 +179,16 @@ def test_main_uses_requests_and_reports_fetch_error(tmp_path, monkeypatch, llms_
     monkeypatch.setattr(bs.requests, "get", boom)
     assert bs.main(["--out", str(tmp_path / "x.csv")]) == 1
     assert "could not fetch" in capsys.readouterr().err
+
+
+def test_topic_counts_sorted_and_blank_named() -> None:
+    rows = [
+        bs.Row(url="a", title="a", type="docs", topic="STT"),
+        bs.Row(url="b", title="b", type="docs", topic="TTS"),
+        bs.Row(url="c", title="c", type="docs", topic="STT"),
+        bs.Row(url="d", title="d", type="github"),
+    ]
+    assert bs.topic_counts(rows) == [("STT", 2), ("(none)", 1), ("TTS", 1)]
 
 
 def test_manual_file_keeps_original_rows() -> None:

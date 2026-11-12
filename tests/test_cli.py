@@ -16,7 +16,7 @@ import pytest
 
 from dg_link_helper import cli
 from dg_link_helper.engine.guards import check_commitments
-from dg_link_helper.engine.knowledge import KnowledgeBase
+from dg_link_helper.engine.docs_index import Chunk, DocsIndex, LoadedDocs
 from dg_link_helper.engine.stt import SttError
 from dg_link_helper.events import TranscriptEvent
 from tests.fakes import FakeLlm, LlmCall, critic_json
@@ -85,6 +85,7 @@ def test_defaults():
     assert args.audience == "appeng"
     assert args.mic_device is None and args.system_device is None
     assert args.cache_dir == Path(".cache/sources")
+    assert args.refresh_sources is False
     assert args.prompts_dir is None
     assert args.model == "nova-3"
     assert args.verbose == 0
@@ -215,11 +216,12 @@ def fakes(monkeypatch, keys, tmp_path):
         state["llm_keys"].append(api_key)
         return llm
 
-    async def fake_load_knowledge(sources, summarizer, **kw):
-        state["summarizer"] = summarizer
-        return KnowledgeBase(
-            text="[S1] Speaker Diarization\nURL: " + DIAR,
-            source_count=len(sources),
+    async def fake_load_docs_index(sources, **kw):
+        state["index_kwargs"] = kw
+        chunk = Chunk(url=DIAR, title="Speaker Diarization", text="Set diarize=true.",
+                      topic="Speech-to-text")
+        return LoadedDocs(
+            index=DocsIndex([chunk]),
             statuses={s.url: "cached" for s in sources},
             elapsed_s=0.0,
         )
@@ -246,7 +248,7 @@ def fakes(monkeypatch, keys, tmp_path):
     ]
     FakeStt.action = None
     monkeypatch.setattr(cli, "AnthropicLlm", make_llm)
-    monkeypatch.setattr(cli, "load_knowledge", fake_load_knowledge)
+    monkeypatch.setattr(cli, "load_docs_index", fake_load_docs_index)
     monkeypatch.setattr(cli, "DeepgramStt", FakeStt)
     monkeypatch.setattr(cli, "ReplayCapture", make_replay)
     state["llm"] = llm
@@ -272,7 +274,8 @@ def test_replay_end_to_end_prints_one_card(fakes, capsys):
     assert f"• Speaker Diarization — {DIAR}" in out
     assert "confidence 0.9" in out
     assert re.search(r"loading \d+ approved sources…", out)
-    assert "knowledge ready in 0.0s (" in out and "cached, 0 fetched, 0 failed)" in out
+    assert "knowledge ready in 0.0s (" in out
+    assert "cached, 0 fetched, 0 failed, 0 link-only; 1 chunks)" in out
     assert out.rstrip().endswith("replay finished")
     # wiring
     stt = FakeStt.instances[0]
@@ -284,6 +287,17 @@ def test_replay_end_to_end_prints_one_card(fakes, capsys):
     assert [c.model for c in fakes["llm"].calls] == ["claude-haiku-5-5"] * 2
     assert fakes["closed"]
     assert SECRET_DG not in out and SECRET_AN not in out
+
+
+def test_docs_index_wiring_and_refresh_flag(fakes, capsys):
+    assert cli.main(_replay_args(fakes)) == 0
+    assert fakes["index_kwargs"] == {"cache_dir": fakes["cache"], "refresh": False}
+    writer = fakes["llm"].calls[0]
+    retrieved = writer.system[-1]["text"]
+    assert retrieved.startswith("# Knowledge sources (retrieved for this question)")
+    assert DIAR in retrieved and "cache_control" not in writer.system[-1]
+    assert cli.main(_replay_args(fakes, "--refresh-sources")) == 0
+    assert fakes["index_kwargs"]["refresh"] is True
 
 
 def test_env_models_are_used(fakes, monkeypatch, capsys):
@@ -344,11 +358,11 @@ def test_keyboard_interrupt_exits_0_and_closes_capture(fakes, capsys):
 
 
 def test_keyboard_interrupt_during_startup_prints_stopping(fakes, monkeypatch, capsys):
-    async def slow_knowledge(sources, summarizer, **kw):
+    async def slow_knowledge(sources, **kw):
         os.kill(os.getpid(), signal.SIGINT)
         await asyncio.sleep(5)
 
-    monkeypatch.setattr(cli, "load_knowledge", slow_knowledge)
+    monkeypatch.setattr(cli, "load_docs_index", slow_knowledge)
     code = cli.main(_replay_args(fakes))
     out, err = capsys.readouterr()
     assert code == 0

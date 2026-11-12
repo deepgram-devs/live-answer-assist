@@ -195,9 +195,10 @@ class Core:
             card, reason, timings = None, "error", {}
         latency_ms = round((self._clock() - job.received) * 1000.0, 1)
         log.info(
-            "card timing: reason=%s writer_ms=%s checks_ms=%s critic_ms=%s total_ms=%s "
-            "latency_ms=%s",
+            "card timing: reason=%s retrieve_ms=%s writer_ms=%s checks_ms=%s critic_ms=%s "
+            "total_ms=%s latency_ms=%s",
             reason,
+            timings.get("retrieve_ms"),
             timings.get("writer_ms"),
             timings.get("checks_ms"),
             timings.get("critic_ms"),

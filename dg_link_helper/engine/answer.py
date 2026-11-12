@@ -1,7 +1,11 @@
 """Card pipeline: one writer call -> code checks -> one critic call -> CardEvent (or nothing).
 
-No env reads and no global state: models, prompts, knowledge and the safety checker are
-constructor arguments. A failure anywhere drops the card; `run` never raises.
+No env reads and no global state: models, prompts, knowledge, the retriever and the safety
+checker are constructor arguments. A failure anywhere drops the card; `run` never raises.
+
+Knowledge reaches the models in two system blocks: the static `knowledge_text` (prompt-cached
+with the instructions) and, if a retriever is set, the top docs chunks for the triggering
+utterance (a per-call block after the cache breakpoint).
 """
 
 from __future__ import annotations
@@ -17,6 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence
 
+from dg_link_helper.engine.docs_index import Chunk, estimate_tokens, retrieval_context
 from dg_link_helper.engine.llm import LlmClient, LlmResult, complete_with_meta
 from dg_link_helper.engine.text import sanitize_text
 from dg_link_helper.events import MAX_LINKS, CardEvent, Link
@@ -26,6 +31,9 @@ log = logging.getLogger(__name__)
 raw_log = logging.getLogger("dg_link_helper.answer")
 
 DEFAULT_MODEL = "claude-haiku-5-5"
+DEFAULT_RETRIEVAL_K = 6
+DEFAULT_RETRIEVAL_BUDGET_TOKENS = 3500
+NO_RETRIEVED = "(No approved docs matched this question.)"
 # Haiku 5.5 thinks adaptively by default, which can eat the whole token budget and leave no
 # text; a short card needs no thinking. Disabling thinking requires effort "high" or below.
 DEFAULT_THINKING: dict[str, Any] = {"type": "disabled"}
@@ -120,6 +128,14 @@ class CardChecker(Protocol):
     def __call__(self, say: str, links: list[Link]) -> CardCheckLike: ...
 
 
+class Retriever(Protocol):
+    """Finds the docs chunks for an utterance (e.g. engine.docs_index.DocsIndex)."""
+
+    def search(
+        self, query: str, k: int = ..., *, context: str = "", topics: Sequence[str] = ()
+    ) -> Sequence[Chunk]: ...
+
+
 @dataclass
 class PipelineResult:
     """Outcome of one pipeline run: a card or the reason there is none."""
@@ -128,6 +144,7 @@ class PipelineResult:
     reason: str
     timings: dict[str, float] = field(default_factory=dict)
     raw_writer: str = ""
+    retrieved_urls: list[str] = field(default_factory=list)
 
 
 # ---------- prompts ----------
@@ -308,7 +325,12 @@ def failed_checks(review: dict[str, Any]) -> list[str]:
 
 
 def _system_blocks(instructions: str, knowledge_text: str) -> list[dict[str, Any]]:
-    """Instructions + static knowledge; cache_control on the last block caches both."""
+    """Instructions + static knowledge; cache_control on the last block caches both.
+
+    With no static knowledge, the instructions block alone carries the cache breakpoint.
+    """
+    if not knowledge_text.strip():
+        return [{"type": "text", "text": instructions, "cache_control": {"type": "ephemeral"}}]
     return [
         {"type": "text", "text": instructions},
         {
@@ -319,6 +341,41 @@ def _system_blocks(instructions: str, knowledge_text: str) -> list[dict[str, Any
     ]
 
 
+def format_retrieved(chunks: Sequence[Chunk], budget_tokens: int) -> tuple[str, list[str]]:
+    """Group chunks by page as numbered `[S1]` sources, within a token budget.
+
+    Chunks are taken in rank order; one that would exceed the budget is skipped. Returns the
+    text and the page URLs it contains, in order.
+    """
+    pages: dict[str, list[Chunk]] = {}
+    used = 0
+    for chunk in chunks:
+        cost = estimate_tokens(chunk.text) + estimate_tokens(chunk.heading) + 4
+        if chunk.url not in pages:
+            cost += estimate_tokens(f"{chunk.title} {chunk.url} {chunk.topic}") + 6
+        if used + cost > budget_tokens:
+            continue
+        used += cost
+        pages.setdefault(chunk.url, []).append(chunk)
+    if not pages:
+        return NO_RETRIEVED, []
+    blocks = []
+    for i, (url, page_chunks) in enumerate(pages.items(), 1):
+        first = page_chunks[0]
+        lines = [f"[S{i}] {first.title or url}", f"URL: {url}"]
+        if first.topic:
+            lines.append(f"Topic: {first.topic}")
+        for chunk in page_chunks:
+            lines.append(f"## {chunk.heading}\n{chunk.text}" if chunk.heading else chunk.text)
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks), list(pages)
+
+
+def _retrieved_block(text: str) -> dict[str, Any]:
+    """Per-utterance knowledge block (no cache_control: it changes on every call)."""
+    return {"type": "text", "text": "# Knowledge sources (retrieved for this question)\n" + text}
+
+
 class CardPipeline:
     """Turns recent conversation into at most one safe card (writer -> checks -> critic)."""
 
@@ -326,9 +383,13 @@ class CardPipeline:
         self,
         llm: LlmClient,
         *,
-        knowledge_text: str,
+        knowledge_text: str = "",
         prompts: Prompts,
         checker: CardChecker,
+        retriever: Retriever | None = None,
+        retrieval_k: int = DEFAULT_RETRIEVAL_K,
+        retrieval_budget_tokens: int = DEFAULT_RETRIEVAL_BUDGET_TOKENS,
+        retrieval_context_turns: int = 2,
         writer_model: str = DEFAULT_MODEL,
         critic_model: str = DEFAULT_MODEL,
         writer_max_tokens: int = 400,
@@ -345,6 +406,10 @@ class CardPipeline:
         _check_thinking_effort("critic", critic_thinking, critic_effort)
         self._llm = llm
         self._checker = checker
+        self._retriever = retriever
+        self.retrieval_k = retrieval_k
+        self.retrieval_budget_tokens = retrieval_budget_tokens
+        self.retrieval_context_turns = retrieval_context_turns
         self._writer_system = _system_blocks(prompts.writer, knowledge_text)
         self._critic_system = _system_blocks(prompts.critic, knowledge_text)
         self.writer_model = writer_model
@@ -395,11 +460,19 @@ class CardPipeline:
         result: PipelineResult,
     ) -> None:
         timings = result.timings
+        writer_system, critic_system = self._writer_system, self._critic_system
+        if self._retriever is not None:
+            tr = self._clock()
+            text = self._retrieve(self._retriever, conversation, utterance, result)
+            block = _retrieved_block(text)
+            timings["retrieve_ms"] = self._ms_since(tr)
+            writer_system = writer_system + [block]
+            critic_system = critic_system + [block]
         t0 = self._clock()
         written = await complete_with_meta(
             self._llm,
             model=self.writer_model,
-            system=self._writer_system,
+            system=writer_system,
             user=writer_message(conversation, utterance, answered),
             max_tokens=self.writer_max_tokens,
             thinking=self.writer_thinking,
@@ -448,7 +521,9 @@ class CardPipeline:
 
         t2 = self._clock()
         draft.question = question
-        reason = await self._critic_reason(conversation, utterance, render_card(draft, links))
+        reason = await self._critic_reason(
+            critic_system, conversation, utterance, render_card(draft, links)
+        )
         timings["critic_ms"] = self._ms_since(t2)
         if reason is not None:
             result.reason = reason
@@ -465,15 +540,32 @@ class CardPipeline:
         )
         result.reason = "card"
 
+    def _retrieve(
+        self, retriever: Retriever, conversation: str, utterance: str, result: PipelineResult
+    ) -> str:
+        """Top docs chunks for the utterance (plus a little context), formatted as sources."""
+        context = retrieval_context(
+            conversation, utterance, turns=self.retrieval_context_turns
+        )
+        chunks = retriever.search(utterance, self.retrieval_k, context=context)
+        text, urls = format_retrieved(chunks, self.retrieval_budget_tokens)
+        result.retrieved_urls = urls
+        log.info("retrieved %d chunk(s) from %d page(s)", len(chunks), len(urls))
+        return text
+
     async def _critic_reason(
-        self, conversation: str, utterance: str, card_text: str
+        self,
+        system: list[dict[str, Any]],
+        conversation: str,
+        utterance: str,
+        card_text: str,
     ) -> str | None:
         """One critic call. None if the card passes, else the drop reason."""
         try:
             reviewed = await complete_with_meta(
                 self._llm,
                 model=self.critic_model,
-                system=self._critic_system,
+                system=system,
                 user=(
                     f"# Recent conversation\n{conversation}\n\n"
                     f"# Latest customer utterance\n{utterance}\n\n"

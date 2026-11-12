@@ -34,14 +34,15 @@ from dg_link_helper.engine.answer import (  # noqa: E402
     load_prompts,
 )
 from dg_link_helper.engine.core import Core  # noqa: E402
-from dg_link_helper.engine.guards import check_card  # noqa: E402
-from dg_link_helper.engine.knowledge import (  # noqa: E402
-    STATUS_CACHED,
-    STATUS_SUMMARIZED,
-    KnowledgeBase,
-    SourceSummarizer,
-    load_knowledge,
+from dg_link_helper.engine.docs_index import (  # noqa: E402
+    DOC_CACHED,
+    DOC_FETCHED,
+    DOC_LINK_ONLY,
+    DOC_STALE,
+    LoadedDocs,
+    load_docs_index,
 )
+from dg_link_helper.engine.guards import check_card  # noqa: E402
 from dg_link_helper.engine.llm import AnthropicLlm  # noqa: E402
 from dg_link_helper.engine.sources import Allowlist, SourcesError, load_sources  # noqa: E402
 from dg_link_helper.engine.stt import DEFAULT_MODEL as DEFAULT_STT_MODEL  # noqa: E402
@@ -102,7 +103,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help='customer/system audio (default: first "BlackHole" device)')
     parser.add_argument("--cache-dir", metavar="PATH", type=Path,
                         default=Path(".cache") / "sources",
-                        help="source summary cache (default: ./.cache/sources)")
+                        help="docs page cache (default: ./.cache/sources)")
+    parser.add_argument("--refresh-sources", action="store_true",
+                        help="refetch every docs page instead of using the cache")
     parser.add_argument("--prompts-dir", metavar="PATH", type=Path, default=None,
                         help="prompt files (default: the repo's prompts/)")
     parser.add_argument("--model", metavar="NAME", default=DEFAULT_STT_MODEL,
@@ -176,14 +179,16 @@ def list_devices() -> int:
     return EXIT_OK
 
 
-def _knowledge_status(kb: KnowledgeBase) -> str:
-    statuses = list(kb.statuses.values())
-    cached = statuses.count(STATUS_CACHED)
-    fetched = statuses.count(STATUS_SUMMARIZED)
-    failed = len(statuses) - cached - fetched
+def _knowledge_status(docs: LoadedDocs) -> str:
+    statuses = list(docs.statuses.values())
+    cached = statuses.count(DOC_CACHED) + statuses.count(DOC_STALE)
+    fetched = statuses.count(DOC_FETCHED)
+    link_only = statuses.count(DOC_LINK_ONLY)
+    failed = len(statuses) - cached - fetched - link_only
     return (
-        f"knowledge ready in {kb.elapsed_s:.1f}s "
-        f"({cached} cached, {fetched} fetched, {failed} failed)"
+        f"knowledge ready in {docs.elapsed_s:.1f}s "
+        f"({cached} cached, {fetched} fetched, {failed} failed, {link_only} link-only; "
+        f"{len(docs.index)} chunks)"
     )
 
 
@@ -199,7 +204,7 @@ async def run(
     environ: Mapping[str, str],
     display: TerminalDisplay,
 ) -> None:
-    """Start up (sources, knowledge, prompts) and stream capture -> engine -> display."""
+    """Start up (sources, docs index, prompts) and stream capture -> engine -> display."""
     sources = load_sources(args.sources)
     if not sources:
         raise SourcesError(f"no customer_safe=yes sources in {args.sources}")
@@ -208,14 +213,15 @@ async def run(
     capture = _make_capture(args)  # validates the WAV / devices before any network work
     try:
         display.status(f"loading {len(sources)} approved sources…")
+        docs = await load_docs_index(
+            sources, cache_dir=args.cache_dir, refresh=args.refresh_sources
+        )
+        display.status(_knowledge_status(docs))
         llm = AnthropicLlm(keys["ANTHROPIC_API_KEY"])
-        summarizer = SourceSummarizer(llm, cache_dir=args.cache_dir)
-        knowledge = await load_knowledge(sources, summarizer)
-        display.status(_knowledge_status(knowledge))
         pipeline = CardPipeline(
             llm,
-            knowledge_text=knowledge.text,
             prompts=prompts,
+            retriever=docs.index,
             checker=lambda say, links: check_card(say, links, allowlist),
             writer_model=_env_model(environ, "WRITER_MODEL"),
             critic_model=_env_model(environ, "CRITIC_MODEL"),
