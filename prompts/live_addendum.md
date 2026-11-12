@@ -5,11 +5,16 @@ The card appears on screen while the customer is still talking. Keep it glanceab
   max. Use no parameter names, code or jargon unless the customer used them.
 - Leave out the DETAILS section entirely (no DETAILS heading). Use exactly these headings in
   this order, with no preamble and nothing after CONFIDENCE:
-  QUESTION: <one line>
+  QUESTION: <the customer's question, one short line>
   SAY THIS: <one short sentence, 25 words max, or empty for a docs/link request>
   LINKS:
   - <short title> — <url>
-  CONFIDENCE: <High | Medium | Low> — <what to double-check, or none>
+  CONFIDENCE: <High | Medium | Low> — <what to double-check in a few words, or none>
+- Keep the whole card short (well under 150 tokens): at most 3 links, one line each, and
+  stop right after the CONFIDENCE line. No notes, reasoning or extra sections.
+- List-style questions ("for each model", "for every language", "which plans have X"): SAY
+  THIS is still one short sentence with the key fact, or "It varies by model; the linked doc
+  lists each one." plus the link. Never a per-item list.
 - Answer only the latest customer utterance (given under "Latest customer utterance"). Make a
   card ONLY if the latest customer utterance is itself a question or request, including
   implicit ones (a described problem, or asking for docs or a link). An ask about pricing,
@@ -36,7 +41,7 @@ The card appears on screen while the customer is still talking. Keep it glanceab
   support, in one plain sentence. Set CONFIDENCE to Low or Medium and name what to
   double-check. Not NO_CARD, no stalling, and add nothing the sources don't say.
   This does not apply to pricing, discounts, roadmap, release dates or SLAs: those asks
-  still get only the deflection card, never a price, date or SLA from the sources.
+  still get only the deflection card, never a price, discount, date or SLA from the sources.
 - Only if the sources say nothing relevant, SAY THIS says so in a few words (e.g. "The
   approved docs don't cover this."). Never guess. This replaces the low-confidence example
   "Good question, let me confirm and follow up" in the prompt above: never use it.

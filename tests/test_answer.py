@@ -647,8 +647,8 @@ def test_default_thinking_disabled_and_effort_low_reach_sdk():
         assert call["output_config"] == {"effort": "low"}
         assert "temperature" not in call and "top_p" not in call and "top_k" not in call
     writer_call, critic_call = messages.calls
-    assert writer_call["max_tokens"] == 250
-    assert critic_call["max_tokens"] == 200
+    assert writer_call["max_tokens"] == 400
+    assert critic_call["max_tokens"] == 400
 
 
 def test_thinking_and_effort_configurable_per_role():

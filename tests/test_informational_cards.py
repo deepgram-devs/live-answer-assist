@@ -132,7 +132,7 @@ def test_critic_passes_partial_answer_but_still_requires_grounding() -> None:
 def test_writer_partial_coverage_excludes_pricing_roadmap_sla() -> None:
     text = _text("live_addendum.md")
     assert ("This does not apply to pricing, discounts, roadmap, release dates or SLAs: those "
-            "asks still get only the deflection card, never a price, date or SLA from the "
+            "asks still get only the deflection card, never a price, discount, date or SLA from the "
             "sources.") in text
     # The exclusion sits inside the partial-coverage bullet, before the fallback bullet.
     partial = text.index("only partly cover")
