@@ -127,3 +127,22 @@ def test_critic_passes_partial_answer_but_still_requires_grounding() -> None:
             "and what to double-check, passes honest_uncertainty.") in text
     assert "Do not fail it just for being partial." in text
     assert "Any claim the sources don't support still fails grounded." in text
+
+
+def test_writer_partial_coverage_excludes_pricing_roadmap_sla() -> None:
+    text = _text("live_addendum.md")
+    assert ("This does not apply to pricing, discounts, roadmap, release dates or SLAs: those "
+            "asks still get only the deflection card, never a price, date or SLA from the "
+            "sources.") in text
+    # The exclusion sits inside the partial-coverage bullet, before the fallback bullet.
+    partial = text.index("only partly cover")
+    exclusion = text.index("This does not apply to pricing")
+    assert partial < exclusion < text.index("Only if the sources say nothing relevant")
+
+
+def test_critic_partial_answer_still_must_address_latest_utterance() -> None:
+    text = _text("live_critic_addendum.md")
+    assert ("A partial answer must still address the latest customer utterance: "
+            "right_question still applies.") in text
+    assert text.index("Do not fail it just for being partial.") < text.index(
+        "A partial answer must still address")

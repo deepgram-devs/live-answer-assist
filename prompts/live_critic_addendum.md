@@ -15,7 +15,8 @@ The card is shown during a live call, so review it fast and reply short.
   mixed ask needs an answer plus the link.
 - A short partial answer that the sources support, with CONFIDENCE Low or Medium and what
   to double-check, passes honest_uncertainty. Do not fail it just for being partial. Any
-  claim the sources don't support still fails grounded.
+  claim the sources don't support still fails grounded. A partial answer must still
+  address the latest customer utterance: right_question still applies.
 - Fail speakable when SAY THIS describes what the reader will do or promises an action, e.g.
   "it's on my screen", "here's the doc", "let me show you", "I'll walk you through" or
   "I'll send". Exception: on a pricing, roadmap or SLA deflection card, a hand-off to the
