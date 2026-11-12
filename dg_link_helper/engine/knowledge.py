@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import time
 from dataclasses import dataclass, field
@@ -23,7 +24,16 @@ log = logging.getLogger(__name__)
 DEFAULT_SUMMARY_MODEL = "claude-haiku-5-5"
 CACHE_VERSION = "v1"
 MAX_PAGE_CHARS = 20000
+MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024
+FETCH_TIMEOUT_S = 10.0
+FETCH_FAILURE_TTL_S = 3600.0
+ACCEPTED_MEDIA_TYPES = frozenset(
+    {"text/html", "application/xhtml+xml", "text/markdown", "text/x-markdown", "text/plain"}
+)
 SUMMARY_MAX_TOKENS = 600
+# Hidden thinking can use the whole token budget and leave no text, so disable it by default.
+SUMMARY_THINKING: dict[str, Any] = {"type": "disabled"}
+SUMMARY_EFFORT = "low"
 FETCH_FAILED = "[Could not fetch this page.]"
 SUMMARY_FAILED = "[Could not summarize this page.]"
 
@@ -38,6 +48,7 @@ SUMMARY_SYSTEM = (
 STATUS_CACHED = "cached"
 STATUS_SUMMARIZED = "summarized"
 STATUS_FETCH_FAILED = "fetch_failed"
+STATUS_FETCH_FAILED_CACHED = "fetch_failed (cached)"
 STATUS_ERROR = "error"
 
 
@@ -55,6 +66,18 @@ class HttpSession(Protocol):
     def get(self, url: str, **kwargs: Any) -> Any: ...
 
 
+@dataclass(frozen=True)
+class FetchResult:
+    """Fetched page text, or "" plus a short failure reason (never page contents)."""
+
+    text: str
+    reason: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return bool(self.text)
+
+
 def _candidate_urls(url: str) -> list[str]:
     """Deepgram docs serve clean Markdown at `<page>.md`; try that first."""
     if "developers.deepgram.com" in url:
@@ -62,23 +85,95 @@ def _candidate_urls(url: str) -> list[str]:
     return [url]
 
 
-def fetch_text(url: str, *, session: HttpSession | None = None, timeout_s: float = 15) -> str:
-    """Fetch a page and return its visible text (capped), or "" on any failure."""
+def _media_type(resp: Any) -> str:
+    headers = getattr(resp, "headers", None) or {}
+    return str(headers.get("content-type", "")).split(";")[0].strip().lower()
+
+
+def _read_capped(resp: Any, max_bytes: int) -> bytes:
+    """Read at most `max_bytes` of the (streamed) body, then stop downloading."""
+    buf = bytearray()
+    for chunk in resp.iter_content(chunk_size=64 * 1024):
+        buf.extend(chunk)
+        if len(buf) >= max_bytes:
+            break
+    return bytes(buf[:max_bytes])
+
+
+def _visible_text(body: str, media_type: str) -> str:
+    """Markdown/plain text is used as-is; HTML is reduced to its visible text."""
+    if media_type in ("text/markdown", "text/x-markdown", "text/plain"):
+        return body.strip()
+    soup = BeautifulSoup(body, "html.parser")
+    for tag in soup(["script", "style", "noscript"]):
+        tag.decompose()
+    return soup.get_text(" ", strip=True)
+
+
+def _fetch_one(
+    session: HttpSession, url: str, *, timeout_s: float, max_bytes: int, max_chars: int
+) -> FetchResult:
+    """Fetch one candidate URL; failures carry a reason (status / exception type / empty)."""
+    try:
+        resp = session.get(
+            url,
+            timeout=timeout_s,
+            headers={"User-Agent": "Mozilla/5.0"},
+            allow_redirects=True,
+            stream=True,
+        )
+    except Exception as exc:  # network error: report only the exception type
+        return FetchResult("", type(exc).__name__)
+    try:
+        status = getattr(resp, "status_code", None)
+        if not getattr(resp, "ok", False):
+            return FetchResult("", f"HTTP {status}")
+        media_type = _media_type(resp)
+        if media_type and media_type not in ACCEPTED_MEDIA_TYPES:
+            return FetchResult("", f"unsupported content-type {media_type}")
+        raw = _read_capped(resp, max_bytes)
+        body = raw.decode(getattr(resp, "encoding", None) or "utf-8", errors="replace")
+        text = _visible_text(body, media_type)[:max_chars]
+        return FetchResult(text) if text.strip() else FetchResult("", "empty")
+    except Exception as exc:  # read/decode/parse error
+        return FetchResult("", type(exc).__name__)
+    finally:
+        close = getattr(resp, "close", None)
+        if callable(close):
+            close()
+
+
+def fetch_page(
+    url: str,
+    *,
+    session: HttpSession | None = None,
+    timeout_s: float = FETCH_TIMEOUT_S,
+    max_bytes: int = MAX_DOWNLOAD_BYTES,
+    max_chars: int = MAX_PAGE_CHARS,
+) -> FetchResult:
+    """Fetch a page's text (`.md` first for Deepgram docs); on failure, say why per candidate."""
     if session is None:
         import requests
 
         session = requests
-    for candidate in _candidate_urls(url):
-        try:
-            resp = session.get(
-                candidate, timeout=timeout_s, headers={"User-Agent": "Mozilla/5.0"}
-            )
-            if resp.ok and resp.text.strip():
-                text = BeautifulSoup(resp.text, "html.parser").get_text(" ", strip=True)
-                return text[:MAX_PAGE_CHARS]
-        except Exception:  # any network/parse error: try the next candidate
-            continue
-    return ""
+    candidates = _candidate_urls(url)
+    reasons: list[str] = []
+    for i, candidate in enumerate(candidates):
+        result = _fetch_one(
+            session, candidate, timeout_s=timeout_s, max_bytes=max_bytes, max_chars=max_chars
+        )
+        if result.ok:
+            return result
+        label = "page" if i == len(candidates) - 1 else "md"
+        reasons.append(f"{label}: {result.reason}" if len(candidates) > 1 else result.reason)
+    return FetchResult("", "; ".join(reasons))
+
+
+def fetch_text(
+    url: str, *, session: HttpSession | None = None, timeout_s: float = FETCH_TIMEOUT_S
+) -> str:
+    """Fetch a page and return its visible text (capped), or "" on any failure."""
+    return fetch_page(url, session=session, timeout_s=timeout_s).text
 
 
 @dataclass(frozen=True)
@@ -90,7 +185,11 @@ class SummaryResult:
 
 
 class SourceSummarizer:
-    """Summarizes approved sources with an LLM, caching successful summaries on disk."""
+    """Summarizes approved sources with an LLM, caching successful summaries on disk.
+
+    A failed fetch is recorded next to the cache (`<key>.failed`, JSON with a timestamp and
+    reason) and not retried for `fetch_failure_ttl_s`, so warm startups stay fast.
+    """
 
     def __init__(
         self,
@@ -98,42 +197,85 @@ class SourceSummarizer:
         *,
         cache_dir: Path,
         model: str = DEFAULT_SUMMARY_MODEL,
-        fetch: Callable[[str], str] = fetch_text,
+        fetch: Callable[[str], str | FetchResult] = fetch_page,
         cache_version: str = CACHE_VERSION,
+        fetch_failure_ttl_s: float = FETCH_FAILURE_TTL_S,
+        clock: Callable[[], float] = time.time,
+        thinking: dict[str, Any] | None = SUMMARY_THINKING,
+        effort: str | None = SUMMARY_EFFORT,
     ) -> None:
+        # None means "don't send"; the default is copied so it is never shared/mutated.
+        self._thinking = dict(thinking) if thinking is not None else None
+        self._effort = effort
         self._llm = llm
         self._cache_dir = Path(cache_dir)
         self._model = model
         self._fetch = fetch
         self._cache_version = cache_version
+        self._failure_ttl_s = fetch_failure_ttl_s
+        self._clock = clock
 
     def cache_path(self, url: str) -> Path:
         """Cache file for `url`; changing the cache version changes the key."""
         key = hashlib.sha256(f"{self._cache_version}\n{url}".encode()).hexdigest()[:16]
         return self._cache_dir / f"{key}.md"
 
+    def failure_path(self, url: str) -> Path:
+        """Negative-cache file for `url` (same key and versioning as `cache_path`)."""
+        return self.cache_path(url).with_suffix(".failed")
+
     async def summarize(self, source: SourceLike) -> str:
         """Return the summary text for one source."""
         return (await self.summarize_with_status(source)).summary
 
     async def summarize_with_status(self, source: SourceLike) -> SummaryResult:
-        """Summarize one source: cache hit, else fetch + LLM. Fetch failures are not cached."""
+        """Summarize one source: cache hit, recent fetch failure, else fetch + LLM."""
         path = self.cache_path(source.url)
         if path.exists():
             return SummaryResult(path.read_text(), STATUS_CACHED)
-        text = await asyncio.to_thread(self._fetch, source.url)
-        if not text:
+        recent = self._recent_failure(source.url)
+        if recent is not None:
+            log.warning("Skipping fetch of %s (failed recently, cached): %s", source.url, recent)
+            return SummaryResult(FETCH_FAILED, STATUS_FETCH_FAILED_CACHED)
+        fetched = _as_fetch_result(await asyncio.to_thread(self._fetch, source.url))
+        if not fetched.ok:
+            log.warning("Fetching %s failed: %s", source.url, fetched.reason or "unknown")
+            self._write_failure(source.url, fetched.reason)
             return SummaryResult(FETCH_FAILED, STATUS_FETCH_FAILED)
+        self._clear_failure(source.url)
         summary = await self._llm.complete(
             model=self._model,
             system=SUMMARY_SYSTEM,
-            user=f"URL: {source.url}\n\n{text}",
+            user=f"URL: {source.url}\n\n{fetched.text}",
             max_tokens=SUMMARY_MAX_TOKENS,
+            thinking=self._thinking,
+            effort=self._effort,
         )
         if not summary.strip():
+            log.warning("Summarizing %s failed: empty summary from model", source.url)
             return SummaryResult(SUMMARY_FAILED, STATUS_ERROR)
         self._write_cache(path, summary)
         return SummaryResult(summary, STATUS_SUMMARIZED)
+
+    def _recent_failure(self, url: str) -> str | None:
+        """Reason of a fetch failure younger than the TTL, else None (missing/stale/corrupt)."""
+        try:
+            entry = json.loads(self.failure_path(url).read_text())
+            age = self._clock() - float(entry["failed_at"])
+            reason = str(entry.get("reason", ""))
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        return (reason or "unknown") if 0 <= age < self._failure_ttl_s else None
+
+    def _write_failure(self, url: str, reason: str) -> None:
+        entry = {"url": url, "failed_at": self._clock(), "reason": reason}
+        self._atomic_write(self.failure_path(url), json.dumps(entry))
+
+    def _clear_failure(self, url: str) -> None:
+        try:
+            self.failure_path(url).unlink(missing_ok=True)
+        except OSError as exc:
+            log.warning("Could not remove fetch-failure cache for %s: %s", url, type(exc).__name__)
 
     async def summarize_all(self, sources: Sequence[SourceLike]) -> list[SummaryResult]:
         """Summarize all sources concurrently; one failure never breaks the others."""
@@ -147,13 +289,23 @@ class SourceSummarizer:
             return SummaryResult(SUMMARY_FAILED, STATUS_ERROR)
 
     def _write_cache(self, path: Path, summary: str) -> None:
+        self._atomic_write(path, summary)
+
+    def _atomic_write(self, path: Path, content: str) -> None:
         try:
             self._cache_dir.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(".tmp")
-            tmp.write_text(summary)
+            tmp = path.with_suffix(path.suffix + ".tmp")
+            tmp.write_text(content)
             tmp.replace(path)
         except OSError as exc:
             log.warning("Could not write summary cache %s: %s", path, exc)
+
+
+def _as_fetch_result(value: str | FetchResult) -> FetchResult:
+    """Accept fetchers returning plain text (legacy) or a FetchResult."""
+    if isinstance(value, FetchResult):
+        return value
+    return FetchResult(value) if value else FetchResult("", "empty")
 
 
 def build_knowledge(

@@ -2,7 +2,7 @@
 
 import asyncio
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
@@ -19,10 +19,22 @@ from dg_link_helper.engine.knowledge import (
     fetch_text,
     load_knowledge,
 )
-from tests.fakes import FakeLlm, LlmCall
+from tests.fakes import FakeLlm as _BaseFakeLlm
+from tests.fakes import LlmCall
 
 DOCS_URL = "https://developers.deepgram.com/docs/diarization"
 BLOG_URL = "https://deepgram.com/learn/some-post"
+
+
+@dataclass
+class FakeLlm(_BaseFakeLlm):
+    """`FakeLlm` that also accepts (and records) `thinking`/`effort`, whatever the base supports."""
+
+    options: list[dict] = field(default_factory=list)
+
+    async def complete(self, *, thinking=None, effort=None, **kwargs) -> str:
+        self.options.append({"thinking": thinking, "effort": effort})
+        return await super().complete(**kwargs)
 
 
 @dataclass
@@ -34,19 +46,42 @@ class Src:
 
 @dataclass
 class Resp:
+    """Minimal stand-in for a streamed `requests.Response`."""
+
     text: str
     ok: bool = True
+    content_type: str = "text/html; charset=utf-8"
+    status_code: int = 0
+    encoding: str | None = "utf-8"
+    chunks_read: int = 0
+    closed: bool = False
+
+    def __post_init__(self) -> None:
+        if not self.status_code:
+            self.status_code = 200 if self.ok else 404
+        self.headers = {"content-type": self.content_type} if self.content_type else {}
+
+    def iter_content(self, chunk_size: int = 1):
+        body = self.text.encode("utf-8")
+        for i in range(0, len(body), chunk_size):
+            self.chunks_read += 1
+            yield body[i : i + chunk_size]
+
+    def close(self) -> None:
+        self.closed = True
 
 
 class FakeSession:
-    """Records requested URLs; returns scripted responses or raises."""
+    """Records requested URLs and kwargs; returns scripted responses or raises."""
 
     def __init__(self, responses: dict) -> None:
         self.responses = responses
         self.requested: list[str] = []
+        self.kwargs: list[dict] = []
 
     def get(self, url: str, **kwargs):
         self.requested.append(url)
+        self.kwargs.append(kwargs)
         item = self.responses.get(url, Resp("", ok=False))
         if isinstance(item, Exception):
             raise item
@@ -134,10 +169,10 @@ def test_summarize_calls_llm_then_caches(tmp_path: Path) -> None:
     assert fetch.calls == [DOCS_URL]
 
 
-def test_fetch_failure_is_not_cached(tmp_path: Path) -> None:
+def test_fetch_failure_is_not_cached_as_summary(tmp_path: Path) -> None:
     llm = FakeLlm(responses=["Recovered summary"])
     fetch = FakeFetch({})
-    summ = _summarizer(tmp_path, llm, fetch)
+    summ = _summarizer(tmp_path, llm, fetch, fetch_failure_ttl_s=0)
     src = Src(DOCS_URL)
 
     result = asyncio.run(summ.summarize_with_status(src))
