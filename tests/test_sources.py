@@ -98,3 +98,16 @@ def test_allowlist_excludes_unsafe_rows(tmp_path: Path) -> None:
     allowlist = Allowlist(load_sources(path))
     assert allowlist.urls == ["https://a.example/ok"]
     assert not allowlist.is_allowed("https://a.example/int")
+
+
+def test_topic_column_optional(tmp_path: Path) -> None:
+    without = _write(tmp_path, "https://a.example/1,A,docs,yes,n\n")
+    assert load_sources(without)[0].topic == ""
+    with_topic = tmp_path / "with_topic.csv"
+    with_topic.write_text(
+        "url,title,type,customer_safe,notes,topic\nhttps://a.example/1,A,docs,yes,n, Voice Agent \n",
+        encoding="utf-8",
+    )
+    assert load_sources(with_topic) == [
+        Source(url="https://a.example/1", title="A", type="docs", notes="n", topic="Voice Agent")
+    ]

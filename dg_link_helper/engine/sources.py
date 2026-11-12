@@ -2,6 +2,7 @@
 
 Only rows with ``customer_safe == "yes"`` are loaded. The allowlist is exact-match: a URL is
 approved only if it equals an approved source URL after trimming surrounding whitespace.
+An optional ``topic`` column is read when present; older CSVs without it still load.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from pathlib import Path
 from typing import Iterable
 
 REQUIRED_COLUMNS = ("url", "title", "type", "customer_safe", "notes")
+OPTIONAL_COLUMNS = ("topic",)
 
 
 class SourcesError(ValueError):
@@ -26,6 +28,7 @@ class Source:
     title: str
     type: str
     notes: str = ""
+    topic: str = ""
 
 
 def _cell(row: dict[str, str | None], name: str) -> str:
@@ -34,7 +37,10 @@ def _cell(row: dict[str, str | None], name: str) -> str:
 
 
 def load_sources(path: str | Path) -> list[Source]:
-    """Load customer-safe sources from a CSV with columns url,title,type,customer_safe,notes."""
+    """Load customer-safe sources from a CSV with columns url,title,type,customer_safe,notes.
+
+    An optional ``topic`` column is read if present (empty otherwise).
+    """
     path = Path(path)
     if not path.is_file():
         raise SourcesError(f"sources file not found: {path}")
@@ -59,6 +65,7 @@ def load_sources(path: str | Path) -> list[Source]:
                     title=_cell(row, "title") or url,
                     type=_cell(row, "type"),
                     notes=_cell(row, "notes"),
+                    topic=_cell(row, "topic"),
                 )
             )
     return sources

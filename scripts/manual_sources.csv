@@ -1,0 +1,7 @@
+url,title,type,customer_safe,notes
+https://developers.deepgram.com/docs/diarization,Speaker Diarization,docs,yes,
+https://developers.deepgram.com/docs/multichannel-vs-diarization,Multichannel vs Diarization,docs,yes,
+https://developers.deepgram.com/docs/keyterm,Keyterm Prompting,docs,yes,
+https://developers.deepgram.com/docs/keywords,Keywords (legacy),docs,yes,
+https://developers.deepgram.com/docs/models-languages-overview,Models & Languages Overview,docs,yes,
+https://github.com/deepgram,Deepgram on GitHub,github,yes,public SDKs and examples
