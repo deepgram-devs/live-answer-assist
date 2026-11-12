@@ -1,0 +1,5 @@
+[Deepgram - AE] Thanks for walking us through the setup. Anything blocking you right now?
+[Customer - Dana] Yeah, two things. On our recorded support calls the speaker labels are great.
+[Customer - Dana] But we also record agent and caller on separate tracks, so I'm not sure if we even need the speaker thing there.
+[Deepgram - AE] Got it, and the second thing?
+[Customer - Dana] Our product names keep getting butchered. We're on nova three. Someone told us to use key words with those boost numbers, is that still the right way?

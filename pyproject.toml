@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dg-link-helper"
+version = "0.1.0"
+description = "Private in-call copilot for Deepgram reps: live transcription to answer/link cards."
+requires-python = ">=3.12"
+dependencies = [
+    "anthropic>=2.8.0",
+    "deepgram-sdk>=7.17.0",
+    "sounddevice>=0.5.6",
+    "requests>=2.34.2",
+    "beautifulsoup4>=4.15.0",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=9.2.0"]
+
+[project.scripts]
+dg-link-helper = "dg_link_helper.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["dg_link_helper*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
