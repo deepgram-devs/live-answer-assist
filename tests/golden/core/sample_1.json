@@ -1,0 +1,23 @@
+{
+  "writer_calls": 1,
+  "cards": [
+    {
+      "question": "Is keywords with boost numbers still right for Nova-3?",
+      "say": "On Nova-3, use keyterm prompting instead of keywords with boosts; just list your product names as keyterms.",
+      "links": [
+        {
+          "title": "Keyterm Prompting",
+          "url": "https://developers.deepgram.com/docs/keyterm"
+        },
+        {
+          "title": "Multichannel vs Diarization",
+          "url": "https://developers.deepgram.com/docs/multichannel-vs-diarization"
+        }
+      ],
+      "confidence": 0.9,
+      "utterance": "Our product names keep getting butchered. We're on nova three. Someone told us to use key words with those boost numbers, is that still the right way?",
+      "type": "card",
+      "v": 1
+    }
+  ]
+}

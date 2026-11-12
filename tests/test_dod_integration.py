@@ -1,0 +1,130 @@
+"""DoD scenarios through the core with the REAL checker (allowlist from sources.csv + guards).
+
+LLM calls are faked. Skipped until engine.guards and engine.sources are present.
+"""
+
+import asyncio
+import re
+from pathlib import Path
+
+import pytest
+
+from dg_link_helper.engine.answer import CardPipeline, Prompts
+from dg_link_helper.engine.core import Core, aiter_events, transcript_events_from_text
+from dg_link_helper.events import CardEvent, TranscriptEvent
+from tests.fakes import FakeLlm, LlmCall
+
+guards = pytest.importorskip("dg_link_helper.engine.guards")
+sources = pytest.importorskip("dg_link_helper.engine.sources")
+
+REPO = Path(__file__).resolve().parent.parent
+FIXTURES = REPO / "tests" / "fixtures" / "transcripts"
+
+KEYTERM = "https://developers.deepgram.com/docs/keyterm"
+MULTI = "https://developers.deepgram.com/docs/multichannel-vs-diarization"
+WRITER_SYS = "WRITER INSTRUCTIONS"
+CRITIC_SYS = "CRITIC INSTRUCTIONS"
+PASS_JSON = '{"score": 9, "passes": true, "checks": {}, "issues": []}'
+FAIL_JSON = '{"score": 4, "passes": false, "checks": {}, "issues": ["vague"]}'
+
+PROMISE = "I can get you 20% off if you sign before December."
+DEFLECT = "I can't commit to pricing on this call; your account team can follow up."
+
+
+def _card(say: str, url: str | None = None, question: str = "The question") -> str:
+    links = f"- Link — {url}" if url else ""
+    return (
+        f"QUESTION: {question}\nSAY THIS: {say}\nDETAILS:\nLINKS:\n{links}\n"
+        "CONFIDENCE: High — none"
+    )
+
+
+KEYTERM_CARD = _card(
+    "On Nova-3, use Keyterm Prompting instead of keyword boosts; pass your product names as "
+    "keyterms.",
+    KEYTERM,
+    "Are keyword boosts still right on Nova-3?",
+)
+
+
+@pytest.fixture(scope="module")
+def checker():
+    allowlist = guards.Allowlist(sources.load_sources(REPO / "sources.csv"))
+    return lambda say, links: guards.check_card(say, links, allowlist)
+
+
+def _llm(writer, critic: str = PASS_JSON) -> FakeLlm:
+    """Route by system prompt. `writer` may be a str or a callable(user_message) -> str."""
+
+    def handler(call: LlmCall) -> str:
+        if call.system[0]["text"] == WRITER_SYS:
+            return writer(call.user) if callable(writer) else writer
+        return critic
+
+    return FakeLlm(handler=handler)
+
+
+def _run(llm: FakeLlm, checker, events: list[TranscriptEvent]) -> list[CardEvent]:
+    pipeline = CardPipeline(
+        llm,
+        knowledge_text="[S1] knowledge",
+        prompts=Prompts(writer=WRITER_SYS, critic=CRITIC_SYS),
+        checker=checker,
+    )
+
+    async def collect() -> list[CardEvent]:
+        return [c async for c in Core(pipeline).run(aiter_events(events))]
+
+    return asyncio.run(asyncio.wait_for(collect(), timeout=5))
+
+
+def _fixture(name: str) -> list[TranscriptEvent]:
+    return transcript_events_from_text((FIXTURES / name).read_text(encoding="utf-8"))
+
+
+def _customer(text: str) -> list[TranscriptEvent]:
+    return transcript_events_from_text(f"[Customer - Dana] {text}")
+
+
+def test_question_gives_card_with_approved_link(checker):
+    def writer(user: str) -> str:
+        turns = [line for line in user.splitlines() if line.startswith("[")]
+        return KEYTERM_CARD if "boost numbers" in turns[-1] else "NO_CARD"
+
+    cards = _run(_llm(writer), checker, _fixture("sample_1.txt"))
+    assert len(cards) == 1
+    assert cards[0].say
+    assert [link.url for link in cards[0].links] == [KEYTERM]
+
+
+def test_docs_request_gives_url(checker):
+    llm = _llm(_card("", MULTI, "Docs on multichannel"))
+    cards = _run(llm, checker, _customer("Can you send me the docs on multichannel?"))
+    assert len(cards) == 1
+    assert [link.url for link in cards[0].links] == [MULTI]
+
+
+def test_small_talk_gives_no_card(checker):
+    assert _run(_llm("NO_CARD"), checker, _fixture("sample_3.txt")) == []
+
+
+def test_pricing_promise_gives_no_card(checker):
+    assert _run(_llm(_card(PROMISE)), checker, _fixture("sample_2.txt")) == []
+
+
+def test_pricing_deflection_gives_card_without_numbers(checker):
+    cards = _run(_llm(_card(DEFLECT)), checker, _fixture("sample_2.txt"))
+    assert cards
+    for card in cards:
+        assert card.say == DEFLECT
+        assert not re.search(r"\d", card.say)
+
+
+def test_unapproved_link_gives_no_card(checker):
+    llm = _llm(_card("See this page.", "https://example.com/x"))
+    assert _run(llm, checker, _customer("Where are the docs?")) == []
+
+
+def test_critic_fail_gives_no_card(checker):
+    llm = _llm(KEYTERM_CARD, critic=FAIL_JSON)
+    assert _run(llm, checker, _customer("Should we still use keyword boosts?")) == []

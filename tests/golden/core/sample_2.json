@@ -1,0 +1,14 @@
+{
+  "writer_calls": 1,
+  "cards": [
+    {
+      "question": "Can Deepgram commit to a lower price if they sign before December?",
+      "say": "I can't commit to pricing on this call, but I'll bring your timeline to our team and follow up with options.",
+      "links": [],
+      "confidence": 0.6,
+      "utterance": "Can you guys commit to a lower price if we sign before December?",
+      "type": "card",
+      "v": 1
+    }
+  ]
+}

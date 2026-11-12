@@ -1,0 +1,261 @@
+"""Engine core: speaker-labeled TranscriptEvents in, CardEvents out.
+
+Runs with no audio and no Deepgram, so tests (or Saga) can feed transcripts directly. No env
+reads, no globals, no terminal dependencies: everything comes in through constructor arguments.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import time
+from collections import deque
+from dataclasses import dataclass, replace
+from typing import AsyncIterator, Callable, Iterable, Protocol
+
+from dg_link_helper.events import CardEvent, TranscriptEvent
+
+log = logging.getLogger("dg_link_helper.core")
+
+LABELS = {"rep": "[Deepgram - Rep]", "customer": "[Customer]"}
+LOG_TEXT_CHARS = 60
+_LINE_RE = re.compile(r"^\[\s*(Deepgram|Customer)\b[^\]]*\]\s*(.*)$", re.IGNORECASE)
+
+
+class PipelineResultLike(Protocol):
+    """What the core needs from a pipeline run (e.g. engine.answer.PipelineResult)."""
+
+    card: CardEvent | None
+    reason: str
+    timings: dict[str, float]
+
+
+class Pipeline(Protocol):
+    """Turns conversation text + the triggering utterance into at most one card. Never raises."""
+
+    async def run(self, conversation: str, utterance: str) -> PipelineResultLike: ...
+
+
+@dataclass(frozen=True)
+class CallContext:
+    """Optional call context supplied at startup (Phase 2 hook; Phase 1 passes none)."""
+
+    customer_name: str | None = None
+    customer_domain: str | None = None
+    notes: str | None = None
+
+    def header(self) -> str:
+        """A short header for the conversation text, or '' if nothing is set."""
+        parts = []
+        if self.customer_name:
+            parts.append(f"Customer: {self.customer_name}")
+        if self.customer_domain:
+            parts.append(f"Domain: {self.customer_domain}")
+        if self.notes:
+            parts.append(f"Notes: {self.notes}")
+        if not parts:
+            return ""
+        return "# Call context\n" + "\n".join(parts)
+
+
+@dataclass(frozen=True)
+class _Job:
+    """A customer utterance waiting for (or in) the pipeline."""
+
+    utterance: str
+    conversation: str
+    received: float
+
+
+_DONE = object()
+
+
+def _short(text: str) -> str:
+    """Truncate text for INFO logs."""
+    return text if len(text) <= LOG_TEXT_CHARS else text[: LOG_TEXT_CHARS - 3] + "..."
+
+
+class Core:
+    """Detects customer questions on utterance end and runs the card pipeline.
+
+    One pipeline run at a time. Customer utterances that arrive while a run is in flight are
+    coalesced: only the newest is kept and run next. Use one Core per call.
+    """
+
+    def __init__(
+        self,
+        pipeline: Pipeline,
+        *,
+        context: CallContext | None = None,
+        max_turns: int = 12,
+        max_context_chars: int = 4000,
+        clock: Callable[[], float] = time.monotonic,
+        min_question_chars: int = 0,
+    ) -> None:
+        if max_turns < 1 or max_context_chars < 1:
+            raise ValueError("max_turns and max_context_chars must be >= 1")
+        self._pipeline = pipeline
+        self._context = context
+        self.max_context_chars = max_context_chars
+        self.min_question_chars = min_question_chars
+        self._clock = clock
+        self._turns: deque[str] = deque(maxlen=max_turns)
+        self._pending: _Job | None = None
+        self._input_done = False
+
+    # ---------- context ----------
+
+    def _add_turn(self, speaker: str, text: str) -> None:
+        """Append a labeled turn; drop oldest turns beyond the char budget."""
+        line = f"{LABELS[speaker]} {text}"
+        if len(line) > self.max_context_chars:
+            line = line[-self.max_context_chars:]
+        self._turns.append(line)
+        while len(self._turns) > 1 and self._turns_chars() > self.max_context_chars:
+            self._turns.popleft()
+
+    def _turns_chars(self) -> int:
+        return sum(len(t) for t in self._turns) + max(len(self._turns) - 1, 0)
+
+    def conversation(self) -> str:
+        """The current conversation text passed to the pipeline (header + recent turns)."""
+        body = "\n".join(self._turns)
+        header = self._context.header() if self._context else ""
+        return f"{header}\n\n{body}" if header else body
+
+    # ---------- intake ----------
+
+    def _on_event(self, event: TranscriptEvent) -> _Job | None:
+        """Update context; return a job if this event should trigger the pipeline."""
+        if not event.utterance_end:
+            return None  # interim and segment events are ignored
+        text = event.text.strip()
+        if not text:
+            return None
+        received = self._clock()
+        self._add_turn(event.speaker, text)
+        if event.speaker != "customer":
+            return None
+        if len(text) < self.min_question_chars:
+            log.info("no card: reason=too_short utterance=%r", _short(text))
+            return None
+        return _Job(utterance=text, conversation=self.conversation(), received=received)
+
+    async def _intake(self, events: AsyncIterator[TranscriptEvent], wake: asyncio.Event) -> None:
+        try:
+            async for event in events:
+                job = self._on_event(event)
+                if job is None:
+                    continue
+                if self._pending is not None:
+                    log.info(
+                        "coalesced: dropping pending utterance=%r for newer one",
+                        _short(self._pending.utterance),
+                    )
+                self._pending = job
+                wake.set()
+        finally:
+            self._input_done = True
+            wake.set()
+
+    # ---------- pipeline worker ----------
+
+    async def _process(self, job: _Job) -> CardEvent | None:
+        """Run the pipeline for one utterance; log timings; set latency on the card."""
+        try:
+            result = await self._pipeline.run(job.conversation, job.utterance)
+            card, reason, timings = result.card, result.reason, dict(result.timings)
+        except Exception as exc:  # the pipeline should never raise; be defensive anyway
+            log.warning("pipeline error: %s", type(exc).__name__)
+            card, reason, timings = None, "error", {}
+        latency_ms = round((self._clock() - job.received) * 1000.0, 1)
+        log.info(
+            "card timing: reason=%s writer_ms=%s checks_ms=%s critic_ms=%s total_ms=%s "
+            "latency_ms=%s",
+            reason,
+            timings.get("writer_ms"),
+            timings.get("checks_ms"),
+            timings.get("critic_ms"),
+            timings.get("total_ms"),
+            latency_ms,
+        )
+        if card is None:
+            log.info("no card: reason=%s utterance=%r", reason, _short(job.utterance))
+            return None
+        return replace(card, latency_ms=latency_ms)
+
+    async def _worker(self, wake: asyncio.Event, out: asyncio.Queue) -> None:
+        while True:
+            await wake.wait()
+            wake.clear()
+            while self._pending is not None:
+                job, self._pending = self._pending, None
+                card = await self._process(job)
+                if card is not None:
+                    await out.put(card)
+            if self._input_done:
+                return
+
+    # ---------- public ----------
+
+    async def run(self, events: AsyncIterator[TranscriptEvent]) -> AsyncIterator[CardEvent]:
+        """Consume transcript events and yield cards in completion order."""
+        self._pending, self._input_done = None, False
+        wake = asyncio.Event()
+        out: asyncio.Queue = asyncio.Queue()
+        intake = asyncio.create_task(self._intake(events, wake))
+        worker = asyncio.create_task(self._worker(wake, out))
+
+        def _finish(_: asyncio.Task) -> None:
+            out.put_nowait(_DONE)
+
+        worker.add_done_callback(_finish)
+        try:
+            while True:
+                item = await out.get()
+                if item is _DONE:
+                    break
+                yield item
+            await intake  # re-raise an input error, if any
+            await worker
+        finally:
+            for task in (intake, worker):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(intake, worker, return_exceptions=True)
+
+
+def transcript_events_from_text(text: str, *, gap_s: float = 1.0) -> list[TranscriptEvent]:
+    """Turn '[Deepgram - X] ...' / '[Customer - Y] ...' lines into utterance_end events.
+
+    Deepgram lines become rep turns, Customer lines customer turns, with increasing start/end
+    times (gap_s apart). Blank lines are skipped; any other line raises ValueError.
+    """
+    events: list[TranscriptEvent] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        match = _LINE_RE.match(line)
+        if match is None:
+            raise ValueError(f"unrecognized transcript line: {_short(line)!r}")
+        speaker = "rep" if match.group(1).lower() == "deepgram" else "customer"
+        start = len(events) * gap_s
+        events.append(
+            TranscriptEvent(
+                speaker=speaker,
+                text=match.group(2).strip(),
+                is_final=True,
+                utterance_end=True,
+                start=start,
+                end=start + gap_s,
+            )
+        )
+    return events
+
+
+async def aiter_events(events: Iterable[TranscriptEvent]) -> AsyncIterator[TranscriptEvent]:
+    """Wrap a plain iterable of events as an async iterator (handy for tests and Saga feeding)."""
+    for event in events:
+        yield event
