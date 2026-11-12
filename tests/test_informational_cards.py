@@ -60,3 +60,32 @@ def test_display_never_shows_say_this_label() -> None:
     out = render_card(card, color=True)
     assert "SAY THIS" not in out
     assert "ANSWER:" in out
+
+
+def test_writer_replaces_confirm_and_follow_up_example() -> None:
+    text = _text("live_addendum.md")
+    assert ('This replaces the low-confidence example "Good question, let me confirm and '
+            'follow up" in the prompt above: never use it, it is a rep action.') in text
+    assert "The approved docs don't cover this." in text
+
+
+def test_say_this_definition_flags_empty_for_docs_up_front() -> None:
+    text = _text("live_addendum.md")
+    first_bullet = text.split("- ", 1)[1].split(" - ", 1)[0]
+    assert first_bullet.startswith(
+        "SAY THIS (empty for docs/link requests, see below) is information for the reader")
+
+
+def test_critic_allows_account_team_or_ae_hand_off_on_deflection() -> None:
+    text = _text("live_critic_addendum.md")
+    assert "a hand-off to the account team or AE is fine and passes speakable" in text
+    assert '"your account team can follow up"' in text
+    assert '"I\'ll have your AE follow up"' in text
+
+
+def test_critic_fails_empty_say_this_on_non_docs_question() -> None:
+    text = _text("live_critic_addendum.md")
+    assert ("Fail right_question when SAY THIS is empty but the latest customer utterance "
+            "is NOT a docs or link request") in text
+    for example in ('"what is X"', '"how does it work"', '"which should we use"'):
+        assert example in text

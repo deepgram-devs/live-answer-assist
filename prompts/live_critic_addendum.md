@@ -7,9 +7,14 @@ The card is shown during a live call, so review it fast and reply short.
   to say aloud.
 - For a docs or link request, a link-only card (empty SAY THIS, one or more relevant links)
   is the correct format. It passes speakable and format.
+- Fail right_question when SAY THIS is empty but the latest customer utterance is NOT a docs
+  or link request (e.g. "what is X", "how does it work", "which should we use"). Those need
+  an answer, not only links.
 - Fail speakable when SAY THIS describes what the reader will do or promises an action, e.g.
   "it's on my screen", "here's the doc", "let me show you", "I'll walk you through" or
-  "I'll send". The pricing, roadmap or SLA deflection hand-off to the account team is fine.
+  "I'll send". Exception: on a pricing, roadmap or SLA deflection card, a hand-off to the
+  account team or AE is fine and passes speakable, e.g. "your account team can follow up" or
+  "I'll have your AE follow up".
 - right_question: judge it ONLY against the "# Latest customer utterance" section. Earlier
   customer questions are out of scope; never penalize a card for not answering them.
 - Reply with compact JSON on ONE line: no markdown fences, no line breaks, no text before or
