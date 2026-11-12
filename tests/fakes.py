@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from dg_link_helper.engine.llm import LlmResult
+
 
 @dataclass
 class LlmCall:
@@ -23,14 +25,18 @@ class FakeLlm:
     """Scripted `LlmClient`.
 
     `responses` items are returned in order; an Exception item is raised instead.
-    Alternatively `handler(call) -> str` computes the reply (it may raise).
+    Alternatively `handler(call)` computes the reply (it may raise).
+    A reply is a str (stop_reason "end_turn") or an `LlmResult` (e.g. to script truncation).
     """
 
     responses: list[Any] = field(default_factory=list)
-    handler: Callable[[LlmCall], str] | None = None
+    handler: Callable[[LlmCall], str | LlmResult] | None = None
     calls: list[LlmCall] = field(default_factory=list)
 
-    async def complete(
+    async def complete(self, **kwargs: Any) -> str:
+        return (await self.complete_with_meta(**kwargs)).text
+
+    async def complete_with_meta(
         self,
         *,
         model: str,
@@ -39,7 +45,7 @@ class FakeLlm:
         max_tokens: int,
         thinking: dict[str, Any] | None = None,
         effort: str | None = None,
-    ) -> str:
+    ) -> LlmResult:
         call = LlmCall(
             model=model,
             system=system,
@@ -50,10 +56,11 @@ class FakeLlm:
         )
         self.calls.append(call)
         if self.handler is not None:
-            return self.handler(call)
-        if not self.responses:
-            raise AssertionError("FakeLlm got an unexpected call")
-        item = self.responses.pop(0)
-        if isinstance(item, BaseException):
-            raise item
-        return item
+            item = self.handler(call)
+        else:
+            if not self.responses:
+                raise AssertionError("FakeLlm got an unexpected call")
+            item = self.responses.pop(0)
+            if isinstance(item, BaseException):
+                raise item
+        return item if isinstance(item, LlmResult) else LlmResult(text=item)

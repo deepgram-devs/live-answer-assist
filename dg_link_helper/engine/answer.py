@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence
 
-from dg_link_helper.engine.llm import LlmClient
+from dg_link_helper.engine.llm import LlmClient, complete_with_meta
 from dg_link_helper.engine.text import sanitize_text
 from dg_link_helper.events import MAX_LINKS, CardEvent, Link
 
@@ -28,6 +28,8 @@ DEFAULT_MODEL = "claude-haiku-5-5"
 # text; a short card needs no thinking. Disabling thinking requires effort "high" or below.
 DEFAULT_THINKING: dict[str, Any] = {"type": "disabled"}
 DEFAULT_EFFORT = "low"
+# The API rejects disabled thinking at these effort levels.
+EFFORTS_REQUIRING_THINKING = frozenset({"xhigh", "max"})
 NO_CARD = "NO_CARD"
 AUDIENCES = ("appeng", "sales")
 CONFIDENCE_LEVELS = {"high": 0.9, "medium": 0.6, "low": 0.3}
@@ -59,6 +61,17 @@ class CardParseError(ValueError):
 
 class PromptError(ValueError):
     """Raised when prompt files are missing or the audience is unknown."""
+
+
+def _check_thinking_effort(
+    role: str, thinking: dict[str, Any] | None, effort: str | None
+) -> None:
+    """Reject combinations the API returns 400 for (disabled thinking + xhigh/max effort)."""
+    if thinking and thinking.get("type") == "disabled" and effort in EFFORTS_REQUIRING_THINKING:
+        raise ValueError(
+            f"{role}: thinking is disabled, so effort must be low, medium or high "
+            f"(got {effort!r})"
+        )
 
 
 @dataclass(frozen=True)
@@ -128,7 +141,11 @@ def load_prompts(prompts_dir: Path, audience: str = "appeng") -> Prompts:
         _read_prompt(prompts_dir / "live_addendum.md"),
         reader,
     ])
-    critic = "\n\n".join([_read_prompt(prompts_dir / "answer_critic.md"), reader])
+    critic = "\n\n".join([
+        _read_prompt(prompts_dir / "answer_critic.md"),
+        _read_prompt(prompts_dir / "live_critic_addendum.md"),
+        reader,
+    ])
     return Prompts(writer=writer, critic=critic)
 
 
@@ -225,8 +242,10 @@ def render_card(card: DraftCard, links: Sequence[Link]) -> str:
     level = next(
         (k for k, v in CONFIDENCE_LEVELS.items() if v == card.confidence), "low"
     ).capitalize()
-    lines = [f"QUESTION: {card.question}", f"SAY THIS: {card.say}", "DETAILS:"]
-    lines += [f"- {d}" for d in card.details]
+    lines = [f"QUESTION: {card.question}", f"SAY THIS: {card.say}"]
+    if card.details:  # live-mode cards omit DETAILS
+        lines.append("DETAILS:")
+        lines += [f"- {d}" for d in card.details]
     lines.append("LINKS:")
     lines += [f"- {link.title} — {link.url}" for link in links]
     lines.append(f"CONFIDENCE: {level} — {card.confidence_note or 'none'}")
@@ -270,8 +289,8 @@ class CardPipeline:
         checker: CardChecker,
         writer_model: str = DEFAULT_MODEL,
         critic_model: str = DEFAULT_MODEL,
-        writer_max_tokens: int = 500,
-        critic_max_tokens: int = 300,
+        writer_max_tokens: int = 250,
+        critic_max_tokens: int = 200,
         writer_thinking: dict[str, Any] | None = DEFAULT_THINKING,
         critic_thinking: dict[str, Any] | None = DEFAULT_THINKING,
         writer_effort: str | None = DEFAULT_EFFORT,
@@ -280,6 +299,8 @@ class CardPipeline:
         clock: Callable[[], float] = time.monotonic,
         deadline_s: float | None = 8.0,
     ) -> None:
+        _check_thinking_effort("writer", writer_thinking, writer_effort)
+        _check_thinking_effort("critic", critic_thinking, critic_effort)
         self._llm = llm
         self._checker = checker
         self._writer_system = _system_blocks(prompts.writer, knowledge_text)
@@ -321,7 +342,8 @@ class CardPipeline:
     async def _run(self, conversation: str, utterance: str, result: PipelineResult) -> None:
         timings = result.timings
         t0 = self._clock()
-        raw = await self._llm.complete(
+        written = await complete_with_meta(
+            self._llm,
             model=self.writer_model,
             system=self._writer_system,
             user=f"# Recent conversation\n{conversation}\n\nWrite the answer card.",
@@ -330,7 +352,12 @@ class CardPipeline:
             effort=self.writer_effort,
         )
         timings["writer_ms"] = self._ms_since(t0)
+        raw = written.text
         result.raw_writer = raw
+        if written.truncated:  # a cut-off card is never shown
+            log.warning("writer output truncated at max_tokens=%s", self.writer_max_tokens)
+            result.reason = "writer_truncated"
+            return
         try:
             draft = parse_card(raw)
         except CardParseError:
@@ -381,7 +408,8 @@ class CardPipeline:
     async def _critic_reason(self, conversation: str, card_text: str) -> str | None:
         """One critic call. None if the card passes, else the drop reason."""
         try:
-            raw = await self._llm.complete(
+            reviewed = await complete_with_meta(
+                self._llm,
                 model=self.critic_model,
                 system=self._critic_system,
                 user=(
@@ -392,7 +420,12 @@ class CardPipeline:
                 thinking=self.critic_thinking,
                 effort=self.critic_effort,
             )
-            review = parse_critic(raw)
+            if reviewed.truncated:
+                log.warning(
+                    "critic output truncated at max_tokens=%s", self.critic_max_tokens
+                )
+                return "critic_truncated"
+            review = parse_critic(reviewed.text)
             passes = review.get("passes")
             score = review.get("score")
             if (

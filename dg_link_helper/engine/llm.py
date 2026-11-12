@@ -3,11 +3,27 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 log = logging.getLogger("dg_link_helper.llm")
 
 SystemPrompt = str | list[dict[str, Any]]
+STOP_END_TURN = "end_turn"
+STOP_MAX_TOKENS = "max_tokens"
+
+
+@dataclass(frozen=True)
+class LlmResult:
+    """Text output plus why the model stopped (e.g. "end_turn", "max_tokens")."""
+
+    text: str
+    stop_reason: str | None = STOP_END_TURN
+
+    @property
+    def truncated(self) -> bool:
+        """True if the output was cut off by the max_tokens limit."""
+        return self.stop_reason == STOP_MAX_TOKENS
 
 
 class LlmClient(Protocol):
@@ -92,6 +108,27 @@ class AnthropicLlm:
         effort: str | None = None,
     ) -> str:
         """Send one user message and return the joined text output ('' if there is none)."""
+        result = await self.complete_with_meta(
+            model=model,
+            system=system,
+            user=user,
+            max_tokens=max_tokens,
+            thinking=thinking,
+            effort=effort,
+        )
+        return result.text
+
+    async def complete_with_meta(
+        self,
+        *,
+        model: str,
+        system: SystemPrompt,
+        user: str,
+        max_tokens: int,
+        thinking: dict[str, Any] | None = None,
+        effort: str | None = None,
+    ) -> LlmResult:
+        """Like `complete`, but also return the response's stop_reason."""
         kwargs: dict[str, Any] = {
             "model": model,
             "max_tokens": max_tokens,
@@ -127,7 +164,19 @@ class AnthropicLlm:
                 blocks,
                 usage["output"],
             )
-        return text
+        return LlmResult(text=text, stop_reason=stop_reason)
+
+
+async def complete_with_meta(llm: LlmClient, **kwargs: Any) -> LlmResult:
+    """Call `llm.complete_with_meta` if it exists, else `llm.complete` (stop_reason end_turn).
+
+    Lets simple clients implement only `complete` and still work with callers that need
+    to know whether the output was truncated.
+    """
+    method = getattr(llm, "complete_with_meta", None)
+    if method is not None:
+        return await method(**kwargs)
+    return LlmResult(text=await llm.complete(**kwargs))
 
 
 def _usage_counts(usage: Any) -> dict[str, Any]:

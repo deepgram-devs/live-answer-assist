@@ -5,7 +5,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from dg_link_helper.engine.llm import AnthropicLlm, LlmConfigError, join_text_blocks
+from dg_link_helper.engine.llm import (
+    AnthropicLlm,
+    LlmConfigError,
+    LlmResult,
+    complete_with_meta,
+    join_text_blocks,
+)
 
 SECRET = "sk-ant-test-SECRET-123"
 
@@ -186,3 +192,35 @@ def test_usage_logged_at_info_without_warning(caplog) -> None:
 def test_missing_usage_and_stop_reason_tolerated() -> None:
     llm = AnthropicLlm(SECRET, client=_client([]))  # response has content only
     assert asyncio.run(llm.complete(model="m", system="s", user="u", max_tokens=5)) == ""
+
+
+# ---------- complete_with_meta ----------
+
+def test_complete_with_meta_returns_stop_reason() -> None:
+    llm, _ = _sdk_llm([_block("text", text="cut off")], stop_reason="max_tokens")
+    result = asyncio.run(llm.complete_with_meta(model="m", system="s", user="u", max_tokens=5))
+    assert result == LlmResult(text="cut off", stop_reason="max_tokens")
+    assert result.truncated
+
+
+def test_complete_returns_text_only() -> None:
+    llm, _ = _sdk_llm([_block("text", text="done")])
+    assert asyncio.run(llm.complete(model="m", system="s", user="u", max_tokens=5)) == "done"
+
+
+def test_module_helper_falls_back_to_complete() -> None:
+    class Plain:
+        async def complete(self, **kwargs) -> str:
+            return "plain"
+
+    result = asyncio.run(complete_with_meta(Plain(), model="m", system="s", user="u",
+                                            max_tokens=5))
+    assert result == LlmResult(text="plain", stop_reason="end_turn")
+    assert not result.truncated
+
+
+def test_module_helper_prefers_complete_with_meta() -> None:
+    llm, _ = _sdk_llm([_block("text", text="x")], stop_reason="max_tokens")
+    result = asyncio.run(complete_with_meta(llm, model="m", system="s", user="u",
+                                            max_tokens=5))
+    assert result.truncated

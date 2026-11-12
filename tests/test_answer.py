@@ -15,6 +15,7 @@ from dg_link_helper.engine.answer import (
     _URL_LIKE_RE,
     load_prompts,
     parse_card,
+    parse_critic,
     redact_urls,
 )
 from dg_link_helper.events import CardEvent, Link
@@ -410,7 +411,9 @@ def test_load_prompts_concatenation():
     assert prompts.writer == "\n\n".join(
         [_read("answer_writer.md"), _read("live_addendum.md"), reader]
     )
-    assert prompts.critic == "\n\n".join([_read("answer_critic.md"), reader])
+    assert prompts.critic == "\n\n".join(
+        [_read("answer_critic.md"), _read("live_critic_addendum.md"), reader]
+    )
 
 
 def test_load_prompts_sales_audience():
@@ -606,13 +609,13 @@ def _sdk_pipeline(writer, critic=None, **kw):
     return _pipeline(llm, **kw), messages
 
 
-def test_thinking_only_writer_response_is_parse_error_with_warning(caplog):
+def test_thinking_only_writer_response_is_truncated_with_warning(caplog):
     writer = _sdk_response([_sdk_block("thinking", thinking="")], stop_reason="max_tokens")
     pipeline, messages = _sdk_pipeline(writer)
     with caplog.at_level("WARNING", logger="dg_link_helper.llm"):
         result = _run(pipeline)
     assert result.card is None
-    assert result.reason == "parse_error"
+    assert result.reason == "writer_truncated"
     assert len(messages.calls) == 1  # no critic call
     warnings = [r.getMessage() for r in caplog.records
                 if r.name == "dg_link_helper.llm" and r.levelname == "WARNING"]
@@ -638,8 +641,8 @@ def test_default_thinking_disabled_and_effort_low_reach_sdk():
         assert call["output_config"] == {"effort": "low"}
         assert "temperature" not in call and "top_p" not in call and "top_k" not in call
     writer_call, critic_call = messages.calls
-    assert writer_call["max_tokens"] == 500
-    assert critic_call["max_tokens"] == 300
+    assert writer_call["max_tokens"] == 250
+    assert critic_call["max_tokens"] == 200
 
 
 def test_thinking_and_effort_configurable_per_role():
@@ -663,3 +666,140 @@ def test_default_thinking_not_shared_between_pipelines():
     second = _pipeline(_llm(CARD_TEXT))
     assert second.writer_thinking == {"type": "disabled"}
     assert second.critic_thinking == {"type": "disabled"}
+
+
+def test_empty_writer_text_at_end_turn_is_parse_error():
+    writer = _sdk_response([_sdk_block("thinking", thinking="")], stop_reason="end_turn")
+    pipeline, messages = _sdk_pipeline(writer)
+    result = _run(pipeline)
+    assert result.reason == "parse_error"
+    assert len(messages.calls) == 1
+
+
+# ---------- truncation ----------
+
+def test_truncated_writer_card_dropped_before_checks_and_critic(caplog):
+    from dg_link_helper.engine.llm import LlmResult
+
+    checker = FakeChecker()
+    llm = FakeLlm(responses=[LlmResult(text=CARD_TEXT, stop_reason="max_tokens")])
+    with caplog.at_level("WARNING", logger="dg_link_helper.engine.answer"):
+        result = _run(_pipeline(llm, checker))
+    assert result.card is None
+    assert result.reason == "writer_truncated"
+    assert _roles(llm) == ["writer"]
+    assert checker.calls == []
+    assert any("truncated" in r.getMessage() for r in caplog.records)
+
+
+def test_truncated_critic_drops_card_even_if_json_parses():
+    from dg_link_helper.engine.llm import LlmResult
+
+    llm = FakeLlm(responses=[CARD_TEXT, LlmResult(text=PASS_JSON, stop_reason="max_tokens")])
+    result = _run(_pipeline(llm))
+    assert result.card is None
+    assert result.reason == "critic_truncated"
+    assert "critic_ms" in result.timings
+
+
+def test_truncated_critic_via_sdk_response():
+    writer = _sdk_response([_sdk_block("text", text=CARD_TEXT)])
+    critic = _sdk_response([_sdk_block("text", text='{"score": 9, "passes": tr')],
+                           stop_reason="max_tokens")
+    pipeline, _ = _sdk_pipeline(writer, critic)
+    assert _run(pipeline).reason == "critic_truncated"
+
+
+def test_other_stop_reasons_are_not_truncation():
+    from dg_link_helper.engine.llm import LlmResult
+
+    llm = FakeLlm(responses=[LlmResult(text=CARD_TEXT, stop_reason="stop_sequence"),
+                             LlmResult(text=PASS_JSON, stop_reason=None)])
+    assert _run(_pipeline(llm)).reason == "card"
+
+
+def test_client_with_only_complete_still_works():
+    """Ad-hoc clients without complete_with_meta are treated as end_turn."""
+
+    class PlainLlm:
+        async def complete(self, *, model, system, user, max_tokens, **_opts) -> str:
+            return CARD_TEXT if system[0]["text"] == WRITER_SYS else PASS_JSON
+
+    assert _run(_pipeline(PlainLlm())).reason == "card"
+
+
+# ---------- thinking/effort validation ----------
+
+@pytest.mark.parametrize("effort", ["xhigh", "max"])
+@pytest.mark.parametrize("role", ["writer", "critic"])
+def test_disabled_thinking_with_high_effort_rejected(role, effort):
+    with pytest.raises(ValueError, match=f"{role}: thinking is disabled.*{effort}"):
+        _pipeline(_llm(CARD_TEXT), **{f"{role}_effort": effort})
+
+
+@pytest.mark.parametrize("effort", ["low", "medium", "high", None])
+def test_disabled_thinking_with_allowed_effort_accepted(effort):
+    _pipeline(_llm(CARD_TEXT), writer_effort=effort, critic_effort=effort)
+
+
+def test_high_effort_allowed_when_thinking_not_disabled():
+    _pipeline(_llm(CARD_TEXT), writer_thinking={"type": "adaptive"}, writer_effort="max",
+              critic_thinking=None, critic_effort="xhigh")
+
+
+# ---------- live format ----------
+
+LIVE_CARD = f"""QUESTION: How to get speaker labels
+SAY THIS: Turn on diarization by setting diarize=true on the request.
+LINKS:
+- Diarization — {DIAR}
+CONFIDENCE: High — none"""
+
+
+def test_live_card_without_details_gives_card_and_critic_sees_no_details():
+    llm = _llm(LIVE_CARD)
+    result = _run(_pipeline(llm))
+    assert result.reason == "card"
+    critic = llm.calls[1]
+    assert "DETAILS" not in critic.user
+    assert "LINKS:\n- Speaker Diarization — " + DIAR in critic.user
+
+
+def test_render_keeps_details_when_present():
+    from dg_link_helper.engine.answer import render_card
+
+    text = render_card(parse_card(CARD_TEXT), [Link(title="D", url=DIAR)])
+    assert "DETAILS:\n- Works for pre-recorded and streaming\nLINKS:" in text
+
+
+def test_live_addendum_drops_details_and_gates_small_talk():
+    text = " ".join(_read("live_addendum.md").split())
+    assert "Leave out the DETAILS section entirely" in text
+    for heading in ("QUESTION:", "SAY THIS:", "LINKS:", "CONFIDENCE:"):
+        assert heading in text
+    assert "Small talk, greetings, thanks, goodbyes" in text
+    assert "exactly NO_CARD" in text
+
+
+def test_live_critic_addendum_keeps_parser_keys():
+    text = _read("live_critic_addendum.md")
+    example = text[text.index("{"):]
+    review = parse_critic(example)
+    assert review["passes"] is True and review["score"] >= 8
+    assert review["issues"] == []
+    assert len(review["checks"]) == 7
+    assert "\n" not in example.strip()
+    assert "ONE line" in text
+
+
+@pytest.mark.parametrize("closing", [
+    "[Customer] Great. Thanks. Talk next week.",
+    "[Customer] Sounds good, bye!",
+])
+def test_small_talk_no_card_skips_checks_and_critic(closing):
+    llm = _llm("NO_CARD")
+    checker = FakeChecker()
+    result = _run(_pipeline(llm, checker), convo=closing, utterance=closing.split("] ")[1])
+    assert result.card is None and result.reason == "no_card"
+    assert _roles(llm) == ["writer"]
+    assert checker.calls == []

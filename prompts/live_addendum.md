@@ -1,9 +1,16 @@
-# Live-call mode (overrides the length limits above)
+# Live-call mode (overrides the length limits and output format above)
 The card appears on screen while the customer is still talking. Keep it glanceable.
 - SAY THIS: 1-2 short sentences, 35 words max, that the reader can say aloud as-is.
-- DETAILS: optional, at most 2 short bullets. Leave it empty if SAY THIS is enough.
-- Keep exactly the same headings and order (QUESTION, SAY THIS, DETAILS, LINKS, CONFIDENCE).
+- Leave out the DETAILS section entirely (no DETAILS heading). Use exactly these headings in
+  this order, with no preamble and nothing after CONFIDENCE:
+  QUESTION: <one line>
+  SAY THIS: <1-2 sentences, 35 words max>
+  LINKS:
+  - <short title> — <url>
+  CONFIDENCE: <High | Medium | Low> — <what to double-check, or none>
 - If there is no open customer question, or it was already answered, output exactly: NO_CARD
+  Small talk, greetings, thanks, goodbyes, scheduling and statements that need no answer get
+  exactly NO_CARD too, with nothing else.
 - Pricing, discounts, roadmap, release dates or SLAs: give a short deflection to the account
   team. No numbers, no dates, no promises.
 - Links: only URLs copied exactly from the knowledge sources. If the customer asked for docs or
