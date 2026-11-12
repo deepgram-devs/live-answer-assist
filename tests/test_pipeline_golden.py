@@ -16,12 +16,12 @@ import pytest
 
 from dg_link_helper.engine.answer import CardPipeline, load_prompts
 from dg_link_helper.events import Link
-from tests.fakes import FakeLlm
+from tests.fakes import FakeLlm, critic_json
 
 REPO = Path(__file__).resolve().parent.parent
 FIXTURES = REPO / "tests" / "fixtures" / "transcripts"
 GOLDEN = REPO / "tests" / "golden" / "pipeline"
-PASS_JSON = '{"score": 9, "passes": true, "checks": {}, "issues": []}'
+PASS_JSON = critic_json()
 COMMITMENTS = ("discount", "lower price", "% off", "guarantee", "we commit", "roadmap", "sla")
 
 WRITER = {

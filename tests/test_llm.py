@@ -224,3 +224,13 @@ def test_module_helper_prefers_complete_with_meta() -> None:
     result = asyncio.run(complete_with_meta(llm, model="m", system="s", user="u",
                                             max_tokens=5))
     assert result.truncated
+
+
+@pytest.mark.parametrize("stop,finished", [
+    ("end_turn", True), ("stop_sequence", True), (None, True),
+    ("max_tokens", False), ("refusal", False), ("pause_turn", False), ("tool_use", False),
+])
+def test_llm_result_finished(stop, finished) -> None:
+    result = LlmResult(text="x", stop_reason=stop)
+    assert result.finished is finished
+    assert result.truncated is (stop == "max_tokens")

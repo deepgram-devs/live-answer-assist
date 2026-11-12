@@ -19,6 +19,7 @@ from dg_link_helper.engine.knowledge import (
     fetch_text,
     load_knowledge,
 )
+from dg_link_helper.engine.llm import LlmResult
 from tests.fakes import FakeLlm as _BaseFakeLlm
 from tests.fakes import LlmCall
 
@@ -32,9 +33,9 @@ class FakeLlm(_BaseFakeLlm):
 
     options: list[dict] = field(default_factory=list)
 
-    async def complete(self, *, thinking=None, effort=None, **kwargs) -> str:
+    async def complete_with_meta(self, *, thinking=None, effort=None, **kwargs) -> LlmResult:
         self.options.append({"thinking": thinking, "effort": effort})
-        return await super().complete(**kwargs)
+        return await super().complete_with_meta(**kwargs)
 
 
 @dataclass
@@ -215,7 +216,7 @@ def test_summarize_all_concurrent_with_error_isolation(tmp_path: Path) -> None:
         nonlocal started
 
         class GatedLlm(FakeLlm):
-            async def complete(self, **kw) -> str:
+            async def complete_with_meta(self, **kw) -> LlmResult:
                 nonlocal started
                 started += 1
                 if started == 3:  # all three fetchable sources are in flight together
@@ -223,7 +224,7 @@ def test_summarize_all_concurrent_with_error_isolation(tmp_path: Path) -> None:
                 await asyncio.wait_for(gate.wait(), timeout=2)
                 if "p1" in kw["user"]:
                     raise RuntimeError("LLM down")
-                return f"sum of {kw['user'].split()[1]}"
+                return LlmResult(text=f"sum of {kw['user'].split()[1]}")
 
         fetch = FakeFetch({u: "text" for u in urls if not u.endswith("p2")})
         summ = _summarizer(tmp_path, GatedLlm(), fetch)
@@ -280,3 +281,32 @@ def test_load_knowledge(tmp_path: Path) -> None:
     assert kb.elapsed_s >= 0
     assert f"[S1] Diarization\nURL: {DOCS_URL}\nType: docs\nsummary for {DOCS_URL}" in kb.text
     assert f"[S2] Blog\nURL: {BLOG_URL}\nType: blog\n{FETCH_FAILED}" in kb.text
+
+
+# ---------- stop reasons and cache version ----------
+
+@pytest.mark.parametrize("stop", ["max_tokens", "refusal"])
+def test_unfinished_summary_not_cached_and_logged(tmp_path: Path, caplog, stop) -> None:
+    llm = FakeLlm(responses=[LlmResult(text="cut off mid", stop_reason=stop), "Full summary"])
+    fetch = FakeFetch({DOCS_URL: "page text"})
+    summ = _summarizer(tmp_path, llm, fetch)
+    with caplog.at_level("WARNING", logger="dg_link_helper.engine.knowledge"):
+        first = asyncio.run(summ.summarize_with_status(Src(DOCS_URL)))
+    assert first.status == STATUS_ERROR and first.summary == SUMMARY_FAILED
+    assert not summ.cache_path(DOCS_URL).exists()
+    assert any(f"stop_reason={stop}" in r.getMessage() for r in caplog.records)
+    second = asyncio.run(summ.summarize_with_status(Src(DOCS_URL)))  # retried next startup
+    assert (second.status, second.summary) == (STATUS_SUMMARIZED, "Full summary")
+
+
+def test_summary_max_tokens_raised_and_cache_version_bumped(tmp_path: Path) -> None:
+    from dg_link_helper.engine import knowledge
+
+    assert knowledge.SUMMARY_MAX_TOKENS >= 900
+    assert knowledge.CACHE_VERSION != "v1"
+    llm = FakeLlm(responses=["S"])
+    summ = _summarizer(tmp_path, llm, FakeFetch({DOCS_URL: "t"}))
+    asyncio.run(summ.summarize(Src(DOCS_URL)))
+    assert llm.calls[0].max_tokens == knowledge.SUMMARY_MAX_TOKENS
+    v1 = _summarizer(tmp_path, llm, FakeFetch({}), cache_version="v1")
+    assert v1.cache_path(DOCS_URL) != summ.cache_path(DOCS_URL)  # old v1 files are ignored

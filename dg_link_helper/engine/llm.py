@@ -11,6 +11,10 @@ log = logging.getLogger("dg_link_helper.llm")
 SystemPrompt = str | list[dict[str, Any]]
 STOP_END_TURN = "end_turn"
 STOP_MAX_TOKENS = "max_tokens"
+STOP_SEQUENCE = "stop_sequence"
+# Stop reasons meaning "the model finished its answer"; anything else (max_tokens, refusal,
+# pause_turn, ...) means the text must not be used. None = unknown (e.g. simple clients).
+FINISHED_STOP_REASONS = frozenset({STOP_END_TURN, STOP_SEQUENCE, None})
 
 
 @dataclass(frozen=True)
@@ -24,6 +28,11 @@ class LlmResult:
     def truncated(self) -> bool:
         """True if the output was cut off by the max_tokens limit."""
         return self.stop_reason == STOP_MAX_TOKENS
+
+    @property
+    def finished(self) -> bool:
+        """True if the model finished normally (end_turn, stop_sequence or unknown)."""
+        return self.stop_reason in FINISHED_STOP_REASONS
 
 
 class LlmClient(Protocol):

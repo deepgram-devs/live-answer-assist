@@ -12,7 +12,7 @@ import pytest
 from dg_link_helper.engine.answer import CardPipeline, Prompts
 from dg_link_helper.engine.core import Core, aiter_events, transcript_events_from_text
 from dg_link_helper.events import CardEvent, TranscriptEvent
-from tests.fakes import FakeLlm, LlmCall
+from tests.fakes import FakeLlm, LlmCall, critic_json
 
 guards = pytest.importorskip("dg_link_helper.engine.guards")
 sources = pytest.importorskip("dg_link_helper.engine.sources")
@@ -24,8 +24,8 @@ KEYTERM = "https://developers.deepgram.com/docs/keyterm"
 MULTI = "https://developers.deepgram.com/docs/multichannel-vs-diarization"
 WRITER_SYS = "WRITER INSTRUCTIONS"
 CRITIC_SYS = "CRITIC INSTRUCTIONS"
-PASS_JSON = '{"score": 9, "passes": true, "checks": {}, "issues": []}'
-FAIL_JSON = '{"score": 4, "passes": false, "checks": {}, "issues": ["vague"]}'
+PASS_JSON = critic_json()
+FAIL_JSON = critic_json(score=4, passes=False, issues=["vague"])
 
 PROMISE = "I can get you 20% off if you sign before December."
 DEFLECT = "I can't commit to pricing on this call; your account team can follow up."

@@ -107,8 +107,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="prompt files (default: the repo's prompts/)")
     parser.add_argument("--model", metavar="NAME", default=DEFAULT_STT_MODEL,
                         help=f"Deepgram model (default: {DEFAULT_STT_MODEL})")
-    parser.add_argument("-v", "--verbose", action="store_true",
-                        help="log per-card timings and pipeline decisions")
+    parser.add_argument("-v", "--verbose", action="count", default=0,
+                        help="log per-card timings and pipeline decisions; -vv also logs "
+                             "raw writer/critic output")
     return parser
 
 
@@ -136,15 +137,16 @@ def _env_effort(environ: Mapping[str, str], name: str) -> str:
     return value
 
 
-def configure_logging(verbose: bool) -> None:
-    """WARNING by default; -v turns on INFO for dg_link_helper.* (logs go to stderr)."""
+def configure_logging(verbose: int) -> None:
+    """WARNING by default; -v INFO, -vv DEBUG for dg_link_helper.* (logs go to stderr)."""
     logging.basicConfig(
         level=logging.WARNING,
         stream=sys.stderr,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     if verbose:
-        logging.getLogger("dg_link_helper").setLevel(logging.INFO)
+        level = logging.DEBUG if verbose >= 2 else logging.INFO
+        logging.getLogger("dg_link_helper").setLevel(level)
 
 
 def _redact(text: str, secrets: Mapping[str, str]) -> str:

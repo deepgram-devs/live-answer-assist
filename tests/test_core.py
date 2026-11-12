@@ -17,7 +17,7 @@ from dg_link_helper.engine.core import (
     transcript_events_from_text,
 )
 from dg_link_helper.events import CardEvent, Link, TranscriptEvent
-from tests.fakes import FakeLlm, LlmCall
+from tests.fakes import FakeLlm, LlmCall, critic_json
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "transcripts"
 
@@ -28,8 +28,8 @@ COMMITMENTS = ("discount", "% off", "guarantee", "uptime", "will ship")
 
 WRITER_SYS = "WRITER INSTRUCTIONS"
 CRITIC_SYS = "CRITIC INSTRUCTIONS"
-PASS_JSON = '{"score": 9, "passes": true, "checks": {}, "issues": []}'
-FAIL_JSON = '{"score": 4, "passes": false, "checks": {}, "issues": ["vague"]}'
+PASS_JSON = critic_json()
+FAIL_JSON = critic_json(score=4, passes=False, issues=["vague"])
 
 KEYTERM_CARD = f"""QUESTION: Are keywords with boost numbers still right on Nova-3?
 SAY THIS: On Nova-3, use Keyterm Prompting instead of keyword boosts; pass your product names as keyterms.
@@ -125,9 +125,13 @@ class RecordingPipeline:
 
     card: bool = True
     calls: list[tuple[str, str]] = field(default_factory=list)
+    answered: list[list[str] | None] = field(default_factory=list)
 
-    async def run(self, conversation: str, utterance: str) -> PipelineResult:
+    async def run(
+        self, conversation: str, utterance: str, answered=None
+    ) -> PipelineResult:
         self.calls.append((conversation, utterance))
+        self.answered.append(answered)
         if not self.card:
             return PipelineResult(card=None, reason="no_card")
         card = CardEvent(id=f"c{len(self.calls)}", question=utterance, say="ok", utterance=utterance)
@@ -317,7 +321,9 @@ class GatedPipeline:
     gate: asyncio.Event = field(default_factory=asyncio.Event)
     calls: list[str] = field(default_factory=list)
 
-    async def run(self, conversation: str, utterance: str) -> PipelineResult:
+    async def run(
+        self, conversation: str, utterance: str, answered=None
+    ) -> PipelineResult:
         self.calls.append(utterance)
         self.started.set()
         await self.gate.wait()
@@ -388,7 +394,9 @@ def test_input_error_propagates():
 def test_worker_error_surfaces_while_input_still_open():
     """A pipeline that returns a non-CardEvent breaks the worker; the error must not wait for input."""
     class BadPipeline:
-        async def run(self, conversation: str, utterance: str) -> PipelineResult:
+        async def run(
+            self, conversation: str, utterance: str, answered=None
+        ) -> PipelineResult:
             return PipelineResult(card="not a card", reason="card")  # type: ignore[arg-type]
 
     state = {"input_closed": False}
@@ -445,7 +453,9 @@ def test_latency_measured_from_receipt_with_fake_clock():
     clock = FakeClock(100.0)
 
     class SlowPipeline:
-        async def run(self, conversation: str, utterance: str) -> PipelineResult:
+        async def run(
+            self, conversation: str, utterance: str, answered=None
+        ) -> PipelineResult:
             clock.now += 1.5
             card = CardEvent(id="c", question="q", say="ok", latency_ms=0.0, utterance=utterance)
             return PipelineResult(card=card, reason="card")
@@ -466,7 +476,9 @@ def test_timing_and_no_card_logged_without_long_text(caplog):
 
 def test_pipeline_exception_gives_no_card():
     class BoomPipeline:
-        async def run(self, conversation: str, utterance: str) -> PipelineResult:
+        async def run(
+            self, conversation: str, utterance: str, answered=None
+        ) -> PipelineResult:
             raise RuntimeError("boom")
 
     assert _run(Core(BoomPipeline()), [_customer("How?")]) == []
@@ -488,3 +500,96 @@ def test_core_runs_without_audio_or_deepgram():
 def test_cards_round_trip_json():
     cards = _run(Core(_pipeline(_llm(DOCS_CARD))), [_customer("Docs on multichannel?")])
     assert CardEvent.from_json(cards[0].to_json()) == cards[0]
+
+
+# ---------- answered questions ----------
+
+def _paced(calls: list, events: list[TranscriptEvent]) -> list[CardEvent]:
+    """Event feed where each customer event waits until the previous one reached the pipeline.
+
+    At most one utterance is then pending at a time, so none is coalesced away.
+    """
+
+    async def feed():
+        expected = 0
+        for event in events:
+            if event.speaker == "customer" and expected:
+                while len(calls) < expected:
+                    await asyncio.sleep(0)
+            yield event
+            if event.speaker == "customer":
+                expected += 1
+
+    return feed()
+
+
+def _run_paced(core: Core, calls: list, events: list[TranscriptEvent]) -> list[CardEvent]:
+    async def collect():
+        return [c async for c in core.run(_paced(calls, events))]
+
+    return asyncio.run(asyncio.wait_for(collect(), timeout=5))
+
+def test_answered_questions_passed_after_cards_are_shown():
+    pipeline = RecordingPipeline()
+    cards = _run_paced(Core(pipeline), pipeline.calls,
+                       [_customer("q1?"), _rep("ok"), _customer("q2?")])
+    assert [c.question for c in cards] == ["q1?", "q2?"]
+    assert pipeline.answered == [None, ["q1?"]]
+
+
+def test_answered_not_added_when_no_card():
+    pipeline = RecordingPipeline(card=False)
+    _run_paced(Core(pipeline), pipeline.calls, [_customer("q1?"), _customer("q2?")])
+    assert pipeline.answered == [None, None]
+
+
+def test_answered_is_bounded_to_most_recent():
+    pipeline = RecordingPipeline()
+    events = [_customer(f"q{i}?") for i in range(1, 8)]
+    core = Core(pipeline, max_answered=3)
+    _run_paced(core, pipeline.calls, events)
+    assert pipeline.answered[-1] == ["q4?", "q5?", "q6?"]
+    assert core.answered() == ["q5?", "q6?", "q7?"]
+
+
+def test_default_answered_bound_is_five():
+    pipeline = RecordingPipeline()
+    _run_paced(Core(pipeline), pipeline.calls, [_customer(f"q{i}?") for i in range(1, 9)])
+    assert pipeline.answered[-1] == ["q3?", "q4?", "q5?", "q6?", "q7?"]
+
+
+def test_answered_reset_per_run_and_zero_disables():
+    pipeline = RecordingPipeline()
+    core = Core(pipeline)
+    _run(core, [_customer("q1?")])
+    _run(core, [_customer("q2?")])
+    assert pipeline.answered == [None, None]
+    off = RecordingPipeline()
+    _run_paced(Core(off, max_answered=0), off.calls, [_customer("a?"), _customer("b?")])
+    assert off.answered == [None, None]
+    with pytest.raises(ValueError):
+        Core(off, max_answered=-1)
+
+
+def test_plain_pipeline_without_answered_param_works_until_a_card():
+    class Plain:
+        async def run(self, conversation: str, utterance: str) -> PipelineResult:
+            return PipelineResult(card=None, reason="no_card")
+
+    assert _run(Core(Plain()), [_customer("hi"), _customer("bye")]) == []
+
+
+def test_answered_reaches_real_pipeline_writer_message():
+    llm = FakeLlm(handler=lambda call: (
+        critic_json() if "# Card to review" in call.user
+        else f"QUESTION: Q for {call.user.splitlines()[-3]}\nSAY THIS: ok.\nLINKS:\n"
+             "CONFIDENCE: High — none"
+    ))
+    pipeline = CardPipeline(
+        llm, knowledge_text="k", prompts=Prompts(writer="W", critic="C"),
+        checker=lambda say, links: type("C", (), {"ok": True, "reasons": [], "links": links})(),
+    )
+    _run_paced(Core(pipeline), llm.calls, [_customer("first?"), _customer("second?")])
+    writers = [c for c in llm.calls if "# Card to review" not in c.user]
+    assert "Already answered" not in writers[0].user
+    assert "# Already answered on cards (do not repeat)\n- Q for first?" in writers[1].user

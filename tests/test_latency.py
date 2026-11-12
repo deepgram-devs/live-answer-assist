@@ -24,6 +24,7 @@ from dg_link_helper.engine.guards import check_card
 from dg_link_helper.engine.sources import Allowlist, load_sources
 from dg_link_helper.engine.stt import DeepgramStt
 from dg_link_helper.events import CardEvent
+from tests.fakes import critic_json
 
 REPO = Path(__file__).resolve().parent.parent
 KEYTERM = "https://developers.deepgram.com/docs/keyterm"
@@ -35,7 +36,7 @@ WRITER_OUT = (
     "names as keyterms.\n"
     f"LINKS:\n- Keyterm Prompting — {KEYTERM}\nCONFIDENCE: High — none"
 )
-CRITIC_OUT = '{"score": 9, "passes": true, "checks": {}, "issues": []}'
+CRITIC_OUT = critic_json()
 
 RATE = 16000
 AUDIO_S = 1.5
@@ -146,8 +147,8 @@ class TimedPipeline:
         self._inner = inner
         self.timings: list[dict[str, float]] = []
 
-    async def run(self, conversation: str, utterance: str):
-        result = await self._inner.run(conversation, utterance)
+    async def run(self, conversation: str, utterance: str, answered=None):
+        result = await self._inner.run(conversation, utterance, answered)
         self.timings.append(dict(result.timings))
         return result
 

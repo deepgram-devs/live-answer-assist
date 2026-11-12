@@ -176,6 +176,7 @@ dg-link-helper --replay call.wav | --live | --list-devices
   --prompts-dir PATH       prompt files (default: the repo's prompts/)
   --model NAME             Deepgram model (default: nova-3)
   -v/--verbose             log per-card timings and pipeline decisions
+  -vv                      also log raw writer/critic output (DEBUG)
 ```
 
 You can also run `.venv/bin/python -m dg_link_helper ...`. Start it manually before or during the

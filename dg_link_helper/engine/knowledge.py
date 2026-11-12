@@ -17,12 +17,13 @@ from typing import Any, Callable, Protocol, Sequence
 
 from bs4 import BeautifulSoup
 
-from dg_link_helper.engine.llm import LlmClient
+from dg_link_helper.engine.llm import LlmClient, complete_with_meta
 
 log = logging.getLogger(__name__)
 
 DEFAULT_SUMMARY_MODEL = "claude-haiku-5-5"
-CACHE_VERSION = "v1"
+# v2: summaries cut off at max_tokens are no longer cached; regenerate any v1 summaries.
+CACHE_VERSION = "v2"
 MAX_PAGE_CHARS = 20000
 MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024
 FETCH_TIMEOUT_S = 10.0
@@ -30,7 +31,7 @@ FETCH_FAILURE_TTL_S = 3600.0
 ACCEPTED_MEDIA_TYPES = frozenset(
     {"text/html", "application/xhtml+xml", "text/markdown", "text/x-markdown", "text/plain"}
 )
-SUMMARY_MAX_TOKENS = 600
+SUMMARY_MAX_TOKENS = 900
 # Hidden thinking can use the whole token budget and leave no text, so disable it by default.
 SUMMARY_THINKING: dict[str, Any] = {"type": "disabled"}
 SUMMARY_EFFORT = "low"
@@ -243,7 +244,8 @@ class SourceSummarizer:
             self._write_failure(source.url, fetched.reason)
             return SummaryResult(FETCH_FAILED, STATUS_FETCH_FAILED)
         self._clear_failure(source.url)
-        summary = await self._llm.complete(
+        result = await complete_with_meta(
+            self._llm,
             model=self._model,
             system=SUMMARY_SYSTEM,
             user=f"URL: {source.url}\n\n{fetched.text}",
@@ -251,6 +253,14 @@ class SourceSummarizer:
             thinking=self._thinking,
             effort=self._effort,
         )
+        if not result.finished:  # cut off or refused: don't cache a partial summary
+            log.warning(
+                "Summarizing %s failed: model stopped early (stop_reason=%s)",
+                source.url,
+                result.stop_reason,
+            )
+            return SummaryResult(SUMMARY_FAILED, STATUS_ERROR)
+        summary = result.text
         if not summary.strip():
             log.warning("Summarizing %s failed: empty summary from model", source.url)
             return SummaryResult(SUMMARY_FAILED, STATUS_ERROR)

@@ -2,10 +2,26 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from dg_link_helper.engine.llm import LlmResult
+
+
+CRITIC_CHECK_NAMES = (
+    "right_question", "grounded", "speakable", "links_relevant",
+    "no_commitments", "honest_uncertainty", "format",
+)
+
+
+def critic_json(score: int = 9, passes: bool = True, issues: list[str] | None = None,
+                failed: tuple[str, ...] = ()) -> str:
+    """Critic reply in the prompt's JSON shape; all 7 checks true except `failed`."""
+    checks = {name: name not in failed for name in CRITIC_CHECK_NAMES}
+    return json.dumps(
+        {"score": score, "passes": passes, "checks": checks, "issues": issues or []}
+    )
 
 
 @dataclass

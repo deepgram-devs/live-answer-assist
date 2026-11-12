@@ -19,7 +19,7 @@ from dg_link_helper.engine.guards import check_commitments
 from dg_link_helper.engine.knowledge import KnowledgeBase
 from dg_link_helper.engine.stt import SttError
 from dg_link_helper.events import TranscriptEvent
-from tests.fakes import FakeLlm, LlmCall
+from tests.fakes import FakeLlm, LlmCall, critic_json
 
 REPO = Path(__file__).resolve().parent.parent
 PACKAGE = REPO / "dg_link_helper"
@@ -34,7 +34,7 @@ DETAILS:
 LINKS:
 - Speaker Diarization — {DIAR}
 CONFIDENCE: High — none"""
-PASS_JSON = '{"score": 9, "passes": true, "checks": {}, "issues": []}'
+PASS_JSON = critic_json()
 
 
 @pytest.fixture(autouse=True)
@@ -87,7 +87,7 @@ def test_defaults():
     assert args.cache_dir == Path(".cache/sources")
     assert args.prompts_dir is None
     assert args.model == "nova-3"
-    assert args.verbose is False
+    assert args.verbose == 0
 
 
 def test_device_specs_digit_to_int():
@@ -96,7 +96,7 @@ def test_device_specs_digit_to_int():
     )
     assert args.mic_device == 3
     assert args.system_device == "BlackHole 2ch"
-    assert args.verbose is True
+    assert args.verbose == 1
     assert cli.device_spec(" 12 ") == 12
     assert cli.device_spec("MacBook Pro Microphone") == "MacBook Pro Microphone"
 
@@ -401,6 +401,22 @@ def test_sources_error_exits_1(fakes, capsys, tmp_path):
 def test_verbose_enables_info_logging(fakes, capsys):
     assert cli.main(_replay_args(fakes, "-v")) == 0
     assert logging.getLogger("dg_link_helper").getEffectiveLevel() == logging.INFO
+    assert not logging.getLogger("dg_link_helper.answer").isEnabledFor(logging.DEBUG)
+
+
+def test_double_verbose_logs_raw_model_output_at_debug(fakes, capsys, caplog):
+    with caplog.at_level(logging.DEBUG, logger="dg_link_helper.answer"):
+        assert cli.main(_replay_args(fakes, "-vv")) == 0
+    assert logging.getLogger("dg_link_helper").getEffectiveLevel() == logging.DEBUG
+    raw = [r.getMessage() for r in caplog.records if r.name == "dg_link_helper.answer"]
+    assert any(r.startswith("writer raw (stop_reason=end_turn):") and "SAY THIS:" in r
+               for r in raw)
+    assert any(r.startswith("critic raw (stop_reason=end_turn):") and '"passes"' in r
+               for r in raw)
+    _, err = capsys.readouterr()
+    for record in caplog.records:
+        assert SECRET_DG not in record.getMessage() and SECRET_AN not in record.getMessage()
+    assert SECRET_DG not in err and SECRET_AN not in err
 
 
 # ---------- consistency ----------

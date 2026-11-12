@@ -19,7 +19,7 @@ from dg_link_helper.engine.answer import (
     redact_urls,
 )
 from dg_link_helper.events import CardEvent, Link
-from tests.fakes import FakeLlm, LlmCall
+from tests.fakes import FakeLlm, LlmCall, critic_json
 
 REPO = Path(__file__).resolve().parent.parent
 PROMPTS_DIR = REPO / "prompts"
@@ -53,7 +53,7 @@ LINKS:
 - Diarization — {DIAR}
 CONFIDENCE: High — none"""
 
-PASS_JSON = '{"score": 9, "passes": true, "checks": {}, "issues": []}'
+PASS_JSON = critic_json()
 
 
 @dataclass
@@ -222,7 +222,7 @@ def test_critic_json_inside_prose_accepted():
 
 
 def test_min_critic_score_configurable():
-    llm = _llm(CARD_TEXT, '{"score": 7, "passes": true}')
+    llm = _llm(CARD_TEXT, critic_json(score=7))
     assert _run(_pipeline(llm, min_critic_score=7)).card is not None
 
 
@@ -298,8 +298,14 @@ def test_user_messages_carry_conversation_and_card():
     llm = _llm(CARD_TEXT)
     _run(_pipeline(llm))
     writer, critic = llm.calls
-    assert writer.user == f"# Recent conversation\n{CONVO}\n\nWrite the answer card."
+    assert writer.user == (
+        f"# Recent conversation\n{CONVO}\n\n"
+        f"# Latest customer utterance\n{UTTERANCE}\n\n"
+        "Write the answer card for the latest customer utterance only."
+    )
+    assert "Already answered" not in writer.user
     assert CONVO in critic.user
+    assert f"# Latest customer utterance\n{UTTERANCE}" in critic.user
     assert "# Card to review" in critic.user
     assert "SAY THIS: Turn on diarization" in critic.user
     assert DIAR in critic.user
@@ -689,7 +695,7 @@ def test_truncated_writer_card_dropped_before_checks_and_critic(caplog):
     assert result.reason == "writer_truncated"
     assert _roles(llm) == ["writer"]
     assert checker.calls == []
-    assert any("truncated" in r.getMessage() for r in caplog.records)
+    assert any("stop_reason=max_tokens" in r.getMessage() for r in caplog.records)
 
 
 def test_truncated_critic_drops_card_even_if_json_parses():
@@ -803,3 +809,132 @@ def test_small_talk_no_card_skips_checks_and_critic(closing):
     assert result.card is None and result.reason == "no_card"
     assert _roles(llm) == ["writer"]
     assert checker.calls == []
+
+
+# ---------- T17: latest utterance, answered list, stop reasons, critic checks ----------
+
+def test_writer_message_lists_answered_questions_before_latest_utterance():
+    from dg_link_helper.engine.answer import writer_message
+
+    text = writer_message("[Customer] a\n[Customer] b", "b?", ["Q one", "  ", "Q two"])
+    assert text == (
+        "# Recent conversation\n[Customer] a\n[Customer] b\n\n"
+        "# Already answered on cards (do not repeat)\n- Q one\n- Q two\n\n"
+        "# Latest customer utterance\nb?\n\n"
+        "Write the answer card for the latest customer utterance only."
+    )
+
+
+def test_run_passes_answered_to_writer_only():
+    llm = _llm(CARD_TEXT)
+    result = asyncio.run(_pipeline(llm).run(CONVO, UTTERANCE, answered=["Earlier Q"]))
+    assert result.reason == "card"
+    writer, critic = llm.calls
+    assert "# Already answered on cards (do not repeat)\n- Earlier Q" in writer.user
+    assert "Already answered" not in critic.user
+
+
+@pytest.mark.parametrize("stop", ["refusal", "pause_turn", "model_context_window_exceeded"])
+def test_writer_abnormal_stop_reason_gives_no_card(stop):
+    from dg_link_helper.engine.llm import LlmResult
+
+    checker = FakeChecker()
+    llm = FakeLlm(responses=[LlmResult(text=CARD_TEXT, stop_reason=stop)])
+    result = _run(_pipeline(llm, checker))
+    assert result.card is None
+    assert result.reason == f"writer_stop:{stop}"
+    assert checker.calls == [] and _roles(llm) == ["writer"]
+
+
+@pytest.mark.parametrize("stop", ["refusal", "pause_turn"])
+def test_critic_abnormal_stop_reason_gives_no_card(stop):
+    from dg_link_helper.engine.llm import LlmResult
+
+    llm = FakeLlm(responses=[CARD_TEXT, LlmResult(text=PASS_JSON, stop_reason=stop)])
+    result = _run(_pipeline(llm))
+    assert result.card is None
+    assert result.reason == f"critic_stop:{stop}"
+
+
+def test_refusal_via_sdk_response():
+    writer = _sdk_response([_sdk_block("text", text=CARD_TEXT)], stop_reason="refusal")
+    pipeline, messages = _sdk_pipeline(writer)
+    assert _run(pipeline).reason == "writer_stop:refusal"
+    assert len(messages.calls) == 1
+
+
+@pytest.mark.parametrize("check", [
+    "right_question", "grounded", "speakable", "links_relevant",
+    "no_commitments", "honest_uncertainty", "format",
+])
+def test_critic_any_failed_check_drops_card(check):
+    llm = _llm(CARD_TEXT, critic_json(failed=(check,)))
+    result = _run(_pipeline(llm))
+    assert result.card is None
+    assert result.reason == f"critic_rejected: failed checks={check}"
+
+
+@pytest.mark.parametrize("critic", [
+    '{"score": 9, "passes": true, "issues": []}',  # no checks at all
+    '{"score": 9, "passes": true, "checks": [], "issues": []}',  # not an object
+    '{"score": 9, "passes": true, "checks": {"right_question": true}, "issues": []}',
+])
+def test_critic_missing_checks_drops_card(critic):
+    result = _run(_pipeline(_llm(CARD_TEXT, critic)))
+    assert result.card is None
+    assert result.reason.startswith("critic_rejected: failed checks=")
+
+
+def test_critic_check_must_be_exactly_true():
+    import json
+
+    review = json.loads(PASS_JSON)
+    review["checks"]["grounded"] = "true"
+    result = _run(_pipeline(_llm(CARD_TEXT, json.dumps(review))))
+    assert result.reason == "critic_rejected: failed checks=grounded"
+
+
+def test_raw_writer_and_critic_logged_only_at_debug(caplog):
+    with caplog.at_level("INFO", logger="dg_link_helper.answer"):
+        _run(_pipeline(_llm(CARD_TEXT)))
+    assert not [r for r in caplog.records if r.name == "dg_link_helper.answer"]
+    caplog.clear()
+    with caplog.at_level("DEBUG", logger="dg_link_helper.answer"):
+        _run(_pipeline(_llm(CARD_TEXT)))
+    raw = [r.getMessage() for r in caplog.records if r.name == "dg_link_helper.answer"]
+    assert len(raw) == 2
+    assert raw[0].startswith("writer raw (stop_reason=end_turn):") and "SAY THIS:" in raw[0]
+    assert raw[1].startswith("critic raw (stop_reason=end_turn):") and '"checks"' in raw[1]
+    assert all(WRITER_SYS not in m and CRITIC_SYS not in m for m in raw)
+
+
+def test_live_addendum_focuses_on_latest_utterance():
+    text = " ".join(_read("live_addendum.md").split())
+    assert "ONLY if the latest customer utterance is itself a question or request" in text
+    assert "Never answer earlier questions again" in text
+    assert "Already answered on cards" in text
+    assert "exactly: NO_CARD" in text
+
+
+def test_live_addendum_pricing_always_gets_deflection_card():
+    text = " ".join(_read("live_addendum.md").split())
+    assert "IS a request: it ALWAYS gets the deflection card below, never NO_CARD" in text
+    assert "ALWAYS output a deflection card (never NO_CARD)" in text
+    assert "LINKS stays empty on that card" in text
+    assert "no numbers" in text
+
+
+def test_live_addendum_docs_requests_hand_over_link_now():
+    text = " ".join(_read("live_addendum.md").split())
+    assert "put the most relevant source link on the card" in text
+    assert "here's the doc" in text
+    assert "Never promise to send docs or links later" in text
+    for phrase in ('"I\'ll send"', '"after the call"'):
+        assert phrase in text
+
+
+def test_live_critic_addendum_scopes_right_question_and_caps_issues():
+    text = " ".join(_read("live_critic_addendum.md").split())
+    assert 'right_question: judge it ONLY against the "# Latest customer utterance"' in text
+    assert "never penalize a card for not answering them" in text
+    assert "at most 2 issues, each 12 words or fewer" in text

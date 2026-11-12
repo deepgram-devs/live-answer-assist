@@ -17,11 +17,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence
 
-from dg_link_helper.engine.llm import LlmClient, complete_with_meta
+from dg_link_helper.engine.llm import LlmClient, LlmResult, complete_with_meta
 from dg_link_helper.engine.text import sanitize_text
 from dg_link_helper.events import MAX_LINKS, CardEvent, Link
 
 log = logging.getLogger(__name__)
+# Raw writer/critic output at DEBUG (cli -vv). Model text only: no prompts, no keys.
+raw_log = logging.getLogger("dg_link_helper.answer")
 
 DEFAULT_MODEL = "claude-haiku-5-5"
 # Haiku 5.5 thinks adaptively by default, which can eat the whole token budget and leave no
@@ -34,6 +36,16 @@ NO_CARD = "NO_CARD"
 AUDIENCES = ("appeng", "sales")
 CONFIDENCE_LEVELS = {"high": 0.9, "medium": 0.6, "low": 0.3}
 DEFAULT_CONFIDENCE = CONFIDENCE_LEVELS["low"]
+# Every one of these critic checks must be present and true for a card to pass.
+CRITIC_CHECKS = (
+    "right_question",
+    "grounded",
+    "speakable",
+    "links_relevant",
+    "no_commitments",
+    "honest_uncertainty",
+    "format",
+)
 
 _HEADING_RE = re.compile(
     r"^\s*\**\s*(QUESTION|SAY THIS|DETAILS|LINKS|CONFIDENCE)\s*\**\s*:\s*\**\s*(.*)$",
@@ -265,6 +277,36 @@ def parse_critic(text: str) -> dict[str, Any]:
 
 # ---------- pipeline ----------
 
+def writer_message(conversation: str, utterance: str, answered: Sequence[str] = ()) -> str:
+    """Writer user message: context, questions already on cards, then the utterance to answer."""
+    parts = [f"# Recent conversation\n{conversation}"]
+    done = [q.strip() for q in answered if q and q.strip()]
+    if done:
+        parts.append(
+            "# Already answered on cards (do not repeat)\n" + "\n".join(f"- {q}" for q in done)
+        )
+    parts.append(f"# Latest customer utterance\n{utterance}")
+    parts.append("Write the answer card for the latest customer utterance only.")
+    return "\n\n".join(parts)
+
+
+def _stop_failure(role: str, result: LlmResult) -> str | None:
+    """Drop reason if the model did not finish normally, else None."""
+    if result.truncated:
+        return f"{role}_truncated"
+    if not result.finished:
+        return f"{role}_stop:{result.stop_reason}"
+    return None
+
+
+def failed_checks(review: dict[str, Any]) -> list[str]:
+    """Names of required critic checks that are missing or not exactly true."""
+    checks = review.get("checks")
+    if not isinstance(checks, dict):
+        return list(CRITIC_CHECKS)
+    return [name for name in CRITIC_CHECKS if checks.get(name) is not True]
+
+
 def _system_blocks(instructions: str, knowledge_text: str) -> list[dict[str, Any]]:
     """Instructions + static knowledge; cache_control on the last block caches both."""
     return [
@@ -317,14 +359,20 @@ class CardPipeline:
         self._clock = clock
         self.deadline_s = deadline_s
 
-    async def run(self, conversation: str, utterance: str) -> PipelineResult:
-        """Run the pipeline once. Never raises: any failure yields card=None."""
+    async def run(
+        self, conversation: str, utterance: str, answered: Sequence[str] | None = None
+    ) -> PipelineResult:
+        """Run the pipeline once. Never raises: any failure yields card=None.
+
+        `answered` lists questions already shown on cards in this call, so they aren't repeated.
+        """
         timings: dict[str, float] = {}
         started = self._clock()
         result = PipelineResult(card=None, reason="error", timings=timings)
         try:
             await asyncio.wait_for(
-                self._run(conversation, utterance, result), timeout=self.deadline_s
+                self._run(conversation, utterance, list(answered or ()), result),
+                timeout=self.deadline_s,
             )
         except asyncio.TimeoutError:
             log.warning("card pipeline: deadline of %ss exceeded", self.deadline_s)
@@ -339,14 +387,20 @@ class CardPipeline:
     def _ms_since(self, start: float) -> float:
         return round((self._clock() - start) * 1000.0, 1)
 
-    async def _run(self, conversation: str, utterance: str, result: PipelineResult) -> None:
+    async def _run(
+        self,
+        conversation: str,
+        utterance: str,
+        answered: list[str],
+        result: PipelineResult,
+    ) -> None:
         timings = result.timings
         t0 = self._clock()
         written = await complete_with_meta(
             self._llm,
             model=self.writer_model,
             system=self._writer_system,
-            user=f"# Recent conversation\n{conversation}\n\nWrite the answer card.",
+            user=writer_message(conversation, utterance, answered),
             max_tokens=self.writer_max_tokens,
             thinking=self.writer_thinking,
             effort=self.writer_effort,
@@ -354,9 +408,15 @@ class CardPipeline:
         timings["writer_ms"] = self._ms_since(t0)
         raw = written.text
         result.raw_writer = raw
-        if written.truncated:  # a cut-off card is never shown
-            log.warning("writer output truncated at max_tokens=%s", self.writer_max_tokens)
-            result.reason = "writer_truncated"
+        raw_log.debug("writer raw (stop_reason=%s):\n%s", written.stop_reason, raw)
+        stop = _stop_failure("writer", written)
+        if stop is not None:  # a cut-off or refused card is never shown
+            log.warning(
+                "writer stopped early: stop_reason=%s max_tokens=%s",
+                written.stop_reason,
+                self.writer_max_tokens,
+            )
+            result.reason = stop
             return
         try:
             draft = parse_card(raw)
@@ -388,7 +448,7 @@ class CardPipeline:
 
         t2 = self._clock()
         draft.question = question
-        reason = await self._critic_reason(conversation, render_card(draft, links))
+        reason = await self._critic_reason(conversation, utterance, render_card(draft, links))
         timings["critic_ms"] = self._ms_since(t2)
         if reason is not None:
             result.reason = reason
@@ -405,7 +465,9 @@ class CardPipeline:
         )
         result.reason = "card"
 
-    async def _critic_reason(self, conversation: str, card_text: str) -> str | None:
+    async def _critic_reason(
+        self, conversation: str, utterance: str, card_text: str
+    ) -> str | None:
         """One critic call. None if the card passes, else the drop reason."""
         try:
             reviewed = await complete_with_meta(
@@ -414,17 +476,24 @@ class CardPipeline:
                 system=self._critic_system,
                 user=(
                     f"# Recent conversation\n{conversation}\n\n"
+                    f"# Latest customer utterance\n{utterance}\n\n"
                     f"# Card to review\n{card_text}"
                 ),
                 max_tokens=self.critic_max_tokens,
                 thinking=self.critic_thinking,
                 effort=self.critic_effort,
             )
-            if reviewed.truncated:
+            raw_log.debug(
+                "critic raw (stop_reason=%s): %s", reviewed.stop_reason, reviewed.text
+            )
+            stop = _stop_failure("critic", reviewed)
+            if stop is not None:
                 log.warning(
-                    "critic output truncated at max_tokens=%s", self.critic_max_tokens
+                    "critic stopped early: stop_reason=%s max_tokens=%s",
+                    reviewed.stop_reason,
+                    self.critic_max_tokens,
                 )
-                return "critic_truncated"
+                return stop
             review = parse_critic(reviewed.text)
             passes = review.get("passes")
             score = review.get("score")
@@ -439,4 +508,7 @@ class CardPipeline:
             return "critic_error"
         if passes is not True or score < self.min_critic_score:
             return f"critic_rejected: passes={passes!r} score={score!r}"
+        failed = failed_checks(review)
+        if failed:
+            return "critic_rejected: failed checks=" + ",".join(failed)
         return None

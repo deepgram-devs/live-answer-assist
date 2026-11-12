@@ -12,7 +12,7 @@ import re
 import time
 from collections import deque
 from dataclasses import dataclass, replace
-from typing import AsyncIterator, Callable, Iterable, Protocol
+from typing import AsyncIterator, Callable, Iterable, Protocol, Sequence
 
 from dg_link_helper.events import CardEvent, TranscriptEvent
 
@@ -32,9 +32,15 @@ class PipelineResultLike(Protocol):
 
 
 class Pipeline(Protocol):
-    """Turns conversation text + the triggering utterance into at most one card. Never raises."""
+    """Turns conversation text + the triggering utterance into at most one card. Never raises.
 
-    async def run(self, conversation: str, utterance: str) -> PipelineResultLike: ...
+    `answered` (questions already shown on cards) is passed only when non-empty, so simple
+    pipelines that take just (conversation, utterance) keep working until a card is shown.
+    """
+
+    async def run(
+        self, conversation: str, utterance: str, answered: Sequence[str] | None = None
+    ) -> PipelineResultLike: ...
 
 
 @dataclass(frozen=True)
@@ -92,15 +98,20 @@ class Core:
         max_context_chars: int = 4000,
         clock: Callable[[], float] = time.monotonic,
         min_question_chars: int = 0,
+        max_answered: int = 5,
     ) -> None:
         if max_turns < 1 or max_context_chars < 1:
             raise ValueError("max_turns and max_context_chars must be >= 1")
+        if max_answered < 0:
+            raise ValueError("max_answered must be >= 0")
         self._pipeline = pipeline
         self._context = context
         self.max_context_chars = max_context_chars
         self.min_question_chars = min_question_chars
         self._clock = clock
         self._turns: deque[str] = deque(maxlen=max_turns)
+        # Questions of cards already shown in this call (newest last), so they aren't repeated.
+        self._answered: deque[str] = deque(maxlen=max_answered)
         self._pending: _Job | None = None
         self._input_done = False
 
@@ -120,6 +131,10 @@ class Core:
 
     def _turns_chars(self) -> int:
         return sum(len(t) for t in self._turns) + max(len(self._turns) - 1, 0)
+
+    def answered(self) -> list[str]:
+        """Questions already shown on cards in this call (oldest first, bounded)."""
+        return list(self._answered)
 
     def conversation(self) -> str:
         """The current conversation text passed to the pipeline (header + recent turns)."""
@@ -167,7 +182,13 @@ class Core:
     async def _process(self, job: _Job) -> CardEvent | None:
         """Run the pipeline for one utterance; log timings; set latency on the card."""
         try:
-            result = await self._pipeline.run(job.conversation, job.utterance)
+            answered = self.answered()
+            if answered:
+                result = await self._pipeline.run(
+                    job.conversation, job.utterance, answered=answered
+                )
+            else:
+                result = await self._pipeline.run(job.conversation, job.utterance)
             card, reason, timings = result.card, result.reason, dict(result.timings)
         except Exception as exc:  # the pipeline should never raise; be defensive anyway
             log.warning("pipeline error: %s", type(exc).__name__)
@@ -186,7 +207,10 @@ class Core:
         if card is None:
             log.info("no card: reason=%s utterance=%r", reason, _short(job.utterance))
             return None
-        return replace(card, latency_ms=latency_ms)
+        shown = replace(card, latency_ms=latency_ms)
+        if shown.question.strip():
+            self._answered.append(shown.question.strip())
+        return shown
 
     async def _worker(self, wake: asyncio.Event, out: asyncio.Queue) -> None:
         while True:
@@ -205,6 +229,7 @@ class Core:
     async def run(self, events: AsyncIterator[TranscriptEvent]) -> AsyncIterator[CardEvent]:
         """Consume transcript events and yield cards in completion order."""
         self._pending, self._input_done = None, False
+        self._answered.clear()
         wake = asyncio.Event()
         out: asyncio.Queue = asyncio.Queue()
         intake = asyncio.create_task(self._intake(events, wake))

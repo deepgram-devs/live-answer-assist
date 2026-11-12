@@ -12,12 +12,12 @@ from dg_link_helper.engine.answer import CardPipeline, Prompts, redact_urls
 from dg_link_helper.engine.guards import check_card, check_commitments, find_urls
 from dg_link_helper.engine.sources import Allowlist, load_sources
 from dg_link_helper.engine.text import sanitize_text
-from tests.fakes import FakeLlm, LlmCall
+from tests.fakes import FakeLlm, LlmCall, critic_json
 
 REPO = Path(__file__).resolve().parent.parent
 ALLOWLIST = Allowlist(load_sources(REPO / "sources.csv"))
 DIAR = "https://developers.deepgram.com/docs/diarization"
-PASS_JSON = '{"score": 9, "passes": true, "checks": {}, "issues": []}'
+PASS_JSON = critic_json()
 
 # Hidden separators that a display could drop, joining "evil" + ".com".
 HIDDEN = ["\x00", "\x1b", "\x7f", "\x85", "͏", "​", "‮", "﻿"]
