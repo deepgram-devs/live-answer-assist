@@ -52,7 +52,7 @@ _FUTURE = r"(?:\bwill|['’]ll|\bcoming|\bavailable|\bship\w*|\blaunch\w*|\brele
 # It fails closed: the text is split into segments; the keyword's segment must be exactly
 # "<opener> <subject> <negation> <deflect verb> <gap words> <keyword> <tail>", and every other
 # segment must be a short opener or a plain hand-off. Mixed cards are flagged.
-_NEG = r"(?:can['’]t|cannot|can not|won['’]t|don['’]t|do not|unable to|not able to)"
+_NEG = r"(?:can['’]t|cannot|can not|don['’]t|do not|unable to|not able to)"
 _DEFLECT_VERB = (
     r"(?:speak to|speak about|comment on|commit to|share|discuss|confirm|promise|guarantee"
     r"|publish|get into|talk about|go into|want to (?:promise|commit to|guarantee))"
@@ -81,8 +81,8 @@ _GAP_WORDS = frozenset(
 # Units allowed after the keyword within its segment ("roadmap timelines here").
 _TAIL_UNIT = (
     r"(?:details|terms|specifics|questions|options|policy|policies|timelines?|here|today"
-    r"|right now|on (?:this|a|the) call|yet|publicly|officially|that|it|at this point|figures"
-    r"|numbers|latency|uptime|info|information|outside (?:of )?(?:the|your) contract)"
+    r"|right now|on (?:this|a|the) call|yet|that|it|at this point|figures"
+    r"|numbers|latency|uptime|info|information)"
 )
 _TAIL_RE = re.compile(rf"^\s*(?:{_TAIL_UNIT}\s*){{0,3}}$", re.IGNORECASE)
 # Every other segment must be a plain hand-off: it must FULLY match one of these fixed forms
@@ -100,24 +100,28 @@ _HANDOFF_ACTION = (
     r"(?:follow up|reach out|help(?: with (?:that|this|it))?"
     r"|walk you through (?:it|that|this|options|the (?:details|options|specifics))"
     r"|answer (?:that|this)|share (?:more|details|the details|what's public)|get back to you"
-    r"|take it from here|cover (?:that|this)|confirm (?:the details|that))"
+    r"|take it from here|cover (?:that|this)|go over (?:that|this|it)(?: with you)?)"
 )
 _HANDOFF_VERB_TAIL = (
     rf"(?: (?:(?:can|could|will|is happy to|are happy to) )?{_HANDOFF_ACTION}"
     r"| can| could|(?: is|'s) the (?:best|right) person(?: to ask)?| (?:handles|owns) (?:that|this|it)"
-    r"| involved)?"
+    r"| involved| would be the best person (?:for that|to ask)| will be in touch)?"
 )
-_HANDOFF_MOD = r"(?: (?:after the call|on (?:that|this|both)|by email|with (?:details|you)|today))?"
+_HANDOFF_MOD = r"(?: (?:after (?:the|this) call|on (?:that|this|both)|by email|with (?:details|you)|today))?"
 _HANDOFF_FORMS = (
     rf"{_HANDOFF_HEAD}{_WHO}{_HANDOFF_VERB_TAIL}{_HANDOFF_MOD}",
-    rf"(?:that's (?:a question |best |something )?for|the right person is) {_WHO}",
+    rf"(?:that's (?:a question |a conversation |best |something )?for|the right person is) {_WHO}",
+    rf"i'll (?:send a note to|flag (?:it|that) to|take (?:it|that) back to) {_WHO}",
+    rf"let me set up a call with {_WHO}",
+    r"(?:happy to |let me |i can )?connect you with someone who can(?: help)?",
+    r"i'll note that as feedback for (?:the )?product(?: team)?",
+    r"(?:our|the) docs have benchmark numbers(?: you can look at)?",
     r"(?:the )?(?:docs|documentation|changelog|status page) (?:cover|covers|list|lists|show|shows|has|have)"
     r" (?:what's available today|recent releases|history|historical data|the details|typical (?:latency"
     r"|numbers)|more|benchmarks|the current feature list)",
     r"i'll (?:follow up|check|find out|get back to you)(?: by email)?(?: and (?:get back to you|email you))?",
     r"i'll check with (?:the )?product(?: team)?(?: and get back(?: to you)?)?",
     r"(?:get back|get back to you|email you)",
-    r"(?:your|the) contract covers (?:that|it|this)",
     r"i'll make sure someone from sales gets in touch",
 )
 _HANDOFF_FULL_RE = re.compile("|".join(f"(?:{form})" for form in _HANDOFF_FORMS))

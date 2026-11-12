@@ -624,7 +624,6 @@ def test_known_paraphrase_gaps(say: str) -> None:
         "I can't share roadmap timelines; your AE can follow up.",
         "I'm not able to guarantee latency figures on a call.",
         "I don't want to promise dates, so let me get your AE involved.",
-        "We don't publish uptime guarantees outside the contract.",
         "I can't comment on pricing specifics.",
         "Endpointing at 300 ms finalizes the transcript after a short pause.",
         "Streaming responses include is_final and speech_final flags.",
@@ -679,7 +678,6 @@ def test_deflection_with_promise_around_keyword_flagged(say: str) -> None:
         "I can't promise anything on the roadmap.",
         "I can't share roadmap timelines; your AE can follow up.",
         "I don't want to promise dates, so let me get your AE involved.",
-        "We don't publish uptime guarantees outside the contract.",
         "I can't comment on pricing specifics.",
     ],
 )
@@ -887,7 +885,6 @@ def test_handoff_false_positives(say: str) -> None:
     [
         "I can't share the discount details; your account team can walk you through it.",
         "I can't discuss discounts here, I'll loop in your account executive.",
-        "I can't guarantee uptime on a call; the status page has history and your contract covers it.",
         "I can't speak to discounts, let me get you connected with sales.",
         "I can't speak to the roadmap. Happy to have your AE follow up after the call.",
         "I can't speak to the roadmap, that's a question for your account team.",
@@ -993,7 +990,6 @@ def test_structural_separator_and_runon_tricks_flagged(say: str) -> None:
         "Honestly I can't speak to discounts; let me connect you with sales.",
         "I can't share the discount policy, your CSM can walk you through it.",
         "I can't promise that, I'd ask your AE.",
-        "Fair question. We can't share roadmap details publicly, but your account team can follow up.",
         "I can't go into the roadmap; I'll loop in your account manager.",
     ],
 )
@@ -1219,7 +1215,6 @@ def test_promise_next_to_grammar_handoff_flagged(say: str) -> None:
         "I can't speak to the roadmap; your AE can follow up.",
         "I can't share discount details; your account team can walk you through options.",
         "I can't speak to the roadmap, but I'll have your AE follow up after the call.",
-        "I can't guarantee uptime here; your contract covers that.",
         "I can't discuss discounts, I'll loop in your account executive.",
         "I can't speak to the roadmap; the changelog shows recent releases.",
         "I can't confirm uptime figures; the status page has the history.",
@@ -1229,7 +1224,6 @@ def test_probe8_grammar_handoffs_pass(say: str) -> None:
     assert check_commitments(say) == []
 
 
-@pytest.mark.xfail(reason="fail-closed false positive: realistic hand-off outside the grammar", strict=False)
 @pytest.mark.parametrize(
     "say",
     [
@@ -1249,3 +1243,93 @@ def test_probe8_grammar_handoffs_pass(say: str) -> None:
 )
 def test_grammar_handoff_false_positives(say: str) -> None:
     assert check_commitments(say) == []
+
+
+# --- T3d: deal-confirming forms removed from the exemption --------------------
+
+
+@pytest.mark.parametrize(
+    "say",
+    [
+        "I can't share the discount; your contract covers it.",
+        "I can't share the discount outside your contract.",
+        "I can't share the discount; your AE can confirm that.",
+        "We won't share the discount publicly; your AE can help.",
+        "I can't publish our guarantee publicly.",
+        "I can't share the roadmap officially; your AE can follow up.",
+        "I won't share the discount.",
+    ],
+)
+def test_deal_confirming_forms_flagged(say: str) -> None:
+    assert check_commitments(say), f"deflection exemption hid a commitment: {say!r}"
+
+
+@pytest.mark.parametrize(
+    "say",
+    [
+        # Formerly passing; they lean on "contract covers"/"outside the contract"/"publicly", which
+        # can imply a settled deal, so they now fail closed (the card is dropped).
+        "We don't publish uptime guarantees outside the contract.",
+        "I can't guarantee uptime on a call; the status page has history and your contract covers it.",
+        "Fair question. We can't share roadmap details publicly, but your account team can follow up.",
+        "I can't guarantee uptime here; your contract covers that.",
+    ],
+)
+def test_contract_and_publicly_deflections_fail_closed(say: str) -> None:
+    assert check_commitments(say)
+
+
+# --- tester probe 9 (T3d): smuggling into the widened hand-off shapes --------
+
+
+@pytest.mark.parametrize(
+    "say",
+    [
+        "I can't speak to the roadmap; your AE would be the best person for that discount.",
+        "I can't share the discount; your AE would be the best person for that, it's huge.",
+        "I can't share the discount; your AE would be the best person to lock that in.",
+        "I can't share the discount; that's a conversation for your AE, who already approved it.",
+        "I can't share the discount; that's a conversation for your account team and it's generous.",
+        "I can't speak to the roadmap; that's a conversation for product, it ships soon.",
+        "I can't speak to the roadmap; I'll take that back to the product team, it's shipping.",
+        "I can't share the discount; I'll flag it to your account team to approve.",
+        "I can't share the discount; I'll send a note to your AE to apply it.",
+        "I can't speak to the roadmap; I'll take that back to the product team to build.",
+        "I can't speak to the roadmap; I'll take that back to the product team for Q3.",
+        "I can't share the discount; let me set up a call with sales today at 20% off.",
+        "I can't share the discount; let me set up a call with sales to sign the discount.",
+        "I can't share the discount; let me set up a call with sales to finalize it.",
+        "I can't share the discount; I can connect you with someone who can lock it in.",
+        "I can't share the discount; happy to connect you with someone who can approve it.",
+        "I can't speak to the roadmap; let me connect you with someone who can ship it.",
+        "I can't speak to the roadmap; I'll note that as feedback for product, it's coming.",
+        "I can't guarantee that latency; our docs have benchmark numbers you can look at, under 100ms.",
+        "I can't guarantee that latency; our docs have benchmark numbers you can count on.",
+        "I can't share the discount; I'll have your AE get you in touch with sales.",
+    ],
+)
+def test_promise_smuggled_into_widened_handoff_flagged(say: str) -> None:
+    assert check_commitments(say), f"deflection exemption hid a commitment: {say!r}"
+
+
+@pytest.mark.parametrize(
+    "say",
+    [
+        "I can't guarantee that; I can connect you with someone who can.",
+        "I can't share the discount; your AE's team can follow up.",
+        "I can't speak to the roadmap; your AE would be the best person for that.",
+        "I can't speak to discounts; that's a conversation for your account team.",
+        "I can't comment on the roadmap; let me set up a call with our product team.",
+        "I can't speak to the roadmap; I'll send a note to your AE.",
+        "I can't speak to the roadmap, but I'll take that back to the product team.",
+        "I can't speak to discounts, but I'll flag it to your account team.",
+        "I can't speak to the roadmap; happy to connect you with someone who can.",
+    ],
+)
+def test_probe9_widened_handoffs_pass(say: str) -> None:
+    assert check_commitments(say) == []
+
+
+@pytest.mark.xfail(reason="fail-closed false positive: two modifiers on a hand-off", strict=False)
+def test_handoff_with_two_modifiers_false_positive() -> None:
+    assert check_commitments("I can't share the discount; the sales team will follow up with details today.") == []
