@@ -291,13 +291,75 @@ def test_replay_end_to_end_prints_one_card(fakes, capsys):
 
 def test_docs_index_wiring_and_refresh_flag(fakes, capsys):
     assert cli.main(_replay_args(fakes)) == 0
-    assert fakes["index_kwargs"] == {"cache_dir": fakes["cache"], "refresh": False}
+    kwargs = dict(fakes["index_kwargs"])
+    assert callable(kwargs.pop("progress"))
+    assert kwargs == {"cache_dir": fakes["cache"], "refresh": False,
+                      "deadline_s": cli.DEFAULT_FETCH_DEADLINE_S}
     writer = fakes["llm"].calls[0]
     retrieved = writer.system[-1]["text"]
     assert retrieved.startswith("# Knowledge sources (retrieved for this question)")
     assert DIAR in retrieved and "cache_control" not in writer.system[-1]
     assert cli.main(_replay_args(fakes, "--refresh-sources")) == 0
     assert fakes["index_kwargs"]["refresh"] is True
+    assert cli.main(_replay_args(fakes, "--fetch-deadline", "7.5")) == 0
+    assert fakes["index_kwargs"]["deadline_s"] == 7.5
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "abc", "inf", "nan"])
+def test_fetch_deadline_must_be_positive(value, capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli.build_parser().parse_args(["--live", "--fetch-deadline", value])
+    assert exc.value.code == 2
+
+
+def test_default_fetch_deadline():
+    assert cli.build_parser().parse_args(["--live"]).fetch_deadline == 60.0
+
+
+def test_progress_printer_is_quiet_on_fast_starts_then_throttled():
+    now = [0.0]
+    lines: list[str] = []
+    progress = cli.progress_printer(lines.append, clock=lambda: now[0])
+    progress(1, 10)  # within the first 2 s: silent
+    now[0] = 2.5
+    progress(2, 10)
+    now[0] = 4.0
+    progress(3, 10)  # < 5 s since the last line: silent
+    now[0] = 7.6
+    progress(4, 10)
+    now[0] = 8.0
+    progress(10, 10)  # the last page always prints once past the first delay
+    assert lines == ["fetching docs pages: 2/10", "fetching docs pages: 4/10",
+                     "fetching docs pages: 10/10"]
+
+
+def test_fetch_timeout_prints_status_line(fakes, monkeypatch, capsys):
+    async def timed_out(sources, **kw):
+        chunk = Chunk(url=DIAR, title="Speaker Diarization", text="Set diarize=true.")
+        statuses = {s.url: "cached" for s in sources}
+        statuses[DIAR] = cli.DOC_FETCH_TIMEOUT
+        return LoadedDocs(index=DocsIndex([chunk]), statuses=statuses, elapsed_s=60.0)
+
+    monkeypatch.setattr(cli, "load_docs_index", timed_out)
+    assert cli.main(_replay_args(fakes)) == 0
+    out = capsys.readouterr().out
+    assert "docs fetch deadline of 60s reached: 1 page(s) use their short description" in out
+
+
+def test_call_search_is_retriever_and_sees_interims(fakes, monkeypatch, capsys):
+    seen: list[TranscriptEvent] = []
+    real = cli.CallSearch
+
+    class SpySearch(real):
+        def observe(self, event: TranscriptEvent) -> None:
+            seen.append(event)
+            super().observe(event)
+
+    monkeypatch.setattr(cli, "CallSearch", SpySearch)
+    assert cli.main(_replay_args(fakes)) == 0
+    assert [e.text for e in seen] == ["Hi, thanks for joining.", "Can you send", QUESTION]
+    retrieved = fakes["llm"].calls[0].system[-1]["text"]
+    assert DIAR in retrieved
 
 
 def test_env_models_are_used(fakes, monkeypatch, capsys):

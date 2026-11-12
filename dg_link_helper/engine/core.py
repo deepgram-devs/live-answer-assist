@@ -87,6 +87,10 @@ class Core:
 
     One pipeline run at a time. Customer utterances that arrive while a run is in flight are
     coalesced: only the newest is kept and run next. Use one Core per call.
+
+    `observer` (optional) sees every transcript event, interim ones included, right after the
+    core has handled it (e.g. `engine.search.CallSearch.observe` narrows the docs search while
+    the customer talks). It must be fast and synchronous; an error in it is logged and ignored.
     """
 
     def __init__(
@@ -99,6 +103,7 @@ class Core:
         clock: Callable[[], float] = time.monotonic,
         min_question_chars: int = 0,
         max_answered: int = 5,
+        observer: Callable[[TranscriptEvent], None] | None = None,
     ) -> None:
         if max_turns < 1 or max_context_chars < 1:
             raise ValueError("max_turns and max_context_chars must be >= 1")
@@ -114,6 +119,7 @@ class Core:
         self._answered: deque[str] = deque(maxlen=max_answered)
         self._pending: _Job | None = None
         self._input_done = False
+        self._observer = observer
 
     # ---------- context ----------
 
@@ -164,18 +170,27 @@ class Core:
         try:
             async for event in events:
                 job = self._on_event(event)
-                if job is None:
-                    continue
-                if self._pending is not None:
-                    log.info(
-                        "coalesced: dropping pending utterance=%r for newer one",
-                        _short(self._pending.utterance),
-                    )
-                self._pending = job
-                wake.set()
+                if job is not None:
+                    if self._pending is not None:
+                        log.info(
+                            "coalesced: dropping pending utterance=%r for newer one",
+                            _short(self._pending.utterance),
+                        )
+                    self._pending = job
+                    wake.set()
+                self._observe(event)
         finally:
             self._input_done = True
             wake.set()
+
+    def _observe(self, event: TranscriptEvent) -> None:
+        """Pass the event to the observer (after the job, if any, is queued)."""
+        if self._observer is None:
+            return
+        try:
+            self._observer(event)
+        except Exception as exc:  # an observer never breaks the call
+            log.warning("transcript observer error: %s", type(exc).__name__)
 
     # ---------- pipeline worker ----------
 

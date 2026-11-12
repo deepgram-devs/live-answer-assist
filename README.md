@@ -50,7 +50,9 @@ is talking without guessing.
 Docs pages are fetched once at **startup** (as Markdown, cached on disk) and split into small
 heading-based chunks in a local search index. For each customer question, a fast keyword search
 (BM25, no LLM, a few milliseconds) picks the most relevant chunks, and only those go to the writer
-and critic. Each card costs exactly one writer call and one critic call. The static prompts use
+and critic. While the customer is still talking, the search already runs on the partial
+transcript, and the call's recent topic (e.g. text-to-speech) is carried over, so a short
+follow-up like "what's the limit on that?" finds the page for the current topic. Each card costs exactly one writer call and one critic call. The static prompts use
 prompt caching. The target is a card within about 3 seconds of the customer finishing a question.
 
 ---
@@ -176,6 +178,7 @@ dg-link-helper --replay call.wav | --live | --list-devices
   --system-device NAME|IDX customer/system audio (default: first "BlackHole" device)
   --cache-dir PATH         docs page cache (default: ./.cache/sources)
   --refresh-sources        refetch every docs page instead of using the cache
+  --fetch-deadline SECONDS stop fetching docs pages after this long at startup (default: 60)
   --prompts-dir PATH       prompt files (default: the repo's prompts/)
   --model NAME             Deepgram model (default: nova-3)
   -v/--verbose             log per-card timings and pipeline decisions
@@ -223,6 +226,11 @@ indexed by title and `notes` only.
 
 When the docs change, run once with `--refresh-sources` to refetch every page (a page that fails
 to refetch keeps its cached copy). Deleting the cache folder has the same effect.
+
+The first (uncached) start can take a while. After 2 seconds a `fetching docs pages: N/M` line shows
+progress. Fetching stops after `--fetch-deadline` seconds (default 60): pages not loaded by then use
+their title and `notes` for this run (or their cached copy, if any) and are fetched again on the
+next start. A page that redirects to another host is rejected.
 
 ### What a card looks like
 
@@ -308,6 +316,7 @@ dg_link_helper/
     sources.py         load sources.csv (customer_safe=yes)
     knowledge.py       page fetching (timeouts, size cap, failure reasons); legacy summarizer
     docs_index.py      docs pages → cached Markdown → heading chunks → BM25 search
+    search.py          per-call search: interim narrowing + call topic carryover
     answer.py          writer + critic
     guards.py          URL allowlist, commitment guard
     llm.py             thin LLM interface (Anthropic in production, fakes in tests)

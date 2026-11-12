@@ -1,0 +1,217 @@
+"""Per-call docs search: narrows candidates while the customer talks and carries the call topic.
+
+`CallSearch` wraps a `DocsIndex` for one call. The core feeds it every `TranscriptEvent`
+(`observe`); the card pipeline uses it as its retriever (`search`).
+
+- Interim narrowing: on customer interim / segment-final events, the growing utterance text is
+  searched (debounced, at most once per `debounce_s`; a search is sub-millisecond). The latest
+  candidate scores are kept for that utterance and merged, with a small weight, into the final
+  search when the utterance ends. No LLM calls, no tasks or timers.
+- Topic carryover: each finished turn (customer: from its final search; rep: from a search of
+  the rep's words) adds its top chunks' topics to a per-call score that decays every turn. The
+  top topic(s) are passed to `DocsIndex` as boost hints, strongly for short follow-ups ("what's
+  the limit on that?") and mildly for full questions.
+
+No env reads, no global state; one `CallSearch` per call.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections import OrderedDict
+from typing import Callable, Sequence
+
+from dg_link_helper.engine.docs_index import (
+    DEFAULT_K,
+    SHORT_QUERY_TERMS,
+    TOPIC_BOOST,
+    Chunk,
+    DocsIndex,
+    tokenize,
+)
+from dg_link_helper.events import TranscriptEvent
+
+log = logging.getLogger(__name__)
+
+DEBOUNCE_S = 0.25
+# Each finished turn multiplies every topic score by TOPIC_DECAY before adding its own topics.
+TOPIC_DECAY = 0.7
+CUSTOMER_TURN_WEIGHT = 1.0
+REP_TURN_WEIGHT = 0.6
+# Topics come from this many top chunks of a turn, weighted by their share of the score.
+TOPIC_TURN_CHUNKS = 3
+MIN_TOPIC_SCORE = 0.3
+# A second topic is hinted only if it is at least this fraction of the top topic's score.
+SECOND_TOPIC_RATIO = 0.5
+MAX_TOPIC_HINTS = 2
+# Full questions get a milder topic boost than short follow-ups, so the call topic never
+# overrides what the customer actually asked.
+SHORT_QUERY_TOPIC_BOOST = TOPIC_BOOST
+LONG_QUERY_TOPIC_BOOST = 1.2
+# Interim candidates add up to this fraction of the best final score.
+CANDIDATE_WEIGHT = 0.2
+CANDIDATE_K = 12
+MAX_PREPARED = 4
+_DROP_TOPIC_SCORE = 0.01
+
+
+class CallSearch:
+    """Docs search for one call: interim candidates + decaying topic hints over a DocsIndex."""
+
+    def __init__(
+        self,
+        index: DocsIndex,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        debounce_s: float = DEBOUNCE_S,
+        topic_decay: float = TOPIC_DECAY,
+        short_topic_boost: float = SHORT_QUERY_TOPIC_BOOST,
+        long_topic_boost: float = LONG_QUERY_TOPIC_BOOST,
+        candidate_weight: float = CANDIDATE_WEIGHT,
+    ) -> None:
+        self.index = index
+        self._clock = clock
+        self.debounce_s = debounce_s
+        self.topic_decay = topic_decay
+        self.short_topic_boost = short_topic_boost
+        self.long_topic_boost = long_topic_boost
+        self.candidate_weight = candidate_weight
+        self._topic_scores: dict[str, float] = {}
+        # Current (unfinished) customer utterance.
+        self._segments: list[str] = []
+        self._interim = ""
+        self._last_run: float | None = None
+        self._last_text = ""
+        self._candidates: dict[int, float] = {}
+        # Finished customer utterance text -> its interim candidates, until it is searched.
+        self._prepared: OrderedDict[str, dict[int, float]] = OrderedDict()
+        self.interim_searches = 0
+
+    # ---------- state (read-only views) ----------
+
+    @property
+    def candidates(self) -> dict[int, float]:
+        """Normalized candidate scores (chunk position -> 0..1) for the current utterance."""
+        return dict(self._candidates)
+
+    def candidate_chunks(self) -> list[Chunk]:
+        """Candidate chunks for the current utterance, best first."""
+        return [chunk for chunk, _ in self.index.top(self._candidates, CANDIDATE_K)]
+
+    def topic_scores(self) -> dict[str, float]:
+        """Current decayed topic scores."""
+        return dict(self._topic_scores)
+
+    def current_topics(self) -> list[str]:
+        """Topic hints: the top topic (and a close second), if strong enough."""
+        ranked = sorted(self._topic_scores.items(), key=lambda kv: (-kv[1], kv[0]))
+        if not ranked or ranked[0][1] < MIN_TOPIC_SCORE:
+            return []
+        best = ranked[0][1]
+        return [
+            topic for topic, value in ranked[:MAX_TOPIC_HINTS]
+            if value >= MIN_TOPIC_SCORE and value >= best * SECOND_TOPIC_RATIO
+        ]
+
+    # ---------- transcript intake ----------
+
+    def observe(self, event: TranscriptEvent) -> None:
+        """Update per-call state from one transcript event. Cheap; never calls an LLM."""
+        text = event.text.strip()
+        if event.utterance_end:
+            if event.speaker == "customer":
+                self._finish_customer(text)
+            elif text:
+                self._note_turn(self.index.top(self.index.score(text), TOPIC_TURN_CHUNKS),
+                                REP_TURN_WEIGHT)
+            return
+        if event.speaker != "customer" or not text:
+            return
+        if event.is_final:
+            self._segments.append(text)
+            self._interim = ""
+        else:
+            self._interim = text
+        self._maybe_narrow()
+
+    def _growing_text(self) -> str:
+        return " ".join(self._segments + ([self._interim] if self._interim else []))
+
+    def _maybe_narrow(self) -> None:
+        """Search the growing utterance if the debounce interval has passed."""
+        now = self._clock()
+        if self._last_run is not None and now - self._last_run < self.debounce_s:
+            return
+        text = self._growing_text()
+        if text == self._last_text:
+            return
+        self._last_run, self._last_text = now, text
+        scores = self.index.score(text, topics=self.current_topics(),
+                                  topic_boost=self._boost_for(text))
+        ranked = self.index.rank(scores, CANDIDATE_K)
+        best = ranked[0][1] if ranked else 0.0
+        self._candidates = {i: value / best for i, value in ranked} if best > 0 else {}
+        self.interim_searches += 1
+
+    def _finish_customer(self, text: str) -> None:
+        """Freeze the utterance's candidates for its final search; reset interim state."""
+        if text and self._candidates:
+            self._prepared[text] = self._candidates
+            self._prepared.move_to_end(text)
+            while len(self._prepared) > MAX_PREPARED:
+                self._prepared.popitem(last=False)
+        self._segments, self._interim = [], ""
+        self._last_run, self._last_text = None, ""
+        self._candidates = {}
+
+    # ---------- topics ----------
+
+    def _note_turn(self, ranked: Sequence[tuple[Chunk, float]], weight: float) -> None:
+        """Decay every topic, then add this turn's topics (shares of its top chunks' scores)."""
+        for topic in list(self._topic_scores):
+            value = self._topic_scores[topic] * self.topic_decay
+            if value < _DROP_TOPIC_SCORE:
+                del self._topic_scores[topic]
+            else:
+                self._topic_scores[topic] = value
+        top = [(c.topic, s) for c, s in ranked[:TOPIC_TURN_CHUNKS] if c.topic and s > 0]
+        total = sum(s for _, s in top)
+        for topic, value in top:
+            self._topic_scores[topic] = self._topic_scores.get(topic, 0.0) + (
+                weight * value / total
+            )
+
+    def _boost_for(self, query: str) -> float:
+        short = len(set(tokenize(query))) <= SHORT_QUERY_TERMS
+        return self.short_topic_boost if short else self.long_topic_boost
+
+    # ---------- retriever interface (used by the card pipeline) ----------
+
+    def search(
+        self,
+        query: str,
+        k: int = DEFAULT_K,
+        *,
+        context: str = "",
+        topics: Sequence[str] = (),
+    ) -> list[Chunk]:
+        """Final search for a finished customer utterance; updates the call topic.
+
+        Topic hints come from earlier turns only (plus any `topics` given). Interim candidates
+        recorded for this exact utterance are merged in with a small weight.
+        """
+        hints = list(dict.fromkeys([*topics, *self.current_topics()]))
+        scores = self.index.score(
+            query, context=context, topics=hints, topic_boost=self._boost_for(query)
+        )
+        candidates = self._prepared.pop(query.strip(), None)
+        if candidates:
+            best = max(scores.values(), default=1.0)
+            for i, value in candidates.items():
+                scores[i] = scores.get(i, 0.0) + self.candidate_weight * best * value
+        ranked = self.index.top(scores, k)
+        self._note_turn(ranked, CUSTOMER_TURN_WEIGHT)
+        log.debug("search: topics=%s candidates=%d results=%d",
+                  hints, len(candidates or ()), len(ranked))
+        return [chunk for chunk, _ in ranked]

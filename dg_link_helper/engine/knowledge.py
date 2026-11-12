@@ -14,6 +14,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence
+from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
 
@@ -28,6 +29,8 @@ MAX_PAGE_CHARS = 20000
 MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024
 FETCH_TIMEOUT_S = 10.0
 FETCH_FAILURE_TTL_S = 3600.0
+# Deepgram docs hosts: pages are served as Markdown at `<page>.md`.
+DOCS_HOSTS = ("developers.deepgram.com",)
 ACCEPTED_MEDIA_TYPES = frozenset(
     {"text/html", "application/xhtml+xml", "text/markdown", "text/x-markdown", "text/plain"}
 )
@@ -79,11 +82,25 @@ class FetchResult:
         return bool(self.text)
 
 
+def is_docs_url(url: str, hosts: Sequence[str] = DOCS_HOSTS) -> bool:
+    """True if `url`'s hostname is exactly one of the docs hosts."""
+    try:
+        return (urlparse(url).hostname or "") in hosts
+    except ValueError:
+        return False
+
+
 def _candidate_urls(url: str) -> list[str]:
     """Deepgram docs serve clean Markdown at `<page>.md`; try that first."""
-    if "developers.deepgram.com" in url:
+    if is_docs_url(url):
         return [url.rstrip("/") + ".md", url]
     return [url]
+
+
+def _final_url(resp: Any, requested: str) -> str:
+    """The URL the response came from after redirects (the requested URL if unknown)."""
+    url = getattr(resp, "url", None)
+    return url if isinstance(url, str) and url else requested
 
 
 def _media_type(resp: Any) -> str:
@@ -112,9 +129,19 @@ def _visible_text(body: str, media_type: str) -> str:
 
 
 def _fetch_one(
-    session: HttpSession, url: str, *, timeout_s: float, max_bytes: int, max_chars: int
+    session: HttpSession,
+    url: str,
+    *,
+    timeout_s: float,
+    max_bytes: int,
+    max_chars: int,
+    allowed_hosts: Sequence[str] | None = None,
 ) -> FetchResult:
-    """Fetch one candidate URL; failures carry a reason (status / exception type / empty)."""
+    """Fetch one candidate URL; failures carry a reason (status / exception type / empty).
+
+    With `allowed_hosts`, a response whose final URL (after redirects) is on another host is
+    rejected without reading its body.
+    """
     try:
         resp = session.get(
             url,
@@ -129,6 +156,8 @@ def _fetch_one(
         status = getattr(resp, "status_code", None)
         if not getattr(resp, "ok", False):
             return FetchResult("", f"HTTP {status}")
+        if allowed_hosts is not None and not is_docs_url(_final_url(resp, url), allowed_hosts):
+            return FetchResult("", "redirected off-host")
         media_type = _media_type(resp)
         if media_type and media_type not in ACCEPTED_MEDIA_TYPES:
             return FetchResult("", f"unsupported content-type {media_type}")
@@ -151,8 +180,12 @@ def fetch_page(
     timeout_s: float = FETCH_TIMEOUT_S,
     max_bytes: int = MAX_DOWNLOAD_BYTES,
     max_chars: int = MAX_PAGE_CHARS,
+    allowed_hosts: Sequence[str] | None = None,
 ) -> FetchResult:
-    """Fetch a page's text (`.md` first for Deepgram docs); on failure, say why per candidate."""
+    """Fetch a page's text (`.md` first for Deepgram docs); on failure, say why per candidate.
+
+    `allowed_hosts` (e.g. DOCS_HOSTS) rejects content served from any other host after redirects.
+    """
     if session is None:
         import requests
 
@@ -161,7 +194,8 @@ def fetch_page(
     reasons: list[str] = []
     for i, candidate in enumerate(candidates):
         result = _fetch_one(
-            session, candidate, timeout_s=timeout_s, max_bytes=max_bytes, max_chars=max_chars
+            session, candidate, timeout_s=timeout_s, max_bytes=max_bytes, max_chars=max_chars,
+            allowed_hosts=allowed_hosts,
         )
         if result.ok:
             return result

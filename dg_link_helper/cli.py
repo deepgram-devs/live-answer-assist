@@ -12,11 +12,12 @@ import contextlib
 import logging
 import os
 import sys
+import time
 import traceback
 import warnings
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 # The Deepgram SDK imports websockets.legacy, which warns on import. Silence only that warning.
 warnings.filterwarnings(
@@ -35,7 +36,9 @@ from dg_link_helper.engine.answer import (  # noqa: E402
 )
 from dg_link_helper.engine.core import Core  # noqa: E402
 from dg_link_helper.engine.docs_index import (  # noqa: E402
+    DEFAULT_FETCH_DEADLINE_S,
     DOC_CACHED,
+    DOC_FETCH_TIMEOUT,
     DOC_FETCHED,
     DOC_LINK_ONLY,
     DOC_STALE,
@@ -44,6 +47,7 @@ from dg_link_helper.engine.docs_index import (  # noqa: E402
 )
 from dg_link_helper.engine.guards import check_card  # noqa: E402
 from dg_link_helper.engine.llm import AnthropicLlm  # noqa: E402
+from dg_link_helper.engine.search import CallSearch  # noqa: E402
 from dg_link_helper.engine.sources import Allowlist, SourcesError, load_sources  # noqa: E402
 from dg_link_helper.engine.stt import DEFAULT_MODEL as DEFAULT_STT_MODEL  # noqa: E402
 from dg_link_helper.engine.stt import DeepgramStt  # noqa: E402
@@ -53,6 +57,9 @@ KEY_VARS = ("DEEPGRAM_API_KEY", "ANTHROPIC_API_KEY")
 # Thinking is disabled for writer/critic, which the API allows only at effort "high" or below.
 EFFORT_LEVELS = ("low", "medium", "high")
 EXIT_OK, EXIT_ERROR, EXIT_USAGE = 0, 1, 2
+# Docs fetch progress: first line after this many seconds, then at most this often.
+PROGRESS_FIRST_S = 2.0
+PROGRESS_EVERY_S = 5.0
 
 log = logging.getLogger("dg_link_helper.cli")
 
@@ -72,6 +79,17 @@ def default_prompts_dir() -> Path:
     """The repo's prompts/ next to the package, falling back to ./prompts."""
     repo_prompts = Path(__file__).resolve().parent.parent / "prompts"
     return repo_prompts if repo_prompts.is_dir() else Path("prompts")
+
+
+def positive_seconds(value: str) -> float:
+    """A number of seconds > 0 (argparse type)."""
+    try:
+        seconds = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {value!r}") from None
+    if not seconds > 0 or seconds == float("inf"):
+        raise argparse.ArgumentTypeError(f"must be a positive number of seconds: {value!r}")
+    return seconds
 
 
 def device_spec(value: str) -> int | str:
@@ -106,6 +124,11 @@ def build_parser() -> argparse.ArgumentParser:
                         help="docs page cache (default: ./.cache/sources)")
     parser.add_argument("--refresh-sources", action="store_true",
                         help="refetch every docs page instead of using the cache")
+    parser.add_argument("--fetch-deadline", metavar="SECONDS", type=positive_seconds,
+                        default=DEFAULT_FETCH_DEADLINE_S,
+                        help="stop fetching docs pages after this long at startup; pages not "
+                             "loaded use their short description "
+                             f"(default: {DEFAULT_FETCH_DEADLINE_S:g})")
     parser.add_argument("--prompts-dir", metavar="PATH", type=Path, default=None,
                         help="prompt files (default: the repo's prompts/)")
     parser.add_argument("--model", metavar="NAME", default=DEFAULT_STT_MODEL,
@@ -192,6 +215,39 @@ def _knowledge_status(docs: LoadedDocs) -> str:
     )
 
 
+def _timeout_status(docs: LoadedDocs, deadline_s: float) -> str | None:
+    timed_out = list(docs.statuses.values()).count(DOC_FETCH_TIMEOUT)
+    if not timed_out:
+        return None
+    return (
+        f"docs fetch deadline of {deadline_s:g}s reached: {timed_out} page(s) use their short "
+        "description (they are fetched again next start)"
+    )
+
+
+def progress_printer(
+    status: Callable[[str], None],
+    *,
+    clock: Callable[[], float] = time.monotonic,
+    first_after_s: float = PROGRESS_FIRST_S,
+    every_s: float = PROGRESS_EVERY_S,
+) -> Callable[[int, int], None]:
+    """A `progress(done, total)` callback that prints a status line only on slow startups."""
+    started = clock()
+    last: list[float | None] = [None]
+
+    def progress(done: int, total: int) -> None:
+        now = clock()
+        if now - started < first_after_s:
+            return
+        if last[0] is not None and now - last[0] < every_s and done < total:
+            return
+        last[0] = now
+        status(f"fetching docs pages: {done}/{total}")
+
+    return progress
+
+
 def _make_capture(args: argparse.Namespace) -> Any:
     if args.replay is not None:
         return ReplayCapture(args.replay)
@@ -214,21 +270,29 @@ async def run(
     try:
         display.status(f"loading {len(sources)} approved sources…")
         docs = await load_docs_index(
-            sources, cache_dir=args.cache_dir, refresh=args.refresh_sources
+            sources,
+            cache_dir=args.cache_dir,
+            refresh=args.refresh_sources,
+            deadline_s=args.fetch_deadline,
+            progress=progress_printer(display.status),
         )
         display.status(_knowledge_status(docs))
+        timeout_line = _timeout_status(docs, args.fetch_deadline)
+        if timeout_line:
+            display.status(timeout_line)
+        search = CallSearch(docs.index)
         llm = AnthropicLlm(keys["ANTHROPIC_API_KEY"])
         pipeline = CardPipeline(
             llm,
             prompts=prompts,
-            retriever=docs.index,
+            retriever=search,
             checker=lambda say, links: check_card(say, links, allowlist),
             writer_model=_env_model(environ, "WRITER_MODEL"),
             critic_model=_env_model(environ, "CRITIC_MODEL"),
             writer_effort=_env_effort(environ, "WRITER_EFFORT"),
             critic_effort=_env_effort(environ, "CRITIC_EFFORT"),
         )
-        core = Core(pipeline)
+        core = Core(pipeline, observer=search.observe)
         stt = DeepgramStt(
             api_key=keys["DEEPGRAM_API_KEY"],
             sample_rate=capture.sample_rate,

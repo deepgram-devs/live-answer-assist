@@ -3,7 +3,10 @@
 Startup (`load_docs_index`) fetches `<url>.md` for every docs-host source (bounded concurrency,
 on-disk cache, negative cache for failures) and splits each page into heading-based chunks.
 Other sources (e.g. GitHub) get one short fallback chunk (title + notes): no fetch, no LLM.
-Per utterance, `DocsIndex.search` returns the top chunks for the writer and critic.
+Pages not loaded by the startup deadline also get the fallback chunk. Source topics are mapped
+onto shared labels (`TOPIC_ALIASES`) at load time. Per utterance, `DocsIndex.search` returns the
+top chunks for the writer and critic; common customer phrasings are expanded to docs terms
+(`QUERY_SYNONYMS`).
 
 No env reads, no module-level paths, no global state: cache dir, fetcher and clock are arguments.
 """
@@ -20,26 +23,28 @@ import math
 import re
 import time
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Callable, Iterable, Sequence
-from urllib.parse import urlparse
+from typing import Callable, Iterable, Mapping, Sequence
 
 from dg_link_helper.engine.knowledge import (
+    DOCS_HOSTS,
     FETCH_FAILURE_TTL_S,
     FetchResult,
     SourceLike,
     _as_fetch_result,
     fetch_page,
+    is_docs_url,
 )
 
 log = logging.getLogger(__name__)
 
 # Bump when the cached page format changes; a new version lives in a new directory.
 DOCS_CACHE_VERSION = "v1"
-DOCS_HOSTS = ("developers.deepgram.com",)
 DOCS_MAX_PAGE_CHARS = 60_000
 FETCH_CONCURRENCY = 8
+# Overall startup budget for fetching pages; pages not loaded by then use their fallback chunk.
+DEFAULT_FETCH_DEADLINE_S = 60.0
 CHARS_PER_TOKEN = 4
 MAX_CHUNK_TOKENS = 400
 DEFAULT_K = 6
@@ -53,6 +58,10 @@ CONTEXT_WEIGHT = 0.4
 SHORT_QUERY_TERMS = 3
 SHORT_QUERY_CONTEXT_WEIGHT = 0.8
 TOPIC_BOOST = 1.5
+# Query terms added by QUERY_SYNONYMS. The phrases are curated, unambiguous mappings ("separate
+# the speakers" means diarization), so they outweigh a single spoken word (1.0) whose page
+# merely shares vocabulary (e.g. "separate" on the multichannel page).
+SYNONYM_WEIGHT = 2.0
 MAX_CHUNKS_PER_PAGE = 3
 BM25_K1 = 1.2
 BM25_B = 0.75
@@ -64,12 +73,54 @@ DOC_STALE = "stale (refresh failed, cached copy used)"
 DOC_FETCH_FAILED = "fetch_failed"
 DOC_FETCH_FAILED_CACHED = "fetch_failed (cached)"
 DOC_LINK_ONLY = "link_only"
+DOC_FETCH_TIMEOUT = "fetch_timeout"
+
+# Reference breadcrumb topics -> docs topics, so reference and docs pages share labels.
+# Keys are lowercase; values are topic names used in sources.csv.
+TOPIC_ALIASES: dict[str, str] = {
+    "listen": "Speech-to-text",
+    "speak": "Text-to-speech",
+    "read": "Text Intelligence",
+    "agent": "Voice Agent",
+    "auth": "Platform",
+    "manage": "Platform",
+    "api": "Platform",
+}
+
+# Customer phrasing -> docs terms added to the query (lowercase phrases, punctuation ignored).
+QUERY_SYNONYMS: dict[str, str] = {
+    "speaker separation": "diarization",
+    "separate speakers": "diarization",
+    "separate the speakers": "diarization",
+    "who is talking": "diarization",
+    "who s talking": "diarization",
+    "who is speaking": "diarization",
+    "who said what": "diarization",
+    "which speaker": "diarization",
+    "speaker labels": "diarization",
+    "custom vocabulary": "keyterm",
+    "boost words": "keyterm",
+    "word boost": "keyterm",
+    "boosting words": "keyterm",
+    "custom words": "keyterm",
+    "voices": "aura tts",
+    "pii": "redaction redact",
+    "personal information": "redaction redact",
+    "sensitive data": "redaction redact",
+    "on prem": "self-hosted",
+    "on premise": "self-hosted",
+    "on premises": "self-hosted",
+    "air gapped": "self-hosted",
+    "turn detection": "endpointing",
+    "end of speech": "endpointing",
+}
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 _FENCE_RE = re.compile(r"^\s*(```|~~~)")
 _FRONT_MATTER_RE = re.compile(r"\A---\s*\n.*?\n---\s*\n", re.S)
 _WORD_RE = re.compile(r"[a-z0-9]+")
 _SPEAKER_LABEL_RE = re.compile(r"^\[[^\]]*\]\s*")
+_NON_WORD_RE = re.compile(r"[^a-z0-9]+")
 _STOPWORDS = frozenset(
     """a about after all also am an and any are as at be been being but by can could did do
     does doing for from get got had has have how i if in into is it its just like me my no not
@@ -198,6 +249,26 @@ def tokenize(text: str) -> list[str]:
     return [_stem(w) for w in _WORD_RE.findall(text.lower()) if w not in _STOPWORDS]
 
 
+def canonical_topic(topic: str, aliases: Mapping[str, str] = TOPIC_ALIASES) -> str:
+    """The shared label for a source topic (e.g. reference "Speak" -> "Text-to-speech")."""
+    topic = (topic or "").strip()
+    return aliases.get(topic.lower(), topic)
+
+
+def _normalize_phrase(text: str) -> str:
+    return " " + _NON_WORD_RE.sub(" ", text.lower()).strip() + " "
+
+
+def expand_query(query: str, synonyms: Mapping[str, str] = QUERY_SYNONYMS) -> list[str]:
+    """Extra (tokenized) docs terms for synonym phrases found in `query`, in table order."""
+    padded = _normalize_phrase(query)
+    terms: list[str] = []
+    for phrase, expansion in synonyms.items():
+        if _normalize_phrase(phrase) in padded:
+            terms.extend(t for t in tokenize(expansion) if t not in terms)
+    return terms
+
+
 class DocsIndex:
     """BM25 (title/heading-weighted) keyword search over chunks. Read-only after construction.
 
@@ -212,10 +283,12 @@ class DocsIndex:
         b: float = BM25_B,
         topic_boost: float = TOPIC_BOOST,
         max_per_page: int = MAX_CHUNKS_PER_PAGE,
+        synonyms: Mapping[str, str] = QUERY_SYNONYMS,
     ) -> None:
         self.chunks: list[Chunk] = list(chunks)
         self.topic_boost = topic_boost
         self.max_per_page = max_per_page
+        self.synonyms = dict(synonyms)
         weighted: list[Counter[str]] = [self._weighted_terms(c) for c in self.chunks]
         lengths = [sum(tf.values()) for tf in weighted]
         avg_len = (sum(lengths) / len(lengths)) if lengths else 1.0
@@ -252,27 +325,26 @@ class DocsIndex:
     def page_count(self) -> int:
         return len({c.url for c in self.chunks})
 
-    def search(
+    def score(
         self,
         query: str,
-        k: int = DEFAULT_K,
         *,
         context: str = "",
         topics: Sequence[str] = (),
-    ) -> list[Chunk]:
-        """Top-k chunks for `query` (best first); `context` terms count less.
+        topic_boost: float | None = None,
+    ) -> dict[int, float]:
+        """BM25 score per chunk position for `query` (only chunks with a matching term).
 
-        Context counts more when the query has few content terms (likely "it"/"that").
-
-        `topics` are optional hints: chunks whose topic matches get a score boost. At most
-        `max_per_page` chunks come from one page, so results span several pages.
+        Context counts less than the query, but more when the query has few content terms
+        (likely "it"/"that"). Synonym phrases add docs terms (`SYNONYM_WEIGHT`). Chunks whose
+        topic is in `topics` are multiplied by `topic_boost` (default: the index's boost).
         """
-        if k <= 0 or not self.chunks:
-            return []
         weights: Counter[str] = Counter()
         for term in tokenize(query):
             weights[term] += 1.0
         short = len(weights) <= SHORT_QUERY_TERMS
+        for term in expand_query(query, self.synonyms):
+            weights[term] += SYNONYM_WEIGHT
         context_weight = SHORT_QUERY_CONTEXT_WEIGHT if short else CONTEXT_WEIGHT
         for term in tokenize(context):
             weights[term] += context_weight
@@ -283,27 +355,57 @@ class DocsIndex:
                 continue
             for i, w in zip(*posting):
                 scores[i] = scores.get(i, 0.0) + qw * w
-        if not scores:
-            return []
+        boost = self.topic_boost if topic_boost is None else topic_boost
         wanted = {t.strip().lower() for t in topics if t and t.strip()}
-        if wanted and self.topic_boost != 1.0:
+        if scores and wanted and boost != 1.0:
             for i in scores:
                 if self.chunks[i].topic.lower() in wanted:
-                    scores[i] *= self.topic_boost
+                    scores[i] *= boost
+        return scores
+
+    def rank(self, scores: Mapping[int, float], k: int = DEFAULT_K) -> list[tuple[int, float]]:
+        """The k best (chunk position, score) pairs, at most `max_per_page` per page.
+
+        Ties break by chunk position, so the order is deterministic.
+        """
+        if k <= 0 or not scores:
+            return []
         ranked = heapq.nlargest(
             k * max(self.max_per_page, 1) * 2, scores.items(), key=lambda kv: (kv[1], -kv[0])
         )
-        out: list[Chunk] = []
+        out: list[tuple[int, float]] = []
         per_page: Counter[str] = Counter()
-        for i, _ in ranked:
-            chunk = self.chunks[i]
-            if per_page[chunk.url] >= self.max_per_page:
+        for i, value in ranked:
+            url = self.chunks[i].url
+            if per_page[url] >= self.max_per_page:
                 continue
-            per_page[chunk.url] += 1
-            out.append(chunk)
+            per_page[url] += 1
+            out.append((i, value))
             if len(out) == k:
                 break
         return out
+
+    def top(self, scores: Mapping[int, float], k: int = DEFAULT_K) -> list[tuple[Chunk, float]]:
+        """Like `rank`, with chunks instead of positions."""
+        return [(self.chunks[i], value) for i, value in self.rank(scores, k)]
+
+    def search(
+        self,
+        query: str,
+        k: int = DEFAULT_K,
+        *,
+        context: str = "",
+        topics: Sequence[str] = (),
+        topic_boost: float | None = None,
+    ) -> list[Chunk]:
+        """Top-k chunks for `query` (best first); see `score` for context, synonyms, topics.
+
+        At most `max_per_page` chunks come from one page, so results span several pages.
+        """
+        if k <= 0 or not self.chunks:
+            return []
+        scores = self.score(query, context=context, topics=topics, topic_boost=topic_boost)
+        return [chunk for chunk, _ in self.top(scores, k)]
 
 
 # ---------- startup: fetch + cache ----------
@@ -315,11 +417,6 @@ class LoadedDocs:
     index: DocsIndex
     statuses: dict[str, str] = field(default_factory=dict)
     elapsed_s: float = 0.0
-
-
-def is_docs_url(url: str, hosts: Sequence[str] = DOCS_HOSTS) -> bool:
-    """True if `url` is a page on one of the docs hosts (served as Markdown at `<url>.md`)."""
-    return (urlparse(url).hostname or "") in hosts
 
 
 class DocsCache:
@@ -384,47 +481,130 @@ class DocsCache:
             log.warning("Could not write docs cache %s: %s", path.name, type(exc).__name__)
 
 
-async def _load_page(
-    source: SourceLike,
+def _read_cache(
+    cache: DocsCache, urls: Sequence[str], refresh: bool
+) -> dict[str, tuple[str | None, str | None]]:
+    """Disk-only: url -> (cached page or None, recent failure reason or None)."""
+    state: dict[str, tuple[str | None, str | None]] = {}
+    for url in urls:
+        cached = cache.read(url)
+        recent = None if refresh or cached is not None else cache.recent_failure(url)
+        state[url] = (cached, recent)
+    return state
+
+
+def _fetch_and_store(
+    fetch: Callable[[str], str | FetchResult], cache: DocsCache, url: str
+) -> FetchResult:
+    """Fetch one page and record the result on disk (runs in a worker thread)."""
+    try:
+        fetched = _as_fetch_result(fetch(url))
+    except Exception as exc:  # a broken fetcher never breaks startup
+        fetched = FetchResult("", type(exc).__name__)
+    if fetched.ok:
+        cache.write(url, fetched.text)
+    else:
+        cache.write_failure(url, fetched.reason or "unknown")
+    return fetched
+
+
+async def _fetch_page(
+    url: str,
     cache: DocsCache,
     fetch: Callable[[str], str | FetchResult],
     semaphore: asyncio.Semaphore,
-    refresh: bool,
+    on_done: Callable[[], None],
+) -> FetchResult:
+    """Fetch + cache one page in a thread, bounded by the semaphore."""
+    try:
+        async with semaphore:
+            return await asyncio.to_thread(_fetch_and_store, fetch, cache, url)
+    finally:
+        on_done()
+
+
+def _page_result(
+    cached: str | None, fetched: FetchResult | None, url: str
 ) -> tuple[str | None, str]:
-    """Markdown for one docs page (or None) and its DOC_* status."""
-    cached = cache.read(source.url)
-    if cached is not None and not refresh:
-        return cached, DOC_CACHED
-    if not refresh:
-        recent = cache.recent_failure(source.url)
-        if recent is not None:
-            log.warning("Skipping fetch of %s (failed recently, cached): %s", source.url, recent)
-            return None, DOC_FETCH_FAILED_CACHED
-    async with semaphore:
-        try:
-            fetched = _as_fetch_result(await asyncio.to_thread(fetch, source.url))
-        except Exception as exc:  # a broken fetcher never breaks startup
-            fetched = FetchResult("", type(exc).__name__)
+    """Markdown (or None) and DOC_* status for a page that needed a fetch."""
+    if fetched is None:  # not loaded by the deadline
+        return (cached, DOC_STALE) if cached is not None else (None, DOC_FETCH_TIMEOUT)
     if fetched.ok:
-        cache.write(source.url, fetched.text)
         return fetched.text, DOC_FETCHED
-    log.warning("Fetching %s failed: %s", source.url, fetched.reason or "unknown")
-    cache.write_failure(source.url, fetched.reason)
-    if cached is not None:
-        return cached, DOC_STALE
-    return None, DOC_FETCH_FAILED
+    log.warning("Fetching %s failed: %s", url, fetched.reason or "unknown")
+    return (cached, DOC_STALE) if cached is not None else (None, DOC_FETCH_FAILED)
 
 
-def build_chunks(source: SourceLike, markdown: str | None, max_tokens: int) -> list[Chunk]:
-    """Chunks for one source; the fallback chunk if there is no page text or no chunks."""
+async def _load_pages(
+    urls: Sequence[str],
+    cache: DocsCache,
+    fetch: Callable[[str], str | FetchResult],
+    *,
+    concurrency: int,
+    refresh: bool,
+    deadline_at: float | None,
+    progress: Callable[[int, int], None] | None,
+) -> dict[str, tuple[str | None, str]]:
+    """url -> (markdown or None, DOC_* status); fetches stop at `deadline_at` (monotonic)."""
+    state = await asyncio.to_thread(_read_cache, cache, urls, refresh)
+    pages: dict[str, tuple[str | None, str]] = {}
+    to_fetch: list[str] = []
+    for url in urls:
+        cached, recent = state[url]
+        if cached is not None and not refresh:
+            pages[url] = (cached, DOC_CACHED)
+        elif recent is not None:
+            log.warning("Skipping fetch of %s (failed recently, cached): %s", url, recent)
+            pages[url] = (None, DOC_FETCH_FAILED_CACHED)
+        else:
+            to_fetch.append(url)
+    if not to_fetch:
+        return pages
+    semaphore = asyncio.Semaphore(max(concurrency, 1))
+    done = [0]
+
+    def on_done() -> None:
+        done[0] += 1
+        if progress is not None:
+            try:
+                progress(done[0], len(to_fetch))
+            except Exception as exc:  # a broken progress callback never breaks startup
+                log.warning("docs progress callback failed: %s", type(exc).__name__)
+
+    tasks = {
+        url: asyncio.create_task(_fetch_page(url, cache, fetch, semaphore, on_done))
+        for url in to_fetch
+    }
+    timeout = None if deadline_at is None else max(deadline_at - time.monotonic(), 0.0)
+    _, pending = await asyncio.wait(tasks.values(), timeout=timeout)
+    if pending:
+        log.warning("docs fetch deadline reached: %d page(s) not loaded", len(pending))
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+    for url, task in tasks.items():
+        fetched = None if task in pending or task.cancelled() else task.result()
+        pages[url] = _page_result(state[url][0], fetched, url)
+    return pages
+
+
+def build_chunks(
+    source: SourceLike,
+    markdown: str | None,
+    max_tokens: int,
+    topic_aliases: Mapping[str, str] = TOPIC_ALIASES,
+) -> list[Chunk]:
+    """Chunks for one source (topic mapped through `topic_aliases`); the fallback chunk if
+    there is no page text or no chunks."""
+    topic = canonical_topic(getattr(source, "topic", "") or "", topic_aliases)
     if markdown:
         chunks = chunk_markdown(
             markdown, url=source.url, title=source.title or source.url,
-            topic=getattr(source, "topic", "") or "", max_tokens=max_tokens,
+            topic=topic, max_tokens=max_tokens,
         )
         if chunks:
             return chunks
-    return [fallback_chunk(source)]
+    return [replace(fallback_chunk(source), topic=topic)]
 
 
 async def load_docs_index(
@@ -439,24 +619,32 @@ async def load_docs_index(
     cache_version: str = DOCS_CACHE_VERSION,
     failure_ttl_s: float = FETCH_FAILURE_TTL_S,
     clock: Callable[[], float] = time.time,
+    deadline_s: float | None = DEFAULT_FETCH_DEADLINE_S,
+    progress: Callable[[int, int], None] | None = None,
+    topic_aliases: Mapping[str, str] = TOPIC_ALIASES,
 ) -> LoadedDocs:
     """Fetch (or read cached) docs pages, chunk them and build the index (engine startup).
 
     `refresh=True` refetches every docs page, ignoring cached pages and recent failures; if a
     refetch fails, the old cached copy is still used. Non-docs sources get a fallback chunk.
+    Fetching stops `deadline_s` after the start (None = no deadline): pages still loading use
+    their cached copy if any, else the fallback chunk (status DOC_FETCH_TIMEOUT). The default
+    fetcher rejects pages redirected off `docs_hosts`. `progress(done, total)` is called after
+    each page fetch. Cache reads/writes and fetches run in worker threads.
     """
     started = time.monotonic()
     if fetch is None:
-        fetch = functools.partial(fetch_page, max_chars=DOCS_MAX_PAGE_CHARS)
+        fetch = functools.partial(
+            fetch_page, max_chars=DOCS_MAX_PAGE_CHARS, allowed_hosts=tuple(docs_hosts)
+        )
     cache = DocsCache(
         cache_dir, version=cache_version, failure_ttl_s=failure_ttl_s, clock=clock
     )
-    semaphore = asyncio.Semaphore(max(concurrency, 1))
-    docs = [s for s in sources if is_docs_url(s.url, docs_hosts)]
-    results = await asyncio.gather(
-        *(_load_page(s, cache, fetch, semaphore, refresh) for s in docs)
+    urls = list(dict.fromkeys(s.url for s in sources if is_docs_url(s.url, docs_hosts)))
+    pages = await _load_pages(
+        urls, cache, fetch, concurrency=concurrency, refresh=refresh,
+        deadline_at=None if deadline_s is None else started + deadline_s, progress=progress,
     )
-    pages = {s.url: r for s, r in zip(docs, results)}
     chunks: list[Chunk] = []
     statuses: dict[str, str] = {}
     for source in sources:
@@ -464,7 +652,7 @@ async def load_docs_index(
             continue
         markdown, status = pages.get(source.url, (None, DOC_LINK_ONLY))
         statuses[source.url] = status
-        chunks.extend(build_chunks(source, markdown, max_chunk_tokens))
+        chunks.extend(build_chunks(source, markdown, max_chunk_tokens, topic_aliases))
     index = await asyncio.to_thread(DocsIndex, chunks)  # ~0.5 s for ~4k chunks
     return LoadedDocs(index=index, statuses=statuses, elapsed_s=time.monotonic() - started)
 

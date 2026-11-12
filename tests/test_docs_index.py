@@ -17,6 +17,7 @@ from dg_link_helper.engine import docs_index as di
 from dg_link_helper.engine.answer import (
     DEFAULT_RETRIEVAL_BUDGET_TOKENS,
     NO_RETRIEVED,
+    RETRIEVED_HEADER,
     CardPipeline,
     Prompts,
     format_retrieved,
@@ -271,15 +272,15 @@ def test_fetch_concurrency_is_bounded(tmp_path) -> None:
 
 
 def test_default_fetch_is_fetch_page_with_docs_cap(tmp_path, monkeypatch) -> None:
-    seen: list[tuple[str, int]] = []
+    seen: list[tuple[str, int, tuple[str, ...]]] = []
 
-    def fake_fetch_page(url: str, *, max_chars: int) -> FetchResult:
-        seen.append((url, max_chars))
+    def fake_fetch_page(url: str, *, max_chars: int, allowed_hosts) -> FetchResult:
+        seen.append((url, max_chars, allowed_hosts))
         return FetchResult("# A\nalpha")
 
     monkeypatch.setattr(di, "fetch_page", fake_fetch_page)
     asyncio.run(load_docs_index([Src(f"{DOCS}/a", "A")], cache_dir=tmp_path))
-    assert seen == [(f"{DOCS}/a", di.DOCS_MAX_PAGE_CHARS)]
+    assert seen == [(f"{DOCS}/a", di.DOCS_MAX_PAGE_CHARS, di.DOCS_HOSTS)]
 
 
 # ---------- search ----------
@@ -420,7 +421,10 @@ def test_pipeline_gets_retrieved_chunks_not_all_sources(index) -> None:
         assert static["cache_control"] == {"type": "ephemeral"}  # instructions stay cached
         assert "cache_control" not in retrieved
         text = retrieved["text"]
-        assert text.startswith("# Knowledge sources (retrieved for this question)\n[S1] ")
+        assert text.startswith(
+            "# Knowledge sources (retrieved for this question)\n"
+            f"{RETRIEVED_HEADER}\n[S1] "
+        )
         assert f"URL: {DOCS}/keyterm" in text
         assert f"URL: {DOCS}/tts-models" not in text  # unrelated pages are not sent
         assert GITHUB not in text
