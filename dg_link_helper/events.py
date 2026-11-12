@@ -125,7 +125,13 @@ class Link:
 
 @dataclass
 class CardEvent:
-    """A card for the rep: what to say and/or allowlisted links."""
+    """A card for the rep: what to say and/or allowlisted links.
+
+    Only ``question``, ``say`` and ``links`` are sanitized and safety-checked by the engine.
+    ``utterance`` is the raw customer transcript that triggered the card; it is NOT
+    display-safe (it may contain control characters or unapproved URLs), so displays must not
+    render it as-is.
+    """
 
     id: str
     question: str

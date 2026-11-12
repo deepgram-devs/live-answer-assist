@@ -132,3 +132,31 @@ def test_card_fields_are_sanitized():
     assert result.card.question == "How[31m do labels work?"
     assert result.card.say == "Set diarize=true on the request."
     assert [link.title for link in result.card.links] == ["Speaker Diarization"]
+
+
+# Default_Ignorable code points that render as nothing (one per listed range edge).
+DEFAULT_IGNORABLE = [
+    "ᅟ", "ᅠ", "឴", "឵", "᠋", "᠌", "᠍", "᠏",
+    "ㅤ", "︀", "️", "ﾠ", "\U0001bca0", "\U0001bca3", "\U000e0100",
+    "\U000e01ef",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("hidden", DEFAULT_IGNORABLE, ids=lambda c: f"U+{ord(c):04X}")
+def test_sanitize_drops_default_ignorable(hidden):
+    assert sanitize_text(f"evil{hidden}.com") == "evil.com"
+    assert sanitize_text(f"dis{hidden}count") == "discount"
+
+
+@pytest.mark.parametrize("hidden", DEFAULT_IGNORABLE, ids=lambda c: f"U+{ord(c):04X}")
+def test_default_ignorable_url_join_fails_check_card(hidden):
+    check = check_card(f"See evil{hidden}.com for more.", [], ALLOWLIST)
+    assert not check.ok
+    assert any("evil.com" in reason for reason in check.reasons)
+
+
+@pytest.mark.parametrize("dot", ["⸳", "܁", "܂"], ids=lambda c: f"U+{ord(c):04X}")
+def test_sanitize_maps_extra_dot_likes(dot):
+    assert sanitize_text(f"evil{dot}com") == "evil.com"
+    assert redact_urls(f"Is evil{dot}com legit?") == "Is [link] legit?"
+    assert not check_card(f"See evil{dot}com now.", [], ALLOWLIST).ok
