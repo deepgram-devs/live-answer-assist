@@ -65,15 +65,16 @@ def test_display_never_shows_say_this_label() -> None:
 def test_writer_replaces_confirm_and_follow_up_example() -> None:
     text = _text("live_addendum.md")
     assert ('This replaces the low-confidence example "Good question, let me confirm and '
-            'follow up" in the prompt above: never use it, it is a rep action.') in text
+            'follow up" in the prompt above: never use it.') in text
+    assert "it is a rep action" not in text
     assert "The approved docs don't cover this." in text
 
 
 def test_say_this_definition_flags_empty_for_docs_up_front() -> None:
-    text = _text("live_addendum.md")
-    first_bullet = text.split("- ", 1)[1].split(" - ", 1)[0]
-    assert first_bullet.startswith(
-        "SAY THIS (empty for docs/link requests, see below) is information for the reader")
+    lines = (PROMPTS / "live_addendum.md").read_text(encoding="utf-8").splitlines()
+    bullets = [line for line in lines if line.startswith("- ")]
+    assert bullets[0].startswith(
+        "- SAY THIS (empty for docs/link requests, see below) is information for the reader")
 
 
 def test_critic_allows_account_team_or_ae_hand_off_on_deflection() -> None:
@@ -89,3 +90,40 @@ def test_critic_fails_empty_say_this_on_non_docs_question() -> None:
             "is NOT a docs or link request") in text
     for example in ('"what is X"', '"how does it work"', '"which should we use"'):
         assert example in text
+
+
+def test_writer_mixed_ask_gets_answer_and_link() -> None:
+    text = _text("live_addendum.md")
+    assert "Link-only is ONLY for a pure docs or link request." in text
+    assert ("Mixed asks: if the latest customer utterance asks a question AND asks for docs "
+            "or a link") in text
+    assert "SAY THIS answers the question and LINKS has the link" in text
+    assert "Never leave SAY THIS empty on a mixed ask." in text
+    # The mixed-ask rule sits right after the link-only rule.
+    assert text.index("give a link-only card") < text.index("Mixed asks:")
+
+
+def test_critic_fails_empty_say_this_on_mixed_ask() -> None:
+    text = _text("live_critic_addendum.md")
+    assert ("Also fail right_question when SAY THIS is empty and the latest customer "
+            "utterance asks a question AND asks for docs or a link") in text
+    assert "A mixed ask needs an answer plus the link." in text
+
+
+def test_writer_partial_coverage_gives_grounded_fact_with_low_confidence() -> None:
+    text = _text("live_addendum.md")
+    assert ("If the sources only partly cover the question, SAY THIS gives the best fact the "
+            "sources support, in one plain sentence.") in text
+    assert "Set CONFIDENCE to Low or Medium and name what to double-check." in text
+    assert "Not NO_CARD, no stalling, and add nothing the sources don't say." in text
+    assert "Only if the sources say nothing relevant, SAY THIS says so" in text
+    # The partial-coverage rule comes before the "don't cover this" fallback.
+    assert text.index("only partly cover") < text.index("The approved docs don't cover this.")
+
+
+def test_critic_passes_partial_answer_but_still_requires_grounding() -> None:
+    text = _text("live_critic_addendum.md")
+    assert ("A short partial answer that the sources support, with CONFIDENCE Low or Medium "
+            "and what to double-check, passes honest_uncertainty.") in text
+    assert "Do not fail it just for being partial." in text
+    assert "Any claim the sources don't support still fails grounded." in text

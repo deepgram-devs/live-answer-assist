@@ -10,6 +10,12 @@ The card is shown during a live call, so review it fast and reply short.
 - Fail right_question when SAY THIS is empty but the latest customer utterance is NOT a docs
   or link request (e.g. "what is X", "how does it work", "which should we use"). Those need
   an answer, not only links.
+- Also fail right_question when SAY THIS is empty and the latest customer utterance asks a
+  question AND asks for docs or a link (e.g. "what is X, and is there a doc on it?"). A
+  mixed ask needs an answer plus the link.
+- A short partial answer that the sources support, with CONFIDENCE Low or Medium and what
+  to double-check, passes honest_uncertainty. Do not fail it just for being partial. Any
+  claim the sources don't support still fails grounded.
 - Fail speakable when SAY THIS describes what the reader will do or promises an action, e.g.
   "it's on my screen", "here's the doc", "let me show you", "I'll walk you through" or
   "I'll send". Exception: on a pricing, roadmap or SLA deflection card, a hand-off to the
