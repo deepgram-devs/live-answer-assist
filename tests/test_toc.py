@@ -190,9 +190,9 @@ def test_toc_is_in_cached_block_before_uncached_retrieved_block(approved, toc, i
     assert result.reason == "card"
     assert len(llm.calls) == 2  # writer + critic both get the TOC
     for call in llm.calls:
-        instructions, static, retrieved = call.system
-        assert "cache_control" not in instructions
+        static, instructions, retrieved = call.system
         assert static["cache_control"] == {"type": "ephemeral"}
+        assert instructions["cache_control"] == {"type": "ephemeral"}
         assert static["text"] == "# Knowledge sources\n" + toc
         assert "cache_control" not in retrieved
         assert retrieved["text"].startswith(
@@ -216,7 +216,7 @@ def test_docs_request_links_toc_page_not_in_retrieved(approved, toc, index) -> N
     ask = "Is there a doc listing your LLM models?"
     result = asyncio.run(pipe.run(f"[Customer] {ask}", ask))
     assert LLM_MODELS not in result.retrieved_urls  # search could not find it
-    assert f"<{LLM_MODELS}>" in llm.calls[0].system[1]["text"]  # but the TOC lists it
+    assert f"<{LLM_MODELS}>" in llm.calls[0].system[0]["text"]  # but the TOC lists it
     assert result.reason == "card", result.reason
     assert [link.url for link in result.card.links] == [LLM_MODELS]
     assert result.card.say == ""

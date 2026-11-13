@@ -17,7 +17,7 @@ from dg_link_helper.engine.guards import check_card
 from dg_link_helper.engine.knowledge import FetchResult
 from dg_link_helper.engine.sources import Allowlist, load_sources
 from dg_link_helper.events import CardEvent, TranscriptEvent
-from tests.fakes import FakeLlm, LlmCall, critic_json
+from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text
 
 REPO = Path(__file__).resolve().parent.parent
 DOC_FIXTURES = REPO / "tests" / "fixtures" / "docs"
@@ -76,7 +76,7 @@ def _card(say: str, url: str | None = None, question: str = "The question") -> s
 
 def _llm(writer, critic: str = PASS_JSON) -> FakeLlm:
     def handler(call: LlmCall) -> str:
-        if call.system[0]["text"] == WRITER_SYS:
+        if instructions_text(call.system) == WRITER_SYS:
             return writer(call) if callable(writer) else writer
         return critic
 
@@ -137,7 +137,7 @@ def test_docs_request_gives_url(allowlist, index):
 def test_small_talk_gives_no_card(allowlist, index):
     llm = _llm("NO_CARD")
     assert _run(llm, allowlist, index, _fixture("sample_3.txt")) == []
-    assert all(c.system[0]["text"] == WRITER_SYS for c in llm.calls)  # no critic calls
+    assert all(instructions_text(c.system) == WRITER_SYS for c in llm.calls)  # no critic calls
 
 
 def test_pricing_promise_gives_no_card(allowlist, index):

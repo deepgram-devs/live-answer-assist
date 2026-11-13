@@ -3,9 +3,13 @@
 No env reads and no global state: models, prompts, knowledge, the retriever and the safety
 checker are constructor arguments. A failure anywhere drops the card; `run` never raises.
 
-Knowledge reaches the models in two system blocks: the static `knowledge_text` (prompt-cached
-with the instructions) and, if a retriever is set, the top docs chunks for the triggering
-utterance (a per-call block after the cache breakpoint).
+System blocks, in order (see `_system_blocks`):
+1. the static `knowledge_text` (table of contents), with its own cache breakpoint. It is
+   identical for writer and critic, so with the same model they share one cached prefix;
+2. the writer or critic instructions, with a second breakpoint;
+3. if a retriever is set, the top docs chunks for the utterance (uncached, changes per call).
+
+`warm_up` makes one writer + one critic call at startup so the first card reads the cache.
 """
 
 from __future__ import annotations
@@ -45,6 +49,14 @@ DEFAULT_EFFORT = "low"
 # The API rejects disabled thinking at these effort levels.
 EFFORTS_REQUIRING_THINKING = frozenset({"xhigh", "max"})
 NO_CARD = "NO_CARD"
+# Prompt-cache lifetimes the API accepts. 5m is the API default (cheaper cache writes; every
+# card within 5 minutes refreshes it); 1h suits calls with long gaps between questions.
+CACHE_TTLS = ("5m", "1h")
+DEFAULT_CACHE_TTL = "5m"
+# Warm-up calls only need to write the cache; their output is discarded.
+WARMUP_MAX_TOKENS = 16
+WARMUP_WRITER_USER = "Startup warm-up, not a customer utterance. Reply with exactly: NO_CARD"
+WARMUP_CRITIC_USER = "Startup warm-up, no card to review. Reply with exactly: {}"
 AUDIENCES = ("appeng", "sales")
 CONFIDENCE_LEVELS = {"high": 0.9, "medium": 0.6, "low": 0.3}
 DEFAULT_CONFIDENCE = CONFIDENCE_LEVELS["low"]
@@ -149,6 +161,17 @@ class PipelineResult:
     timings: dict[str, float] = field(default_factory=dict)
     raw_writer: str = ""
     retrieved_urls: list[str] = field(default_factory=list)
+
+
+@dataclass
+class WarmupResult:
+    """Outcome of `CardPipeline.warm_up`: never a card, only timings and cache token counts."""
+
+    ok: bool
+    reason: str
+    timings: dict[str, float] = field(default_factory=dict)
+    # role ("writer"/"critic") -> {"cache_creation": n, "cache_read": n} (None = unknown)
+    cache_tokens: dict[str, dict[str, int | None]] = field(default_factory=dict)
 
 
 # ---------- prompts ----------
@@ -328,21 +351,41 @@ def failed_checks(review: dict[str, Any]) -> list[str]:
     return [name for name in CRITIC_CHECKS if checks.get(name) is not True]
 
 
-def _system_blocks(instructions: str, knowledge_text: str) -> list[dict[str, Any]]:
-    """Instructions + static knowledge; cache_control on the last block caches both.
+def cache_control(ttl: str = DEFAULT_CACHE_TTL) -> dict[str, str]:
+    """The `cache_control` value for a breakpoint (5m is the API default, so no `ttl` key)."""
+    if ttl not in CACHE_TTLS:
+        raise ValueError(f"cache_ttl must be one of {', '.join(CACHE_TTLS)} (got {ttl!r})")
+    if ttl == DEFAULT_CACHE_TTL:
+        return {"type": "ephemeral"}
+    return {"type": "ephemeral", "ttl": ttl}
 
-    With no static knowledge, the instructions block alone carries the cache breakpoint.
+
+def _system_blocks(
+    instructions: str, knowledge_text: str, ttl: str = DEFAULT_CACHE_TTL
+) -> list[dict[str, Any]]:
+    """Static knowledge (TOC) first, then instructions; each block ends a cache breakpoint.
+
+    The knowledge block is the same for writer and critic, so it is one shared cached prefix
+    (same model); the instructions breakpoint caches the role-specific part after it. With no
+    static knowledge, the instructions block alone carries a breakpoint. Two breakpoints at most
+    (the API allows four).
     """
-    if not knowledge_text.strip():
-        return [{"type": "text", "text": instructions, "cache_control": {"type": "ephemeral"}}]
-    return [
-        {"type": "text", "text": instructions},
-        {
+    blocks: list[dict[str, Any]] = []
+    if knowledge_text.strip():
+        blocks.append({
             "type": "text",
             "text": "# Knowledge sources\n" + knowledge_text,
-            "cache_control": {"type": "ephemeral"},
-        },
-    ]
+            "cache_control": cache_control(ttl),
+        })
+    blocks.append({"type": "text", "text": instructions, "cache_control": cache_control(ttl)})
+    return blocks
+
+
+def _cache_tokens(result: LlmResult) -> dict[str, int | None]:
+    return {
+        "cache_creation": result.cache_creation_input_tokens,
+        "cache_read": result.cache_read_input_tokens,
+    }
 
 
 def format_retrieved(chunks: Sequence[Chunk], budget_tokens: int) -> tuple[str, list[str]]:
@@ -412,17 +455,20 @@ class CardPipeline:
         min_critic_score: int = 8,
         clock: Callable[[], float] = time.monotonic,
         deadline_s: float | None = 8.0,
+        cache_ttl: str = DEFAULT_CACHE_TTL,
     ) -> None:
         _check_thinking_effort("writer", writer_thinking, writer_effort)
         _check_thinking_effort("critic", critic_thinking, critic_effort)
+        cache_control(cache_ttl)  # validate early: ValueError for an unknown TTL
         self._llm = llm
         self._checker = checker
         self._retriever = retriever
         self.retrieval_k = retrieval_k
         self.retrieval_budget_tokens = retrieval_budget_tokens
         self.retrieval_context_turns = retrieval_context_turns
-        self._writer_system = _system_blocks(prompts.writer, knowledge_text)
-        self._critic_system = _system_blocks(prompts.critic, knowledge_text)
+        self.cache_ttl = cache_ttl
+        self._writer_system = _system_blocks(prompts.writer, knowledge_text, cache_ttl)
+        self._critic_system = _system_blocks(prompts.critic, knowledge_text, cache_ttl)
         self.writer_model = writer_model
         self.critic_model = critic_model
         self.writer_max_tokens = writer_max_tokens
@@ -460,8 +506,62 @@ class CardPipeline:
         log.info("card pipeline: reason=%s timings=%s", result.reason, timings)
         return result
 
+    async def warm_up(self) -> WarmupResult:
+        """One writer + one critic call with the cached system blocks; emits no card.
+
+        Fills the prompt cache at startup so the first real card reads it instead of writing
+        it. Calls run one after the other, so the critic reuses the knowledge prefix the writer
+        just cached (same model). Output is discarded. Never raises (except cancellation):
+        an error or the deadline is logged and returned as ok=False.
+        """
+        result = WarmupResult(ok=False, reason="error")
+        started = self._clock()
+        try:
+            await asyncio.wait_for(self._warm_up(result), timeout=self.deadline_s)
+            result.ok, result.reason = True, "ok"
+        except asyncio.TimeoutError:
+            log.warning("warm-up: deadline of %ss exceeded", self.deadline_s)
+            result.reason = "timeout"
+        except Exception as exc:  # a failed warm-up only means a slower first card
+            log.warning("warm-up error: %s", type(exc).__name__)
+            result.reason = "error"
+        result.timings["total_ms"] = self._ms_since(started)
+        log.info(
+            "warm-up: reason=%s timings=%s cache_tokens=%s",
+            result.reason, result.timings, result.cache_tokens,
+        )
+        return result
+
+    async def _warm_up(self, result: WarmupResult) -> None:
+        calls = (
+            ("writer", self.writer_model, self._writer_system, WARMUP_WRITER_USER,
+             self.writer_thinking, self.writer_effort),
+            ("critic", self.critic_model, self._critic_system, WARMUP_CRITIC_USER,
+             self.critic_thinking, self.critic_effort),
+        )
+        for role, model, system, user, thinking, effort in calls:
+            t0 = self._clock()
+            reply = await complete_with_meta(
+                self._llm,
+                model=model,
+                system=system,
+                user=user,
+                max_tokens=WARMUP_MAX_TOKENS,
+                thinking=thinking,
+                effort=effort,
+            )
+            result.timings[f"{role}_ms"] = self._ms_since(t0)
+            result.cache_tokens[role] = _cache_tokens(reply)
+
     def _ms_since(self, start: float) -> float:
         return round((self._clock() - start) * 1000.0, 1)
+
+    @staticmethod
+    def _log_cache(role: str, reply: LlmResult) -> None:
+        log.info(
+            "%s cache tokens: creation=%s read=%s",
+            role, reply.cache_creation_input_tokens, reply.cache_read_input_tokens,
+        )
 
     async def _run(
         self,
@@ -490,6 +590,7 @@ class CardPipeline:
             effort=self.writer_effort,
         )
         timings["writer_ms"] = self._ms_since(t0)
+        self._log_cache("writer", written)
         raw = written.text
         result.raw_writer = raw
         raw_log.debug("writer raw (stop_reason=%s):\n%s", written.stop_reason, raw)
@@ -586,6 +687,7 @@ class CardPipeline:
                 thinking=self.critic_thinking,
                 effort=self.critic_effort,
             )
+            self._log_cache("critic", reviewed)
             raw_log.debug(
                 "critic raw (stop_reason=%s): %s", reviewed.stop_reason, reviewed.text
             )

@@ -24,7 +24,7 @@ from dg_link_helper.engine.guards import check_card
 from dg_link_helper.engine.sources import Allowlist, load_sources
 from dg_link_helper.engine.stt import DeepgramStt
 from dg_link_helper.events import CardEvent
-from tests.fakes import critic_json
+from tests.fakes import critic_json, instructions_text
 
 REPO = Path(__file__).resolve().parent.parent
 KEYTERM = "https://developers.deepgram.com/docs/keyterm"
@@ -131,7 +131,7 @@ class SleepyLlm:
     async def complete(
         self, *, model: str, system: Any, user: str, max_tokens: int, **_opts: Any
     ) -> str:
-        is_writer = system[0]["text"] == WRITER_SYS
+        is_writer = instructions_text(system) == WRITER_SYS
         delay = WRITER_S if is_writer else CRITIC_S
         await asyncio.sleep(delay)
         self.slept_s += delay

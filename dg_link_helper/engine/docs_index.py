@@ -124,6 +124,8 @@ _FRONT_MATTER_RE = re.compile(r"\A---\s*\n.*?\n---\s*\n", re.S)
 _WORD_RE = re.compile(r"[a-z0-9]+")
 _SPEAKER_LABEL_RE = re.compile(r"^\[[^\]]*\]\s*")
 _NON_WORD_RE = re.compile(r"[^a-z0-9]+")
+# Temp files written by DocsCache._atomic_write: 16-hex-char key + ".md.tmp" / ".failed.tmp".
+_TEMP_NAME_RE = re.compile(r"[0-9a-f]{16}\.(?:md|failed)\.tmp")
 _STOPWORDS = frozenset(
     """a about after all also am an and any are as at be been being but by can could did do
     does doing for from get got had has have how i if in into is it its just like me my no not
@@ -474,10 +476,35 @@ class DocsCache:
         entry = {"url": url, "failed_at": self._clock(), "reason": reason}
         self._atomic_write(self.failure_path(url), json.dumps(entry))
 
+    def remove_stray_temp_files(self) -> int:
+        """Delete leftover `<key>.md.tmp` / `<key>.failed.tmp` files; return how many.
+
+        `_atomic_write` creates them and renames them right away, so any found at startup were
+        left by an interrupted earlier run (e.g. a daemon fetch thread killed at exit). Only
+        files matching that exact name pattern in this cache's own directory are touched.
+        """
+        removed = 0
+        try:
+            candidates = list(self.dir.glob("*.tmp"))
+        except OSError:
+            return 0
+        for path in candidates:
+            if not _TEMP_NAME_RE.fullmatch(path.name) or not path.is_file():
+                continue
+            try:
+                path.unlink()
+                removed += 1
+            except OSError as exc:
+                log.warning("Could not remove stray cache file %s: %s", path.name,
+                            type(exc).__name__)
+        if removed:
+            log.info("removed %d stray temp file(s) from the docs cache", removed)
+        return removed
+
     def _atomic_write(self, path: Path, content: str) -> None:
         try:
             self.dir.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(path.suffix + ".tmp")
+            tmp = path.with_suffix(path.suffix + ".tmp")  # name must match _TEMP_NAME_RE
             tmp.write_text(content, encoding="utf-8")
             tmp.replace(path)
         except OSError as exc:
@@ -558,6 +585,11 @@ async def _fetch_page(
 
     `on_done` runs only when the fetch finished (not when it is cancelled at the deadline).
     """
+    # After the fetch deadline: cancelling this task releases its semaphore slot right away
+    # (`async with` exits on CancelledError), but the daemon thread keeps running until its HTTP
+    # request ends. Its result is dropped (`_resolve` skips a done future) though it may still
+    # write the cache. So the semaphore bounds concurrency only while fetches are awaited; nothing
+    # waits for abandoned threads, and a new run's semaphore never counts them.
     async with semaphore:
         fetched = await run_in_daemon_thread(_fetch_and_store, fetch, cache, url)
     on_done()
@@ -671,7 +703,8 @@ async def load_docs_index(
     Fetching stops `deadline_s` after the start (None = no deadline): pages still loading use
     their cached copy if any, else the fallback chunk (status DOC_FETCH_TIMEOUT). The default
     fetcher rejects pages redirected off `docs_hosts`. `progress(done, total)` is called after
-    each page fetch that finished (deadline-cancelled fetches are not counted). Cache reads run
+    each page fetch that finished (deadline-cancelled fetches are not counted). Stray temp files
+    from an interrupted earlier run are removed from the cache first. Cache reads run
     in a worker thread; fetches (and their cache writes) run in daemon threads, so a deadline
     or Ctrl-C never waits for a slow request.
     """
@@ -683,7 +716,8 @@ async def load_docs_index(
     cache = DocsCache(
         cache_dir, version=cache_version, failure_ttl_s=failure_ttl_s, clock=clock
     )
-    urls = list(dict.fromkeys(s.url for s in sources if is_docs_url(s.url, docs_hosts)))
+    await asyncio.to_thread(cache.remove_stray_temp_files)
+    urls =list(dict.fromkeys(s.url for s in sources if is_docs_url(s.url, docs_hosts)))
     pages = await _load_pages(
         urls, cache, fetch, concurrency=concurrency, refresh=refresh,
         deadline_at=None if deadline_s is None else started + deadline_s, progress=progress,

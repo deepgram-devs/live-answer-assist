@@ -29,6 +29,8 @@ from dg_link_helper.capture.replay import ReplayCapture  # noqa: E402
 from dg_link_helper.display.terminal import TerminalDisplay  # noqa: E402
 from dg_link_helper.engine.answer import (  # noqa: E402
     AUDIENCES,
+    CACHE_TTLS,
+    DEFAULT_CACHE_TTL,
     DEFAULT_EFFORT,
     DEFAULT_MODEL,
     CardPipeline,
@@ -52,7 +54,7 @@ from dg_link_helper.engine.search import CallSearch  # noqa: E402
 from dg_link_helper.engine.sources import Allowlist, SourcesError, load_sources  # noqa: E402
 from dg_link_helper.engine.stt import DEFAULT_MODEL as DEFAULT_STT_MODEL  # noqa: E402
 from dg_link_helper.engine.stt import DeepgramStt  # noqa: E402
-from dg_link_helper.engine.toc import build_toc  # noqa: E402
+from dg_link_helper.engine.toc import build_toc, toc_page_count  # noqa: E402
 
 PROG = "dg-link-helper"
 KEY_VARS = ("DEEPGRAM_API_KEY", "ANTHROPIC_API_KEY")
@@ -135,6 +137,11 @@ def build_parser() -> argparse.ArgumentParser:
                         help="prompt files (default: the repo's prompts/)")
     parser.add_argument("--model", metavar="NAME", default=DEFAULT_STT_MODEL,
                         help=f"Deepgram model (default: {DEFAULT_STT_MODEL})")
+    parser.add_argument("--no-warmup", action="store_true",
+                        help="skip the startup writer + critic call that fills the prompt cache")
+    parser.add_argument("--cache-ttl", choices=CACHE_TTLS, default=DEFAULT_CACHE_TTL,
+                        help="prompt cache lifetime; 1h costs more per cache write but survives "
+                             f"long gaps between questions (default: {DEFAULT_CACHE_TTL})")
     parser.add_argument("-v", "--verbose", action="count", default=0,
                         help="log per-card timings and pipeline decisions; -vv also logs "
                              "raw writer/critic output")
@@ -250,6 +257,20 @@ def progress_printer(
     return progress
 
 
+async def _warm_up(pipeline: CardPipeline, display: TerminalDisplay) -> None:
+    """Fill the prompt cache before listening; a failure only means a slower first card."""
+    display.status("warming up the prompt cache…")
+    try:
+        result = await pipeline.warm_up()
+    except Exception as exc:  # warm_up never raises, but startup must not depend on it
+        log.warning("warm-up failed: %s", type(exc).__name__)
+        result = None
+    if result is not None and result.ok:
+        display.status(f"prompt cache warm in {result.timings.get('total_ms', 0.0) / 1000:.1f}s")
+    else:
+        display.status("prompt cache warm-up failed; continuing (first card may be slower)")
+
+
 def _make_capture(args: argparse.Namespace) -> Any:
     if args.replay is not None:
         return ReplayCapture(args.replay)
@@ -284,7 +305,9 @@ async def run(
             display.status(timeout_line)
         search = CallSearch(docs.index)
         toc = build_toc(sources)  # every approved page, in the prompt-cached block
-        log.info("table of contents: %d pages, ~%d tokens", len(allowlist), estimate_tokens(toc))
+        log.info(
+            "table of contents: %d pages, ~%d tokens", toc_page_count(toc), estimate_tokens(toc)
+        )
         llm = AnthropicLlm(keys["ANTHROPIC_API_KEY"])
         pipeline = CardPipeline(
             llm,
@@ -296,7 +319,10 @@ async def run(
             critic_model=_env_model(environ, "CRITIC_MODEL"),
             writer_effort=_env_effort(environ, "WRITER_EFFORT"),
             critic_effort=_env_effort(environ, "CRITIC_EFFORT"),
+            cache_ttl=args.cache_ttl,
         )
+        if not args.no_warmup:
+            await _warm_up(pipeline, display)
         core = Core(pipeline, observer=search.observe)
         stt = DeepgramStt(
             api_key=keys["DEEPGRAM_API_KEY"],

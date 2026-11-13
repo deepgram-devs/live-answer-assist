@@ -13,7 +13,7 @@ from dg_link_helper.engine.answer import CardPipeline, Prompts
 from dg_link_helper.display.terminal import render_card
 from dg_link_helper.engine.core import Core, aiter_events, transcript_events_from_text
 from dg_link_helper.events import CardEvent, TranscriptEvent
-from tests.fakes import FakeLlm, LlmCall, critic_json
+from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text
 
 guards = pytest.importorskip("dg_link_helper.engine.guards")
 sources = pytest.importorskip("dg_link_helper.engine.sources")
@@ -58,7 +58,7 @@ def _llm(writer, critic: str = PASS_JSON) -> FakeLlm:
     """Route by system prompt. `writer` may be a str or a callable(user_message) -> str."""
 
     def handler(call: LlmCall) -> str:
-        if call.system[0]["text"] == WRITER_SYS:
+        if instructions_text(call.system) == WRITER_SYS:
             return writer(call.user) if callable(writer) else writer
         return critic
 
@@ -117,7 +117,7 @@ def test_docs_request_gives_link_only_card_rendered_without_answer(checker):
     card = CardEvent.from_json(cards[0].to_json())
     assert card.say == ""
     assert [link.url for link in card.links] == [KEYTERM]
-    critic_user = next(c.user for c in llm.calls if c.system[0]["text"] == CRITIC_SYS)
+    critic_user = next(c.user for c in llm.calls if instructions_text(c.system) == CRITIC_SYS)
     assert "SAY THIS: \n" in critic_user and KEYTERM in critic_user
     out = render_card(card, color=False, width=80)
     assert "ANSWER" not in out and "SAY THIS" not in out

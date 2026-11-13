@@ -12,6 +12,7 @@ never dropped. No env reads, no global state.
 from __future__ import annotations
 
 import logging
+import re
 from typing import Mapping, Sequence
 
 from dg_link_helper.engine.docs_index import TOPIC_ALIASES, canonical_topic, estimate_tokens
@@ -30,6 +31,8 @@ TOC_HEADER = (
 # Note lengths tried, longest first, when the full TOC is over budget (0 = no notes).
 _NOTE_LIMITS = (240, 160, 120, 90, 60, 40, 0)
 _ELLIPSIS = "…"
+# One page entry line, as written by `_render`: `- title[ — notes] <url>`.
+_ENTRY_RE = re.compile(r"^- .* <\S+>$", re.M)
 
 
 def _clean(text: str) -> str:
@@ -75,6 +78,11 @@ def _render(groups: list[tuple[str, list[SourceLike]]], note_limit: int | None) 
             lines.append(f"- {title} — {notes} <{url}>" if notes else f"- {title} <{url}>")
         parts.append("\n".join(lines))
     return "\n\n".join(parts)
+
+
+def toc_page_count(toc: str) -> int:
+    """Number of page entries in a TOC built by `build_toc` (counted from the text itself)."""
+    return len(_ENTRY_RE.findall(toc))
 
 
 def build_toc(

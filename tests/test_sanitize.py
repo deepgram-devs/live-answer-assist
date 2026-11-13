@@ -12,7 +12,7 @@ from dg_link_helper.engine.answer import CardPipeline, Prompts, redact_urls
 from dg_link_helper.engine.guards import check_card, check_commitments, find_urls
 from dg_link_helper.engine.sources import Allowlist, load_sources
 from dg_link_helper.engine.text import sanitize_text
-from tests.fakes import FakeLlm, LlmCall, critic_json
+from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text
 
 REPO = Path(__file__).resolve().parent.parent
 ALLOWLIST = Allowlist(load_sources(REPO / "sources.csv"))
@@ -77,7 +77,7 @@ def test_hidden_char_inside_promise_is_flagged(hidden):
 
 def _pipeline(writer: str) -> CardPipeline:
     def handler(call: LlmCall) -> str:
-        return PASS_JSON if call.system[0]["text"] == "CRITIC" else writer
+        return PASS_JSON if instructions_text(call.system) == "CRITIC" else writer
 
     return CardPipeline(
         FakeLlm(handler=handler),

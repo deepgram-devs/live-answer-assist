@@ -16,7 +16,7 @@ import pytest
 from dg_link_helper.engine import guards, sources
 from dg_link_helper.engine.answer import CardPipeline, load_prompts
 from dg_link_helper.engine.core import Core, aiter_events, transcript_events_from_text
-from tests.fakes import FakeLlm, LlmCall
+from tests.fakes import FakeLlm, LlmCall, instructions_text
 from tests.test_pipeline_golden import PASS_JSON, WRITER
 
 REPO = Path(__file__).resolve().parent.parent
@@ -33,7 +33,7 @@ def _run(name: str) -> dict:
     writer_calls: list[str] = []
 
     def handler(call: LlmCall) -> str:
-        if call.system[0]["text"] == prompts.writer:
+        if instructions_text(call.system) == prompts.writer:
             writer_calls.append(call.user)
             turns = [l for l in call.user.splitlines() if l.startswith("[")]
             return WRITER[name] if turns and last in turns[-1] else "NO_CARD"

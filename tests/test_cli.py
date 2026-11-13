@@ -15,11 +15,12 @@ from typing import Any
 import pytest
 
 from dg_link_helper import cli
+from dg_link_helper.engine.answer import WARMUP_CRITIC_USER, WARMUP_WRITER_USER
 from dg_link_helper.engine.guards import check_commitments
 from dg_link_helper.engine.docs_index import Chunk, DocsIndex, LoadedDocs
 from dg_link_helper.engine.sources import load_sources
 from dg_link_helper.engine.stt import SttError
-from dg_link_helper.engine.toc import build_toc
+from dg_link_helper.engine.toc import build_toc, toc_page_count
 from dg_link_helper.events import TranscriptEvent
 from tests.fakes import FakeLlm, LlmCall, critic_json
 
@@ -259,10 +260,11 @@ def fakes(monkeypatch, keys, tmp_path):
     return state
 
 
-def _replay_args(fakes: dict[str, Any], *extra: str) -> list[str]:
+def _replay_args(fakes: dict[str, Any], *extra: str, warmup: bool = False) -> list[str]:
+    """Replay args; warm-up is off unless asked for, so LLM calls are only per-card calls."""
     return [
         "--replay", str(fakes["wav"]), "--sources", str(REPO / "sources.csv"),
-        "--cache-dir", str(fakes["cache"]), *extra,
+        "--cache-dir", str(fakes["cache"]), *([] if warmup else ["--no-warmup"]), *extra,
     ]
 
 
@@ -313,10 +315,92 @@ def test_toc_of_all_sources_is_in_the_cached_block(fakes, capsys):
     calls = fakes["llm"].calls
     assert len(calls) == 2  # writer + critic
     for call in calls:
-        instructions, static, retrieved = call.system
+        static, instructions, retrieved = call.system
         assert static == {"type": "text", "text": "# Knowledge sources\n" + toc,
                           "cache_control": {"type": "ephemeral"}}
-        assert "cache_control" not in instructions and "cache_control" not in retrieved
+        assert instructions["cache_control"] == {"type": "ephemeral"}
+        assert "cache_control" not in retrieved
+    assert calls[0].system[0] == calls[1].system[0]  # shared cached prefix
+
+
+# ---------- warm-up and cache TTL ----------
+
+def test_default_run_warms_up_once_without_a_card(fakes, capsys):
+    code = cli.main(_replay_args(fakes, warmup=True))
+    out, err = capsys.readouterr()
+    assert code == 0, err
+    calls = fakes["llm"].calls
+    assert len(calls) == 4  # warm-up writer + critic, then the card's writer + critic
+    warm_writer, warm_critic = calls[0], calls[1]
+    assert warm_writer.user == WARMUP_WRITER_USER and warm_critic.user == WARMUP_CRITIC_USER
+    # warm-up sends exactly the cached blocks the card calls start with (no retrieved block)
+    assert warm_writer.system == calls[2].system[:2]
+    assert warm_critic.system == calls[3].system[:2]
+    assert out.count("ANSWER:") == 1  # the warm-up's writer output never became a card
+    assert "warming up the prompt cache…" in out
+    assert re.search(r"prompt cache warm in \d+\.\ds", out)
+    assert out.index("prompt cache warm") < out.index("(Ctrl-C to stop)")
+
+
+def test_no_warmup_flag_skips_warm_up(fakes, capsys):
+    assert cli.main(_replay_args(fakes)) == 0
+    out = capsys.readouterr().out
+    assert [c.user for c in fakes["llm"].calls].count(WARMUP_WRITER_USER) == 0
+    assert "warming up" not in out
+
+
+def test_warm_up_failure_does_not_stop_startup(fakes, capsys, caplog):
+    def handler(call: LlmCall) -> str:
+        if call.user in (WARMUP_WRITER_USER, WARMUP_CRITIC_USER):
+            raise RuntimeError(f"overloaded {SECRET_AN}")
+        return PASS_JSON if "# Card to review" in call.user else WRITER_CARD
+
+    fakes["llm"].handler = handler
+    code = cli.main(_replay_args(fakes, warmup=True))
+    out, err = capsys.readouterr()
+    assert code == 0, err
+    assert "prompt cache warm-up failed; continuing" in out
+    assert out.count("ANSWER:") == 1  # the call still produced its card
+    assert SECRET_AN not in out + err
+    assert all(SECRET_AN not in r.getMessage() for r in caplog.records)
+
+
+def test_warm_up_that_raises_is_caught_by_cli(fakes, monkeypatch, capsys):
+    async def boom(self):
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(cli.CardPipeline, "warm_up", boom)
+    assert cli.main(_replay_args(fakes, warmup=True)) == 0
+    out = capsys.readouterr().out
+    assert "prompt cache warm-up failed; continuing" in out
+    assert out.count("ANSWER:") == 1
+
+
+def test_cache_ttl_flag_sets_both_breakpoints(fakes, capsys):
+    assert cli.main(_replay_args(fakes, "--cache-ttl", "1h")) == 0
+    for call in fakes["llm"].calls:
+        static, instructions, retrieved = call.system
+        assert static["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+        assert instructions["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+        assert "cache_control" not in retrieved
+
+
+def test_cache_ttl_default_and_choices(capsys):
+    assert cli.build_parser().parse_args(["--live"]).cache_ttl == "5m"
+    assert cli.build_parser().parse_args(["--live"]).no_warmup is False
+    with pytest.raises(SystemExit) as exc:
+        cli.build_parser().parse_args(["--live", "--cache-ttl", "2h"])
+    assert exc.value.code == 2
+
+
+def test_toc_page_count_logged_from_toc(fakes, capsys, caplog):
+    with caplog.at_level(logging.INFO, logger="dg_link_helper.cli"):
+        assert cli.main(_replay_args(fakes, "-v")) == 0
+    toc = build_toc(load_sources(REPO / "sources.csv"))
+    line = next(r.getMessage() for r in caplog.records
+                if r.getMessage().startswith("table of contents:"))
+    assert line.startswith(f"table of contents: {toc_page_count(toc)} pages, ")
+    assert toc_page_count(toc) == toc.count(" <https://")
 
 
 @pytest.mark.parametrize("value", ["0", "-1", "abc", "inf", "nan"])

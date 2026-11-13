@@ -32,7 +32,7 @@ from dg_link_helper.engine.knowledge import _candidate_urls, fetch_page, is_docs
 from dg_link_helper.engine.search import CallSearch
 from dg_link_helper.engine.sources import load_sources
 from dg_link_helper.events import Link, TranscriptEvent
-from tests.fakes import FakeLlm, LlmCall, critic_json
+from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text
 from tests.test_docs_index import CORPUS, DOCS, SOURCES, FakeFetch, Src
 from tests.test_knowledge import FakeSession, Resp
 
@@ -164,8 +164,8 @@ def test_core_interims_make_no_llm_calls_and_card_still_comes() -> None:
     llm_calls: list[str] = []
 
     def handler(call: LlmCall) -> str:
-        llm_calls.append(call.system[0]["text"])
-        if call.system[0]["text"] == WRITER_SYS:
+        llm_calls.append(instructions_text(call.system))
+        if instructions_text(call.system) == WRITER_SYS:
             return (f"QUESTION: Voices?\nSAY THIS: Aura has English and Spanish voices.\n"
                     f"LINKS:\n- Aura voices — {VOICES}\nCONFIDENCE: High — none")
         return critic_json()

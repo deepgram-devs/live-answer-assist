@@ -199,8 +199,27 @@ def test_missing_usage_and_stop_reason_tolerated() -> None:
 def test_complete_with_meta_returns_stop_reason() -> None:
     llm, _ = _sdk_llm([_block("text", text="cut off")], stop_reason="max_tokens")
     result = asyncio.run(llm.complete_with_meta(model="m", system="s", user="u", max_tokens=5))
-    assert result == LlmResult(text="cut off", stop_reason="max_tokens")
+    assert result == LlmResult(
+        text="cut off", stop_reason="max_tokens", input_tokens=11, output_tokens=7,
+        cache_creation_input_tokens=0, cache_read_input_tokens=0,
+    )
     assert result.truncated
+
+
+def test_complete_with_meta_returns_cache_token_usage() -> None:
+    llm, _ = _sdk_llm([_block("text", text="ok")],
+                      usage=_usage(output=3, cache_read=900, cache_creation=1200))
+    result = asyncio.run(llm.complete_with_meta(model="m", system="s", user="u", max_tokens=5))
+    assert result.cache_read_input_tokens == 900
+    assert result.cache_creation_input_tokens == 1200
+    assert (result.input_tokens, result.output_tokens) == (11, 3)
+
+
+def test_complete_with_meta_missing_usage_gives_none() -> None:
+    llm = AnthropicLlm(SECRET, client=_client([_block("text", text="ok")]))
+    result = asyncio.run(llm.complete_with_meta(model="m", system="s", user="u", max_tokens=5))
+    assert result.cache_read_input_tokens is None
+    assert result.cache_creation_input_tokens is None
 
 
 def test_complete_returns_text_only() -> None:

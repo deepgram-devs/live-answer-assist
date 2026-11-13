@@ -19,10 +19,17 @@ FINISHED_STOP_REASONS = frozenset({STOP_END_TURN, STOP_SEQUENCE, None})
 
 @dataclass(frozen=True)
 class LlmResult:
-    """Text output plus why the model stopped (e.g. "end_turn", "max_tokens")."""
+    """Text output, why the model stopped (e.g. "end_turn", "max_tokens") and token usage.
+
+    Token counts come from the response's `usage` (None if unknown, e.g. fakes).
+    """
 
     text: str
     stop_reason: str | None = STOP_END_TURN
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cache_creation_input_tokens: int | None = None
+    cache_read_input_tokens: int | None = None
 
     @property
     def truncated(self) -> bool:
@@ -75,7 +82,8 @@ class AnthropicLlm:
 
     `system` may be a plain string or a list of text blocks, e.g.
     `[{"type": "text", "text": knowledge, "cache_control": {"type": "ephemeral"}}]`
-    to enable prompt caching on the static knowledge block. It is passed through unchanged.
+    (optionally with `"ttl": "1h"`) to enable prompt caching on the static knowledge block.
+    It is passed through unchanged.
     """
 
     def __init__(
@@ -173,7 +181,14 @@ class AnthropicLlm:
                 blocks,
                 usage["output"],
             )
-        return LlmResult(text=text, stop_reason=stop_reason)
+        return LlmResult(
+            text=text,
+            stop_reason=stop_reason,
+            input_tokens=usage["input"],
+            output_tokens=usage["output"],
+            cache_creation_input_tokens=usage["cache_creation"],
+            cache_read_input_tokens=usage["cache_read"],
+        )
 
 
 async def complete_with_meta(llm: LlmClient, **kwargs: Any) -> LlmResult:

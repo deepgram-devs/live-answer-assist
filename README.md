@@ -56,7 +56,8 @@ follow-up like "what's the limit on that?" finds the page for the current topic.
 critic also get a compact table of contents of every approved page (title, one-line description,
 URL), so a docs request can be answered with the right link even when the search misses that page;
 answer facts still come only from the retrieved chunks. Each card costs exactly one writer call and
-one critic call. The static prompts and the table of contents use prompt caching. The target is a
+one critic call. The static prompts and the table of contents use prompt caching, warmed up at
+startup (see Prompt caching and warm-up). The target is a
 card within about 3 seconds of the customer finishing a question.
 
 ---
@@ -185,6 +186,8 @@ dg-link-helper --replay call.wav | --live | --list-devices
   --fetch-deadline SECONDS stop fetching docs pages after this long at startup (default: 60)
   --prompts-dir PATH       prompt files (default: the repo's prompts/)
   --model NAME             Deepgram model (default: nova-3)
+  --no-warmup              skip the startup writer + critic call that fills the prompt cache
+  --cache-ttl 5m|1h        prompt cache lifetime (default: 5m)
   -v/--verbose             log per-card timings and pipeline decisions
   -vv                      also log raw writer/critic output (DEBUG)
 ```
@@ -234,7 +237,30 @@ to refetch keeps its cached copy). Deleting the cache folder has the same effect
 The first (uncached) start can take a while. After 2 seconds a `fetching docs pages: N/M` line shows
 progress. Fetching stops after `--fetch-deadline` seconds (default 60): pages not loaded by then use
 their title and `notes` for this run (or their cached copy, if any) and are fetched again on the
-next start. A page that redirects to another host is rejected.
+next start. A page that redirects to another host is rejected. Leftover temporary cache files from
+an interrupted earlier run are deleted at startup.
+
+### Prompt caching and warm-up
+
+Each writer and critic request sends its system prompt in this order:
+
+1. the table of contents of every approved page (identical for writer and critic),
+2. the writer or critic instructions,
+3. the docs chunks retrieved for this question (changes every time, not cached).
+
+Blocks 1 and 2 each end a prompt-cache breakpoint. When `WRITER_MODEL` and `CRITIC_MODEL` are the
+same, writer and critic share the cached table of contents.
+
+Right after the docs are loaded, the tool makes one **warm-up** writer call and one critic call
+(`warming up the prompt cache…`), so the first real question reads the cache instead of paying to
+write it. The warm-up never shows a card. If it fails (network, rate limit), the tool says so and
+keeps going; only the first card is slower. `--no-warmup` skips it. With `-v`, every writer, critic
+and warm-up call logs its `cache_creation` and `cache_read` token counts from the API response.
+
+`--cache-ttl` sets how long the cache lives: `5m` (default) or `1h`. The default is 5 minutes
+because each card within 5 minutes refreshes it, and 5-minute cache writes cost less than 1-hour
+writes. Use `1h` for calls with long stretches (over 5 minutes) without a customer question, so
+the next question still hits the cache.
 
 ### What a card looks like
 

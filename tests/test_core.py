@@ -17,7 +17,7 @@ from dg_link_helper.engine.core import (
     transcript_events_from_text,
 )
 from dg_link_helper.events import CardEvent, Link, TranscriptEvent
-from tests.fakes import FakeLlm, LlmCall, critic_json
+from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "transcripts"
 
@@ -78,7 +78,7 @@ def _llm(writer, critic: str = PASS_JSON) -> FakeLlm:
     """Route by system prompt. `writer` may be a str or a callable(conversation) -> str."""
 
     def handler(call: LlmCall) -> str:
-        if call.system[0]["text"] == WRITER_SYS:
+        if instructions_text(call.system) == WRITER_SYS:
             return writer(call.user) if callable(writer) else writer
         return critic
 

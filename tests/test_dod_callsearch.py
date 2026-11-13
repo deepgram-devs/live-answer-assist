@@ -16,6 +16,7 @@ from dg_link_helper.engine.docs_index import DocsIndex
 from dg_link_helper.engine.guards import check_card
 from dg_link_helper.engine.search import CallSearch
 from dg_link_helper.events import CardEvent, TranscriptEvent
+from tests.fakes import instructions_text
 from tests.test_dod_retriever import (  # noqa: F401  (module fixtures)
     CRITIC_SYS,
     DEFLECT,
@@ -100,7 +101,7 @@ def test_docs_request_gives_url_with_callsearch(allowlist, index):
 def test_small_talk_gives_no_card_with_callsearch(allowlist, index):
     llm = _llm("NO_CARD")
     assert _run(llm, allowlist, _search(index), _fixture("sample_3.txt")) == []
-    assert all(c.system[0]["text"] == WRITER_SYS for c in llm.calls)  # no critic calls
+    assert all(instructions_text(c.system) == WRITER_SYS for c in llm.calls)  # no critic calls
 
 
 def test_pricing_promise_gives_no_card_with_callsearch(allowlist, index):

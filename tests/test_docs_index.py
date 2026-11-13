@@ -39,7 +39,7 @@ from dg_link_helper.engine.docs_index import (
 )
 from dg_link_helper.engine.knowledge import FetchResult
 from dg_link_helper.events import Link
-from tests.fakes import FakeLlm, LlmCall, critic_json
+from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text
 
 REPO = Path(__file__).resolve().parent.parent
 FIXTURES = REPO / "tests" / "fixtures" / "docs"
@@ -404,7 +404,7 @@ def _pipeline(llm: FakeLlm, retriever, **kw) -> CardPipeline:
 
 
 def _llm() -> FakeLlm:
-    return FakeLlm(handler=lambda call: CARD if call.system[0]["text"] == WRITER_SYS
+    return FakeLlm(handler=lambda call: CARD if instructions_text(call.system) == WRITER_SYS
                    else critic_json())
 
 
@@ -435,9 +435,10 @@ def test_pipeline_static_knowledge_stays_cached_before_retrieved(index) -> None:
     llm = _llm()
     pipe = _pipeline(llm, index, knowledge_text="STATIC TOC")
     asyncio.run(pipe.run("[Customer] keyterm?", "keyterm?"))
-    instructions, static, retrieved = llm.calls[0].system
-    assert "cache_control" not in instructions
+    static, instructions, retrieved = llm.calls[0].system
     assert static["cache_control"] == {"type": "ephemeral"} and "STATIC TOC" in static["text"]
+    assert instructions["cache_control"] == {"type": "ephemeral"}
+    assert instructions["text"] == WRITER_SYS
     assert "cache_control" not in retrieved
 
 

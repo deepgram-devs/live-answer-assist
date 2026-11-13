@@ -19,7 +19,7 @@ from dg_link_helper.engine.answer import (
     redact_urls,
 )
 from dg_link_helper.events import CardEvent, Link
-from tests.fakes import FakeLlm, LlmCall, critic_json
+from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text
 
 REPO = Path(__file__).resolve().parent.parent
 PROMPTS_DIR = REPO / "prompts"
@@ -84,7 +84,7 @@ class FakeChecker:
 
 
 def _is_writer(call: LlmCall) -> bool:
-    return call.system[0]["text"] == WRITER_SYS
+    return instructions_text(call.system) == WRITER_SYS
 
 
 def _llm(writer, critic=PASS_JSON) -> FakeLlm:
@@ -285,13 +285,15 @@ def test_knowledge_block_cached_and_identical_across_runs():
     _run(pipeline, convo="[Customer] second?")
     for call in llm.calls:
         assert isinstance(call.system, list) and len(call.system) == 2
-        assert "cache_control" not in call.system[0]
-        assert call.system[1]["cache_control"] == {"type": "ephemeral"}
-        assert KNOWLEDGE in call.system[1]["text"]
+        knowledge, instructions = call.system
+        assert knowledge["cache_control"] == {"type": "ephemeral"}
+        assert KNOWLEDGE in knowledge["text"]
+        assert instructions["cache_control"] == {"type": "ephemeral"}
         assert KNOWLEDGE not in call.user
     writer_systems = [c.system for c in llm.calls if _is_writer(c)]
     assert writer_systems[0] == writer_systems[1]
-    assert llm.calls[0].system[1] == llm.calls[1].system[1]
+    # writer and critic share the knowledge block: one cached prefix (same model)
+    assert llm.calls[0].system[0] == llm.calls[1].system[0]
 
 
 def test_user_messages_carry_conversation_and_card():
@@ -562,7 +564,7 @@ def test_deadline_covers_writer_plus_critic():
 
     async def complete(*, model, system, user, max_tokens, **_opts):
         await asyncio.sleep(0.1)
-        return CARD_TEXT if system[0]["text"] == WRITER_SYS else PASS_JSON
+        return CARD_TEXT if instructions_text(system) == WRITER_SYS else PASS_JSON
 
     llm.complete = complete
     result = _run(_pipeline(llm, deadline_s=0.15))
@@ -587,7 +589,7 @@ class _SdkMessages:
 
     async def create(self, **kwargs):
         self.calls.append(kwargs)
-        return self.writer if kwargs["system"][0]["text"] == WRITER_SYS else self.critic
+        return self.writer if instructions_text(kwargs["system"]) == WRITER_SYS else self.critic
 
 
 def _sdk_response(content: list, stop_reason: str = "end_turn"):
@@ -729,7 +731,7 @@ def test_client_with_only_complete_still_works():
 
     class PlainLlm:
         async def complete(self, *, model, system, user, max_tokens, **_opts) -> str:
-            return CARD_TEXT if system[0]["text"] == WRITER_SYS else PASS_JSON
+            return CARD_TEXT if instructions_text(system) == WRITER_SYS else PASS_JSON
 
     assert _run(_pipeline(PlainLlm())).reason == "card"
 

@@ -24,6 +24,16 @@ def critic_json(score: int = 9, passes: bool = True, issues: list[str] | None = 
     )
 
 
+def instructions_text(system: Any) -> str:
+    """The writer/critic instructions in a pipeline system prompt.
+
+    It is the last prompt-cached block: after the table of contents (if any), before the
+    uncached retrieved block (if any).
+    """
+    cached = [b for b in system if isinstance(b, dict) and "cache_control" in b]
+    return cached[-1]["text"]
+
+
 @dataclass
 class LlmCall:
     """One recorded `FakeLlm.complete` call."""

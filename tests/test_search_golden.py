@@ -26,7 +26,7 @@ from dg_link_helper.engine.core import Core, transcript_events_from_text
 from dg_link_helper.engine.docs_index import load_docs_index
 from dg_link_helper.engine.search import CallSearch
 from dg_link_helper.events import TranscriptEvent
-from tests.fakes import FakeLlm, LlmCall
+from tests.fakes import FakeLlm, LlmCall, instructions_text
 from tests.test_dod_retriever import PAGES, _fake_fetch
 from tests.test_pipeline_golden import PASS_JSON, WRITER
 
@@ -78,7 +78,7 @@ def _run(name: str, index) -> dict:
     retrieved: list[str] = []
 
     def handler(call: LlmCall) -> str:
-        if call.system[0]["text"] == WRITER_SYS:
+        if instructions_text(call.system) == WRITER_SYS:
             retrieved.append(call.system[-1]["text"])
             turns = [l for l in call.user.splitlines() if l.startswith("[")]
             return WRITER[name] if turns and last in turns[-1] else "NO_CARD"
