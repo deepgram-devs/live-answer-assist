@@ -11,7 +11,9 @@
 - Topic carryover: each finished turn (customer: from its final search; rep: from a search of
   the rep's words) adds its top chunks' topics to a per-call score that decays every turn. The
   top topic(s) are passed to `DocsIndex` as boost hints, strongly for short follow-ups ("what's
-  the limit on that?") and mildly for full questions.
+  the limit on that?") and mildly for full questions. For a full question the hint only boosts
+  chunks that are already lexically close to its best match, so a clearly different question
+  ("how do I get word timestamps?" after an SDK question) is not pulled back to the old topic.
 
 No env reads, no global state; one `CallSearch` per call.
 """
@@ -50,6 +52,8 @@ MAX_TOPIC_HINTS = 2
 # overrides what the customer actually asked.
 SHORT_QUERY_TOPIC_BOOST = TOPIC_BOOST
 LONG_QUERY_TOPIC_BOOST = 1.2
+# For full questions, only chunks scoring at least this fraction of the best match get the boost.
+LONG_QUERY_TOPIC_MIN_RATIO = 0.75
 # Interim candidates add up to this fraction of the best final score.
 CANDIDATE_WEIGHT = 0.2
 CANDIDATE_K = 12
@@ -71,6 +75,7 @@ class CallSearch:
         topic_decay: float = TOPIC_DECAY,
         short_topic_boost: float = SHORT_QUERY_TOPIC_BOOST,
         long_topic_boost: float = LONG_QUERY_TOPIC_BOOST,
+        long_topic_min_ratio: float = LONG_QUERY_TOPIC_MIN_RATIO,
         candidate_weight: float = CANDIDATE_WEIGHT,
         max_interim_words: int = MAX_INTERIM_WORDS,
     ) -> None:
@@ -80,6 +85,7 @@ class CallSearch:
         self.topic_decay = topic_decay
         self.short_topic_boost = short_topic_boost
         self.long_topic_boost = long_topic_boost
+        self.long_topic_min_ratio = long_topic_min_ratio
         self.candidate_weight = candidate_weight
         self.max_interim_words = max_interim_words
         self._topic_scores: dict[str, float] = {}
@@ -157,8 +163,7 @@ class CallSearch:
         if text == self._last_text:
             return
         self._last_run, self._last_text = now, text
-        scores = self.index.score(text, topics=self.current_topics(),
-                                  topic_boost=self._boost_for(text))
+        scores = self.index.score(text, topics=self.current_topics(), **self._boost_for(text))
         ranked = self.index.rank(scores, CANDIDATE_K)
         best = ranked[0][1] if ranked else 0.0
         self._candidates = {i: value / best for i, value in ranked} if best > 0 else {}
@@ -192,9 +197,13 @@ class CallSearch:
                 weight * value / total
             )
 
-    def _boost_for(self, query: str) -> float:
-        short = len(set(tokenize(query))) <= SHORT_QUERY_TERMS
-        return self.short_topic_boost if short else self.long_topic_boost
+    def _boost_for(self, query: str) -> dict[str, float]:
+        """Topic boost arguments for `DocsIndex.score`: full boost for short follow-ups, a mild,
+        gated boost for full questions."""
+        if len(set(tokenize(query))) <= SHORT_QUERY_TERMS:
+            return {"topic_boost": self.short_topic_boost, "topic_min_ratio": 0.0}
+        return {"topic_boost": self.long_topic_boost,
+                "topic_min_ratio": self.long_topic_min_ratio}
 
     # ---------- retriever interface (used by the card pipeline) ----------
 
@@ -213,9 +222,7 @@ class CallSearch:
         final query itself matches something (candidates never stand in for a miss).
         """
         hints = list(dict.fromkeys([*topics, *self.current_topics()]))
-        scores = self.index.score(
-            query, context=context, topics=hints, topic_boost=self._boost_for(query)
-        )
+        scores = self.index.score(query, context=context, topics=hints, **self._boost_for(query))
         candidates = self._prepared.pop(query.strip(), None)
         if candidates and scores:
             best = max(scores.values())

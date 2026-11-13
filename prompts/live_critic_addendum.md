@@ -10,6 +10,11 @@ The card is shown during a live call, so review it fast and reply short.
 - Fail right_question when SAY THIS is empty but the latest customer utterance is NOT a docs
   or link request (e.g. "what is X", "how does it work", "which should we use"). Those need
   an answer, not only links.
+  Exception: when the retrieved sections don't state the answer, a link-only card whose
+  link clearly covers that exact ask (e.g. an SDK capability question -> the SDK feature
+  matrix), with CONFIDENCE Low, is correct and passes right_question and honest_uncertainty.
+  Fail links_relevant if the link is only loosely related, and fail grounded if any part of
+  the card claims the answer.
 - Also fail right_question when SAY THIS is empty and the latest customer utterance asks a
   question AND asks for docs or a link (e.g. "what is X, and is there a doc on it?"). A
   mixed ask needs an answer plus the link.

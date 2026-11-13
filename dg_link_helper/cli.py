@@ -30,6 +30,7 @@ from dg_link_helper.display.terminal import TerminalDisplay  # noqa: E402
 from dg_link_helper.engine.answer import (  # noqa: E402
     AUDIENCES,
     CACHE_TTLS,
+    DEFAULT_AUDIENCE,
     DEFAULT_CACHE_TTL,
     DEFAULT_EFFORT,
     DEFAULT_MODEL,
@@ -197,6 +198,7 @@ def apply_profile(
         args.cache_ttl = settings.get("cache_ttl", DEFAULT_CACHE_TTL)
     if args.fetch_deadline is None:
         args.fetch_deadline = settings.get("fetch_deadline", DEFAULT_FETCH_DEADLINE_S)
+    args.keyterms = list(settings.get("keyterms", ()))
     args.writer_model = _env_model(
         environ, "WRITER_MODEL", settings.get("writer_model", DEFAULT_MODEL)
     )
@@ -334,7 +336,6 @@ def _make_capture(args: argparse.Namespace) -> Any:
 async def run(
     args: argparse.Namespace,
     keys: Mapping[str, str],
-    environ: Mapping[str, str],
     display: TerminalDisplay,
 ) -> None:
     """Start up (sources, docs index, prompts) and stream capture -> engine -> display."""
@@ -344,7 +345,7 @@ async def run(
     allowlist = Allowlist(sources)
     prompts = load_prompts(
         args.prompts_dir or default_prompts_dir(),
-        args.audience or DEFAULT_PROFILE,
+        args.audience or DEFAULT_AUDIENCE,  # used only when there is no audience_file
         audience_file=args.audience_file,
     )
     capture = _make_capture(args)  # validates the WAV / devices before any network work
@@ -387,6 +388,7 @@ async def run(
             sample_rate=capture.sample_rate,
             channels=capture.channels,
             model=args.model,
+            keyterms=args.keyterms,
         )
         source = f"replaying {args.replay}" if args.replay is not None else "listening"
         display.status(f"{source} (Ctrl-C to stop)")
@@ -426,7 +428,7 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_USAGE
     display = TerminalDisplay()
     try:
-        asyncio.run(run(args, keys, os.environ, display))
+        asyncio.run(run(args, keys, display))
     except KeyboardInterrupt:
         display.status("stopped")
         return EXIT_OK

@@ -382,7 +382,7 @@ def test_expand_query(query, terms) -> None:
 
 
 def test_synonym_table_is_small_and_lowercase() -> None:
-    assert len(QUERY_SYNONYMS) <= 40
+    assert len(QUERY_SYNONYMS) <= 60
     assert all(p == p.lower() and p.strip() == p for p in QUERY_SYNONYMS)
 
 
@@ -414,6 +414,84 @@ def test_without_synonyms_separate_the_speakers_misses_diarization(fixture_index
 def test_synonyms_custom_vocabulary_and_pii(fixture_index) -> None:
     assert fixture_index.search("Can we add custom vocabulary?", 1)[0].url == f"{DOCS}/keyterm"
     assert fixture_index.search("Do you remove PII?", 1)[0].url == f"{DOCS}/redaction"
+
+
+# ---------- T24c: synonyms for live-call misses, gated topic boost ----------
+
+
+@pytest.mark.parametrize(
+    ("query", "terms"),
+    [
+        ("Does the Python SDK support a sync for live streaming?",
+         ["async", "sdk", "feature", "matrix"]),
+        ("How do I get word level timestamps?", ["word", "start", "end"]),
+        ("Do you send partial results?", ["interim", "result"]),
+        ("Can I stream text to speech over a web socket?", ["tts", "websocket"]),
+        ("Can we bring our own LLM?", ["byo", "custom", "llm"]),
+        ("Is there a Go SDK?", ["sdk", "feature", "matrix"]),
+        ("Is it async?", []),  # the docs term itself needs no expansion
+        ("Can we sync the go to market plan?", []),  # "sync" / "go" alone expand to nothing
+    ],
+)
+def test_t24c_synonyms(query, terms) -> None:
+    assert expand_query(query) == terms
+
+
+WORDS_PAGE = f"{D}/pre-recorded-audio"
+SMART = f"{D}/smart-format"
+SDK_MATRIX = "https://developers.deepgram.com/sdks/sdk-features"
+
+
+def _gate_chunks() -> list[Chunk]:
+    return [
+        Chunk(url=SMART, title="Smart formatting", topic="Speech-to-text",
+              text="Smart format applies punctuation and formatting to dates and numbers."),
+        Chunk(url=WORDS_PAGE, title="Getting started", topic="Speech-to-text",
+              text="The words array lists each word with its start and end time in seconds."),
+        Chunk(url=SDK_MATRIX, title="SDK feature matrix", topic="SDKs",
+              text="Which SDKs support each feature, for example smart format or words."),
+        Chunk(url=VOICES, title="Aura voices", topic="Text-to-speech",
+              text="Aura voices for text to speech; smart format does not apply here."),
+    ]
+
+
+def test_topic_min_ratio_boosts_only_lexically_close_chunks() -> None:
+    index = DocsIndex(_gate_chunks())
+    query = "How do I get word level timestamps with smart formatting turned on?"
+    plain = index.score(query)
+    best = max(plain.values())
+    weak = [i for i, v in plain.items() if index.chunks[i].topic == "SDKs"]
+    assert weak and plain[weak[0]] < 0.75 * best
+    ungated = index.score(query, topics=["SDKs"], topic_boost=3.0)
+    gated = index.score(query, topics=["SDKs"], topic_boost=3.0, topic_min_ratio=0.75)
+    assert ungated[weak[0]] == pytest.approx(plain[weak[0]] * 3.0)
+    assert gated == plain  # the weak hinted chunk is not boosted
+    # A hinted chunk close to the best match still gets the boost.
+    close = index.score(query, topics=["Speech-to-text"], topic_boost=1.2, topic_min_ratio=0.75)
+    top = max(plain, key=plain.get)
+    assert close[top] == pytest.approx(plain[top] * 1.2)
+
+
+def test_carried_topic_does_not_pull_a_different_full_question() -> None:
+    search = CallSearch(DocsIndex(_gate_chunks()), long_topic_boost=3.0)
+    search._topic_scores = {"SDKs": 1.0, "Text-to-speech": 0.9}
+    query = "How do I get word level timestamps with smart formatting turned on?"
+    pages = [c.url for c in search.search(query, 2)]
+    assert SDK_MATRIX not in pages and VOICES not in pages
+    assert set(pages) == {SMART, WORDS_PAGE}
+    # Without the gate, the same carried topic would pull the SDK page into the top 2.
+    ungated = CallSearch(DocsIndex(_gate_chunks()), long_topic_boost=3.0,
+                         long_topic_min_ratio=0.0)
+    ungated._topic_scores = {"SDKs": 1.0, "Text-to-speech": 0.9}
+    assert SDK_MATRIX in [c.url for c in ungated.search(query, 2)]
+
+
+def test_short_follow_up_topic_boost_is_not_gated() -> None:
+    search = CallSearch(DocsIndex(_chunks()))
+    assert search._boost_for("what's the limit on that?")["topic_min_ratio"] == 0.0
+    assert search._boost_for(
+        "What is the concurrency limit for streaming connections?"
+    )["topic_min_ratio"] == search.long_topic_min_ratio > 0
 
 
 # ---------- startup: deadline, progress, cache I/O off the loop ----------

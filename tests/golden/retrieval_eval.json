@@ -1,0 +1,277 @@
+{
+  "k": 6,
+  "hit_rate": 1.0,
+  "cases": {
+    "python-sdk-async": {
+      "hit": true,
+      "pages": [
+        "https://developers.deepgram.com/sdks/sdk-features",
+        "https://developers.deepgram.com/developer-tools/agentic-tools",
+        "https://developers.deepgram.com/guides/fundamentals/token-based-authentication",
+        "https://developers.deepgram.com/guides/fundamentals/using-custom-parameters-sdks"
+      ]
+    },
+    "python-sdk-a-sync-mistranscribed": {
+      "hit": true,
+      "pages": [
+        "https://developers.deepgram.com/sdks/sdk-features",
+        "https://developers.deepgram.com/developer-tools/agentic-tools",
+        "https://developers.deepgram.com/guides/fundamentals/token-based-authentication",
+        "https://developers.deepgram.com/guides/fundamentals/using-custom-parameters-sdks"
+      ]
+    },
+    "go-sdk": {
+      "hit": true,
+      "pages": [
+        "https://developers.deepgram.com/sdks/sdk-features",
+        "https://developers.deepgram.com/developer-tools/agentic-tools",
+        "https://developers.deepgram.com/guides/fundamentals/token-based-authentication",
+        "https://developers.deepgram.com/guides/fundamentals/using-custom-parameters-sdks"
+      ]
+    },
+    "word-timestamps-after-sdk-question": {
+      "hit": true,
+      "pages": [
+        "https://developers.deepgram.com/docs/detect-entities",
+        "https://developers.deepgram.com/docs/self-hosted-smart-formatting",
+        "https://developers.deepgram.com/docs/pre-recorded-audio",
+        "https://developers.deepgram.com/docs/smart-format",
+        "https://developers.deepgram.com/docs/confidence"
+      ]
+    },
+    "start-end-time-per-word": {
+      "hit": true,
+      "pages": [
+        "https://developers.deepgram.com/docs/find-and-replace",
+        "https://developers.deepgram.com/docs/multichannel",
+        "https://developers.deepgram.com/docs/measurements",
+        "https://developers.deepgram.com/docs/pre-recorded-audio",
+        "https://developers.deepgram.com/docs/interim-results"
+      ]
+    },
+    "diarization": {
+      "hit": true,
+      "pages": [
+        "https://developers.deepgram.com/docs/diarization",
+        "https://developers.deepgram.com/docs/multichannel-vs-diarization",
+        "https://developers.deepgram.com/reference/speech-to-text/listen-pre-recorded"
+      ]
+    },
+    "multichannel": {
+      "hit": true,
+      "pages": [
+        "https://developers.deepgram.com/docs/multichannel-vs-diarization",
+        "https://developers.deepgram.com/docs/multichannel",
+        "https://developers.deepgram.com/docs/detect-entities"
+      ]
+    },
+    "redaction": {
+      "hit": true,
+      "pages": [
+        "https://developers.deepgram.com/docs/supported-entity-types",
+        "https://developers.deepgram.com/docs/redaction"
+      ]
+    },
+    "redaction-after-diarization": {
+      "hit": true,
+      "pages": [
+        "https://developers.deepgram.com/docs/redact-usage",
+        "https://developers.deepgram.com/docs/supported-entity-types",
+        "https://developers.deepgram.com/docs/redaction"
+      ]
+    },
+    "keyterm": {
+      "hit": true,
+      "pages": [
+        "https://developers.deepgram.com/docs/configure",
+        "https://developers.deepgram.com/docs/keyterm",
+        "https://developers.deepgram.com/docs/flux/feature-overview",
+        "https://developers.deepgram.com/docs/stt-pre-recorded-feature-overview",
+        "https://developers.deepgram.com/docs/stt-streaming-feature-overview"
+      ]
+    },
+    "languages": {
+      "hit": true,
+      "pages": [
+        "https://developers.deepgram.com/docs/flux/flux-nova-3-comparison",
+        "https://developers.deepgram.com/docs/nova-3-language-prompting",
+        "https://developers.deepgram.com/docs/multilingual-code-switching",
+        "https://developers.deepgram.com/docs/stt-streaming-feature-overview"
+      ]
+    },
+    "language-detection": {
+      "hit": true,
+      "pages": [
+        "https://developers.deepgram.com/docs/language-detection",
+        "https://developers.deepgram.com/docs/nova-3-language-prompting",
+        "https://developers.deepgram.com/docs/dictation",
+        "https://developers.deepgram.com/docs/determining-your-audio-format-for-live-streaming-audio",
+        "https://developers.deepgram.com/docs/flux/language-prompting"
+      ]
+    },
+    "end-of-speech": {
+      "hit": true,
+      "pages": [
+        "https://developers.deepgram.com/docs/understanding-end-of-speech-detection",
+        "https://developers.deepgram.com/docs/voice-agent-think-live",
+        "https://developers.deepgram.com/docs/voice-agent-architecture",
+        "https://developers.deepgram.com/docs/recovering-from-connection-errors-and-timeouts-when-live-streaming-audio"
+      ]
+    },
+    "interim-results": {
+      "hit": true,
+      "pages": [
+        "https://developers.deepgram.com/docs/interim-results",
+        "https://developers.deepgram.com/docs/using-interim-results",
+        "https://developers.deepgram.com/docs/integrate-deepgram-with-zoom",
+        "https://developers.deepgram.com/docs/understand-endpointing-interim-results"
+      ]
+    },
+    "tts-voices": {
+      "hit": true,
+      "pages": [
+        "https://developers.deepgram.com/docs/flux-tts/migrating",
+        "https://developers.deepgram.com/docs/tts-models-languages-overview",
+        "https://developers.deepgram.com/docs/livekit-integration",
+        "https://developers.deepgram.com/docs/deploy-tts-services"
+      ]
+    },
+    "tts-websocket": {
+      "hit": true,
+      "pages": [
+        "https://developers.deepgram.com/docs/flux-tts/overview",
+        "https://developers.deepgram.com/docs/flux-tts/voices",
+        "https://developers.deepgram.com/docs/flux-tts/template-apps",
+        "https://developers.deepgram.com/docs/tts-websocket-streaming",
+        "https://developers.deepgram.com/reference/text-to-speech/speak-streaming",
+        "https://developers.deepgram.com/docs/tts-ws-clear"
+      ]
+    },
+    "voice-agent-function-calling": {
+      "hit": true,
+      "pages": [
+        "https://developers.deepgram.com/docs/voice-agent-function-call-context",
+        "https://developers.deepgram.com/docs/inbound-telephony-agent-plivo",
+        "https://developers.deepgram.com/docs/outbound-telephony-agent-plivo",
+        "https://developers.deepgram.com/docs/build-a-function-call"
+      ]
+    },
+    "voice-agent-llm": {
+      "hit": true,
+      "pages": [
+        "https://developers.deepgram.com/docs/voice-agent-llm-models",
+        "https://developers.deepgram.com/docs/configure-voice-agent",
+        "https://developers.deepgram.com/reference/voice-agent/think-models"
+      ]
+    },
+    "self-hosted": {
+      "hit": true,
+      "pages": [
+        "https://developers.deepgram.com/docs/self-hosted-ingress-auth",
+        "https://developers.deepgram.com/docs/using-sdks-with-self-hosted",
+        "https://developers.deepgram.com/docs/self-hosted-deployment-environments",
+        "https://developers.deepgram.com/docs/deployment-options",
+        "https://developers.deepgram.com/docs/dockerpodman"
+      ]
+    },
+    "self-hosted-kubernetes": {
+      "hit": true,
+      "pages": [
+        "https://developers.deepgram.com/docs/self-managed-kubernetes",
+        "https://developers.deepgram.com/docs/license-proxy",
+        "https://developers.deepgram.com/docs/kubernetes",
+        "https://developers.deepgram.com/docs/prometheus-integration",
+        "https://developers.deepgram.com/docs/self-hosted-deployment-environments"
+      ]
+    },
+    "api-key": {
+      "hit": true,
+      "pages": [
+        "https://developers.deepgram.com/docs/build-a-voice-agent-csharp",
+        "https://developers.deepgram.com/docs/build-a-voice-agent-python",
+        "https://developers.deepgram.com/docs/build-a-voice-agent-javascript",
+        "https://developers.deepgram.com/reference/manage/keys/create",
+        "https://developers.deepgram.com/docs/build-a-voice-agent-go",
+        "https://developers.deepgram.com/guides/deep-dives/safely-removing-team-members-with-active-api-keys"
+      ]
+    },
+    "short-lived-token": {
+      "hit": true,
+      "pages": [
+        "https://developers.deepgram.com/docs/llm/request-response-format",
+        "https://developers.deepgram.com/docs/browser-agent-overview",
+        "https://developers.deepgram.com/reference/authentication",
+        "https://developers.deepgram.com/guides/fundamentals/authenticating",
+        "https://developers.deepgram.com/guides/fundamentals/token-based-authentication",
+        "https://developers.deepgram.com/reference/voice-agent/voice-agent"
+      ]
+    },
+    "usage": {
+      "hit": true,
+      "pages": [
+        "https://developers.deepgram.com/docs/amazon-sagemaker",
+        "https://developers.deepgram.com/reference/manage/usage/breakdown/get",
+        "https://developers.deepgram.com/docs/autoscaling-best-practices",
+        "https://developers.deepgram.com/docs/genesys-deepgram"
+      ]
+    },
+    "balance": {
+      "hit": true,
+      "pages": [
+        "https://developers.deepgram.com/developer-tools/cli/account-management",
+        "https://developers.deepgram.com/docs/text-intention-recognition",
+        "https://developers.deepgram.com/docs/certificates-endpoint",
+        "https://developers.deepgram.com/reference/manage/billing/list",
+        "https://developers.deepgram.com/reference/manage/billing/get"
+      ]
+    },
+    "usage-tagging": {
+      "hit": true,
+      "pages": [
+        "https://developers.deepgram.com/guides/fundamentals/tagging-your-usage-data",
+        "https://developers.deepgram.com/docs/stt-tagging",
+        "https://developers.deepgram.com/guides/deep-dives/using-multiple-projects",
+        "https://developers.deepgram.com/guides/deep-dives/managing-projects"
+      ]
+    },
+    "audio-formats": {
+      "hit": true,
+      "pages": [
+        "https://developers.deepgram.com/docs/determining-your-audio-format-for-live-streaming-audio",
+        "https://developers.deepgram.com/docs/supported-audio-formats",
+        "https://developers.deepgram.com/docs/errors",
+        "https://developers.deepgram.com/docs/tts-media-output-settings",
+        "https://developers.deepgram.com/docs/amazon-connect-and-deepgram-voice-agent"
+      ]
+    },
+    "summaries-sentiment": {
+      "hit": true,
+      "pages": [
+        "https://developers.deepgram.com/docs/automatically-transcribing-and-summarizing-phone-calls",
+        "https://developers.deepgram.com/docs/text-summarization",
+        "https://developers.deepgram.com/docs/summarization",
+        "https://developers.deepgram.com/docs/text-sentiment-analysis"
+      ]
+    },
+    "smart-format": {
+      "hit": true,
+      "pages": [
+        "https://developers.deepgram.com/docs/punctuation",
+        "https://developers.deepgram.com/docs/smart-format",
+        "https://developers.deepgram.com/docs/dictation",
+        "https://developers.deepgram.com/reference/speech-to-text/listen-streaming",
+        "https://developers.deepgram.com/docs/supported-entity-types"
+      ]
+    },
+    "flux-vs-nova3": {
+      "hit": true,
+      "pages": [
+        "https://developers.deepgram.com/docs/flux/flux-nova-3-comparison",
+        "https://developers.deepgram.com/docs/deploy-voice-agent",
+        "https://developers.deepgram.com/docs/flux/nova-3-migration",
+        "https://developers.deepgram.com/docs/flux-tts/migrating",
+        "https://developers.deepgram.com/docs/voice-agent-stt-models"
+      ]
+    }
+  }
+}

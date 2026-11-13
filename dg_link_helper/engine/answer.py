@@ -64,6 +64,7 @@ WARMUP_MAX_EFFORT = "high"
 WARMUP_WRITER_USER = "Startup warm-up, not a customer utterance. Reply with exactly: NO_CARD"
 WARMUP_CRITIC_USER = "Startup warm-up, no card to review. Reply with exactly: {}"
 AUDIENCES = ("appeng", "sales")
+DEFAULT_AUDIENCE = "appeng"
 CONFIDENCE_LEVELS = {"high": 0.9, "medium": 0.6, "low": 0.3}
 DEFAULT_CONFIDENCE = CONFIDENCE_LEVELS["low"]
 # Every one of these critic checks must be present and true for a card to pass.
@@ -195,7 +196,7 @@ def _read_prompt(path: Path) -> str:
 
 
 def load_prompts(
-    prompts_dir: Path, audience: str = "appeng", audience_file: Path | None = None
+    prompts_dir: Path, audience: str = DEFAULT_AUDIENCE, audience_file: Path | None = None
 ) -> Prompts:
     """Build writer/critic system instructions from the prompt files.
 

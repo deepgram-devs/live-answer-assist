@@ -28,8 +28,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -37,11 +38,18 @@ from deepgram import AsyncDeepgramClient
 
 from dg_link_helper.events import TranscriptEvent
 
+log = logging.getLogger(__name__)
+
 DEFAULT_MODEL = "nova-3"
 DEFAULT_ENCODING = "linear16"
 DEFAULT_KEEPALIVE_S = 5.0
 STEREO_SPEAKERS = {0: "rep", 1: "customer"}
 MONO_SPEAKERS = {0: "customer"}
+# Keyterm prompting (Nova-3 only): a short list of product terms the customer is likely to say.
+# Deepgram accepts more, but a short list keeps the request small and the boost focused.
+MAX_KEYTERMS = 50
+MAX_KEYTERM_CHARS = 60
+KEYTERM_MODEL_PREFIX = "nova-3"
 
 
 class SttError(RuntimeError):
@@ -66,19 +74,50 @@ class SttConnection(Protocol):
     async def close(self) -> None: ...
 
 
+def normalize_keyterms(keyterms: Sequence[str]) -> list[str]:
+    """Stripped, de-duplicated (case-insensitive) keyterms; ValueError if invalid or too many."""
+    if isinstance(keyterms, str):
+        raise ValueError("keyterms must be a list of strings, not one string")
+    out: list[str] = []
+    seen: set[str] = set()
+    for term in keyterms:
+        if not isinstance(term, str) or not term.strip():
+            raise ValueError("each keyterm must be a non-empty string")
+        term = " ".join(term.split())
+        if len(term) > MAX_KEYTERM_CHARS:
+            raise ValueError(f"keyterm too long (max {MAX_KEYTERM_CHARS} characters): {term!r}")
+        if term.lower() not in seen:
+            seen.add(term.lower())
+            out.append(term)
+    if len(out) > MAX_KEYTERMS:
+        raise ValueError(f"too many keyterms: {len(out)} (max {MAX_KEYTERMS})")
+    return out
+
+
 def build_connect_options(
     *,
     sample_rate: int,
     channels: int = 2,
     encoding: str = DEFAULT_ENCODING,
     model: str = DEFAULT_MODEL,
+    keyterms: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """Keyword args for ``AsyncDeepgramClient().listen.v1.connect`` (no network)."""
+    """Keyword args for ``AsyncDeepgramClient().listen.v1.connect`` (no network).
+
+    `keyterms` become the ``keyterm`` option: a list, which the SDK sends as one repeated
+    ``keyterm=`` query parameter per term. Keyterm prompting is Nova-3 only, so with another
+    model the terms are dropped (with a warning) instead of failing the connection.
+    """
     if sample_rate <= 0:
         raise ValueError("sample_rate must be positive")
     if channels not in (1, 2):
         raise ValueError("channels must be 1 or 2")
-    return {
+    terms = normalize_keyterms(keyterms)
+    if terms and not model.startswith(KEYTERM_MODEL_PREFIX):
+        log.warning("keyterms need a %s model; ignoring %d keyterm(s) for model %s",
+                    KEYTERM_MODEL_PREFIX, len(terms), model)
+        terms = []
+    options: dict[str, Any] = {
         "model": model,
         "encoding": encoding,
         "sample_rate": int(sample_rate),
@@ -91,6 +130,9 @@ def build_connect_options(
         "smart_format": True,
         "punctuate": True,
     }
+    if terms:
+        options["keyterm"] = terms
+    return options
 
 
 def _message_to_dict(message: Any) -> dict[str, Any] | None:
@@ -237,11 +279,13 @@ class DeepgramStt:
         channels: int = 2,
         encoding: str = DEFAULT_ENCODING,
         model: str = DEFAULT_MODEL,
+        keyterms: Sequence[str] = (),
         keepalive_s: float = DEFAULT_KEEPALIVE_S,
         connection_factory: ConnectionFactory | None = None,
     ) -> None:
         self.options = build_connect_options(
-            sample_rate=sample_rate, channels=channels, encoding=encoding, model=model
+            sample_rate=sample_rate, channels=channels, encoding=encoding, model=model,
+            keyterms=keyterms,
         )
         self._speakers = STEREO_SPEAKERS if channels == 2 else MONO_SPEAKERS
         self._keepalive_s = keepalive_s

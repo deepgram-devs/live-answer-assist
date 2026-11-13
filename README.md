@@ -234,11 +234,13 @@ writer_effort = "low"     # low | medium | high
 critic_effort = "low"
 cache_ttl = "5m"          # 5m | 1h
 fetch_deadline = 60       # seconds
+keyterms = ["async", "SDK", "WebSocket", "Nova-3"]   # Deepgram keyterm prompting
 ```
 
 Shipped profiles:
 
-- `appeng` (default): the same behavior as before profiles existed.
+- `appeng` (default): the same prompts and sources as before profiles existed, plus a short
+  `keyterms` list (see below).
 - `sales`: plain-language answers (`prompts/audience_sales.md`), the same approved sources.
 
 ```sh
@@ -253,8 +255,22 @@ Shipped profiles:
 files, so the profile works from any working directory. To add a role, copy `profiles/appeng/`,
 then change `description`, `audience_prompt` (a new audience file goes next to the profile or in
 `prompts/`; don't edit the original prompts) and, if needed, `sources`. An unknown profile name
-stops with an error listing the available profiles. An unknown or invalid key in `profile.toml`
-stops with an error naming it.
+stops with an error listing the available profiles. An unknown or invalid key in `profile.toml`,
+or an `audience_prompt` / `sources` file that doesn't exist, stops with an error naming it
+(exit code 2).
+
+**Profiles are trusted local config.** A profile picks which prompt the LLM follows and which
+sources become the link allowlist, so only use profiles from this repo (or ones you wrote and
+reviewed). Never point `--profile` at a profile directory someone sent you.
+
+**Keyterms.** `keyterms` (optional, in `[settings]`) is a list of product terms passed to Deepgram
+as [keyterm prompting](https://developers.deepgram.com/docs/keyterm), so the transcript spells
+them right (for example "async" instead of "a sync", "Nova-3", "WebSocket"). Each term is sent as
+its own `keyterm` parameter; a multi-word term ("smart format") stays one phrase. Keep the list
+short and specific to the role: at most 50 terms of up to 60 characters, duplicates are dropped.
+Keyterm prompting works only with Nova-3: with another `--model` the terms are ignored (with a
+warning). The `appeng` profile ships: async, SDK, WebSocket, diarization, multichannel, keyterm,
+redaction, smart format, Nova-3, Aura, Flux, endpointing, utterance end. `sales` ships none.
 
 ### List audio devices
 
@@ -368,6 +384,18 @@ it.
 All Deepgram and Anthropic calls are replaced with fakes. The suite needs no network and no API
 keys. It covers, among other things: question → card, request for docs → URL, small talk → no card,
 pricing ask → no promise, unapproved link → rejected, and JSON round-trips of every event.
+
+**Retrieval eval.** `tests/fixtures/retrieval_eval.json` lists ~30 realistic customer questions,
+each with the approved page(s) that would answer it. `tests/test_retrieval_eval.py` measures hit@6
+(an acceptable page among the pages of the 6 retrieved chunks) over a committed, trimmed docs
+snapshot (`tests/fixtures/retrieval_docs.json`), checks it against a golden and a floor, and,
+when the real docs cache exists, also reports hit@6 against it. For per-question results against
+the real `.cache` docs run the command below; its `-h` shows how to use the committed snapshot
+instead or rebuild the snapshot from the cache.
+
+```sh
+.venv/bin/python -m tests.retrieval_eval
+```
 
 ---
 

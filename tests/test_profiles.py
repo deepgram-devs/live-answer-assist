@@ -23,13 +23,16 @@ ENV_VARS = ("WRITER_MODEL", "CRITIC_MODEL", "WRITER_EFFORT", "CRITIC_EFFORT")
 
 
 def _write(profiles_dir: Path, name: str, body: str) -> Path:
+    """A profile dir with profile.toml, plus the files BASE points at (aud.md, ../s.csv)."""
     directory = profiles_dir / name
     directory.mkdir(parents=True)
     (directory / "profile.toml").write_text(body, encoding="utf-8")
+    (directory / "aud.md").write_text("Reader\n", encoding="utf-8")
+    (profiles_dir / "s.csv").write_text("url,title,type,customer_safe,notes\n", encoding="utf-8")
     return directory
 
 
-BASE = 'description = "Test"\naudience_prompt = "aud.md"\nsources = "../../s.csv"\n'
+BASE = 'description = "Test"\naudience_prompt = "aud.md"\nsources = "../s.csv"\n'
 FULL_SETTINGS = """
 [settings]
 writer_model = "w-profile"
@@ -66,7 +69,7 @@ def test_shipped_profiles_load():
 def test_paths_resolve_relative_to_profile_dir(custom):
     profile = load_profile("cs", custom)
     assert profile.audience_prompt == (custom / "cs" / "aud.md").resolve()
-    assert profile.sources == (custom.parent / "s.csv").resolve()
+    assert profile.sources == (custom / "s.csv").resolve()
     assert profile.settings == {
         "writer_model": "w-profile", "critic_model": "c-profile", "writer_effort": "medium",
         "critic_effort": "high", "cache_ttl": "1h", "fetch_deadline": 12.0,
@@ -207,3 +210,55 @@ def test_list_profiles_needs_no_keys(monkeypatch, capsys, tmp_path):
 def test_list_profiles_is_a_mode():
     with pytest.raises(SystemExit):
         cli.build_parser().parse_args(["--live", "--list-profiles"])
+
+
+# ---------- T24c: keyterms, referenced files must exist ----------
+
+def test_appeng_ships_short_keyterm_list_and_sales_has_none():
+    keyterms = load_profile("appeng", PROFILES).settings["keyterms"]
+    assert {"async", "SDK", "WebSocket", "diarization", "Nova-3", "utterance end"} <= set(keyterms)
+    assert 5 <= len(keyterms) <= 20
+    assert "keyterms" not in load_profile("sales", PROFILES).settings
+    args = cli.apply_profile(_args(), load_profile("sales", PROFILES), {})
+    assert args.keyterms == []
+
+
+def test_keyterms_setting_is_normalized_and_reaches_args(tmp_path):
+    _write(tmp_path, "cs", BASE + '[settings]\nkeyterms = [" Nova-3 ", "nova-3", "smart format"]\n')
+    profile = load_profile("cs", tmp_path)
+    assert profile.settings["keyterms"] == ("Nova-3", "smart format")
+    assert cli.apply_profile(_args(), profile, {}).keyterms == ["Nova-3", "smart format"]
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ('"async"', "must be a list of strings"),
+        ('["ok", ""]', "non-empty string"),
+        ('["ok", 3]', "non-empty string"),
+        ("[" + ", ".join(f'"t{i}"' for i in range(51)) + "]", "too many keyterms"),
+        ('["' + "x" * 61 + '"]', "too long"),
+    ],
+)
+def test_invalid_keyterms(tmp_path, value, message):
+    _write(tmp_path, "bad", BASE + f"[settings]\nkeyterms = {value}\n")
+    with pytest.raises(ProfileError, match=message):
+        load_profile("bad", tmp_path)
+
+
+@pytest.mark.parametrize("missing", ["aud.md", "s.csv"])
+def test_missing_audience_or_sources_file_is_a_profile_error(tmp_path, missing):
+    directory = _write(tmp_path, "cs", BASE)
+    (directory / missing if missing == "aud.md" else tmp_path / missing).unlink()
+    key = "audience_prompt" if missing == "aud.md" else "sources"
+    with pytest.raises(ProfileError, match=f"{key} file not found: .*{missing}"):
+        load_profile("cs", tmp_path)
+
+
+def test_main_missing_profile_file_exits_2(monkeypatch, capsys, tmp_path):
+    directory = _write(tmp_path, "cs", BASE)
+    (directory / "aud.md").unlink()
+    monkeypatch.setattr(cli, "default_profiles_dir", lambda: tmp_path)
+    assert cli.main(["--live", "--profile", "cs"]) == 2
+    err = capsys.readouterr().err
+    assert "audience_prompt file not found" in err and "Traceback" not in err

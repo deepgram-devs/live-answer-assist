@@ -116,6 +116,30 @@ QUERY_SYNONYMS: dict[str, str] = {
     "air gapped": "self-hosted",
     "turn detection": "endpointing",
     "end of speech": "endpointing",
+    "partial results": "interim results",
+    "partial transcripts": "interim results",
+    # Word-level timing lives in the `words` array (start/end per word).
+    "timestamps": "words start end",
+    "timestamp": "words start end",
+    "word level": "words start end",
+    "word timings": "words start end",
+    "start and end time": "words start end",
+    # Deepgram STT often hears "async" as "a sync".
+    "a sync": "async",
+    "smart formatting": "smart format",
+    "text to speech": "tts",
+    "web socket": "websocket",
+    "own llm": "byo custom llm",
+    "custom llm": "byo custom llm",
+    # "Does the <language> SDK support X?" -> the SDK feature matrix.
+    "python sdk": "sdk feature matrix",
+    "javascript sdk": "sdk feature matrix",
+    "node sdk": "sdk feature matrix",
+    "go sdk": "sdk feature matrix",
+    "java sdk": "sdk feature matrix",
+    "net sdk": "sdk feature matrix",
+    "rust sdk": "sdk feature matrix",
+    "sdk support": "sdk feature matrix",
 }
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
@@ -337,12 +361,15 @@ class DocsIndex:
         context: str = "",
         topics: Sequence[str] = (),
         topic_boost: float | None = None,
+        topic_min_ratio: float = 0.0,
     ) -> dict[int, float]:
         """BM25 score per chunk position for `query` (only chunks with a matching term).
 
         Context counts less than the query, but more when the query has few content terms
         (likely "it"/"that"). Synonym phrases add docs terms (`SYNONYM_WEIGHT`). Chunks whose
-        topic is in `topics` are multiplied by `topic_boost` (default: the index's boost).
+        topic is in `topics` are multiplied by `topic_boost` (default: the index's boost), but
+        only if their unboosted score is at least `topic_min_ratio` x the best unboosted score
+        (0 boosts every match), so a hint only reorders lexically close chunks.
         """
         weights: Counter[str] = Counter()
         for term in tokenize(query):
@@ -363,9 +390,10 @@ class DocsIndex:
         boost = self.topic_boost if topic_boost is None else topic_boost
         wanted = {t.strip().lower() for t in topics if t and t.strip()}
         if scores and wanted and boost != 1.0:
-            for i in scores:
-                if self.chunks[i].topic.lower() in wanted:
-                    scores[i] *= boost
+            floor = topic_min_ratio * max(scores.values()) if topic_min_ratio > 0 else 0.0
+            for i, value in scores.items():
+                if value >= floor and self.chunks[i].topic.lower() in wanted:
+                    scores[i] = value * boost
         return scores
 
     def rank(self, scores: Mapping[int, float], k: int = DEFAULT_K) -> list[tuple[int, float]]:
@@ -402,6 +430,7 @@ class DocsIndex:
         context: str = "",
         topics: Sequence[str] = (),
         topic_boost: float | None = None,
+        topic_min_ratio: float = 0.0,
     ) -> list[Chunk]:
         """Top-k chunks for `query` (best first); see `score` for context, synonyms, topics.
 
@@ -409,7 +438,8 @@ class DocsIndex:
         """
         if k <= 0 or not self.chunks:
             return []
-        scores = self.score(query, context=context, topics=topics, topic_boost=topic_boost)
+        scores = self.score(query, context=context, topics=topics, topic_boost=topic_boost,
+                            topic_min_ratio=topic_min_ratio)
         return [chunk for chunk, _ in self.top(scores, k)]
 
 

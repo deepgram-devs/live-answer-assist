@@ -451,3 +451,73 @@ def test_stt_module_never_reads_environment():
     assert "os.environ" not in source
     assert "getenv" not in source
     assert "import os" not in source
+
+
+# ---------- T24c: keyterm prompting ----------
+
+APPENG_TERMS = ["async", "SDK", "WebSocket", "smart format", "Nova-3"]
+
+
+def test_keyterms_are_passed_as_keyterm_list():
+    _, _, options = run_stt([], keyterms=APPENG_TERMS)
+    assert options["keyterm"] == APPENG_TERMS
+    _, _, default = run_stt([])
+    assert "keyterm" not in default  # no keyterms: the option is omitted
+
+
+def test_keyterms_are_normalized_and_capped():
+    assert stt.normalize_keyterms(["  smart   format ", "SDK", "sdk", "Nova-3"]) == [
+        "smart format", "SDK", "Nova-3"
+    ]
+    assert stt.normalize_keyterms(()) == []
+    for bad in (["ok", ""], ["ok", 3], "async"):
+        with pytest.raises(ValueError):
+            stt.normalize_keyterms(bad)
+    with pytest.raises(ValueError, match="too long"):
+        stt.normalize_keyterms(["x" * (stt.MAX_KEYTERM_CHARS + 1)])
+    with pytest.raises(ValueError, match="too many"):
+        DeepgramStt(api_key="", sample_rate=16000, connection_factory=lambda _: None,
+                    keyterms=[f"term{i}" for i in range(stt.MAX_KEYTERMS + 1)])
+
+
+def test_keyterms_dropped_for_non_nova3_model(caplog):
+    with caplog.at_level("WARNING", logger="dg_link_helper.engine.stt"):
+        options = build_connect_options(sample_rate=16000, model="nova-2", keyterms=["SDK"])
+    assert "keyterm" not in options
+    assert "ignoring 1 keyterm" in caplog.text
+    assert build_connect_options(sample_rate=16000, model="nova-3-general",
+                                 keyterms=["SDK"])["keyterm"] == ["SDK"]
+
+
+def test_sdk_sends_one_keyterm_query_param_per_term(monkeypatch):
+    """The installed SDK accepts `keyterm` as a list and repeats the query parameter (the shape
+    Deepgram documents); the websocket connect is faked, so there is no network."""
+    import urllib.parse
+
+    from deepgram import AsyncDeepgramClient
+    from deepgram.listen.v1 import client as listen_client
+
+    seen: dict[str, Any] = {}
+
+    class Stop(Exception):
+        pass
+
+    @contextlib.asynccontextmanager
+    async def fake_connect(url: str, **kwargs: Any):
+        seen["url"] = url
+        raise Stop
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(listen_client, "websockets_client_connect", fake_connect)
+    options = build_connect_options(sample_rate=16000, keyterms=APPENG_TERMS)
+
+    async def go() -> None:
+        async with AsyncDeepgramClient(api_key="test-key").listen.v1.connect(**options):
+            pass  # pragma: no cover
+
+    with pytest.raises(Stop):
+        asyncio.run(go())
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(seen["url"]).query)
+    assert query["keyterm"] == APPENG_TERMS
+    assert query["model"] == ["nova-3"]
+    assert "test-key" not in seen["url"]

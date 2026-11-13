@@ -1,10 +1,17 @@
-# Applied Engineering (default). Same behavior as running without a profile before profiles existed.
+# Applied Engineering (default). Same prompts and sources as before profiles existed.
 description = "Applied Engineering: technical answers and docs links"
 audience_prompt = "../../prompts/audience_appeng.md"
 sources = "../../sources.csv"
 
+[settings]
+# Deepgram keyterm prompting (Nova-3 only): product terms customers say on technical calls.
+# Keep it short (max 50 terms, 60 characters each).
+keyterms = [
+  "async", "SDK", "WebSocket", "diarization", "multichannel", "keyterm", "redaction",
+  "smart format", "Nova-3", "Aura", "Flux", "endpointing", "utterance end",
+]
+
 # Optional overrides of the built-in defaults (env vars and CLI flags still win):
-# [settings]
 # writer_model = "claude-haiku-5-5"
 # critic_model = "claude-haiku-5-5"
 # writer_effort = "low"        # low | medium | high

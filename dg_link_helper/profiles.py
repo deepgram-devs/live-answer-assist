@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from dg_link_helper.engine.answer import CACHE_TTLS
+from dg_link_helper.engine.stt import normalize_keyterms
 
 PROFILE_FILE = "profile.toml"
 DEFAULT_PROFILE = "appeng"
@@ -27,7 +28,9 @@ CHOICE_SETTINGS = {
     "cache_ttl": CACHE_TTLS,
 }
 NUMBER_SETTINGS = frozenset({"fetch_deadline"})
-SETTING_KEYS = STRING_SETTINGS | set(CHOICE_SETTINGS) | NUMBER_SETTINGS
+# Lists of strings (Deepgram keyterm prompting); validated by the STT adapter's own rules.
+LIST_SETTINGS = frozenset({"keyterms"})
+SETTING_KEYS = STRING_SETTINGS | set(CHOICE_SETTINGS) | NUMBER_SETTINGS | LIST_SETTINGS
 
 
 class ProfileError(ValueError):
@@ -77,6 +80,13 @@ def _check_setting(key: str, value: Any, where: str) -> Any:
         if value not in choices:
             raise ProfileError(f"{where}: settings.{key} must be one of {', '.join(choices)}")
         return value
+    if key in LIST_SETTINGS:
+        if not isinstance(value, list):
+            raise ProfileError(f"{where}: settings.{key} must be a list of strings")
+        try:
+            return tuple(normalize_keyterms(value))
+        except ValueError as exc:
+            raise ProfileError(f"{where}: settings.{key}: {exc}") from None
     is_number = isinstance(value, (int, float)) and not isinstance(value, bool)
     if not is_number or not value > 0 or math.isinf(value):
         raise ProfileError(f"{where}: settings.{key} must be a positive number of seconds")
@@ -93,8 +103,16 @@ def _read_toml(path: Path) -> dict[str, Any]:
         raise ProfileError(f"invalid TOML in {path}: {exc}") from exc
 
 
+def _existing_file(profile_dir: Path, key: str, value: str, where: str) -> Path:
+    path = (profile_dir / value.strip()).resolve()
+    if not path.is_file():
+        raise ProfileError(f"{where}: {key} file not found: {path}")
+    return path
+
+
 def parse_profile(name: str, profile_dir: Path, data: dict[str, Any]) -> Profile:
-    """Validate a profile.toml mapping; raise ProfileError on unknown keys or bad values."""
+    """Validate a profile.toml mapping; raise ProfileError on unknown keys, bad values or a
+    missing audience_prompt / sources file."""
     where = str(profile_dir / PROFILE_FILE)
     _unknown(set(data), TOP_LEVEL_KEYS, where)
     for key in REQUIRED_KEYS:
@@ -104,12 +122,14 @@ def parse_profile(name: str, profile_dir: Path, data: dict[str, Any]) -> Profile
     if not isinstance(settings, dict):
         raise ProfileError(f"{where}: settings must be a table")
     _unknown(set(settings), SETTING_KEYS, f"{where} [settings]")
+    checked = {k: _check_setting(k, v, where) for k, v in settings.items()}
     return Profile(
         name=name,
         description=data["description"].strip(),
-        audience_prompt=(profile_dir / data["audience_prompt"].strip()).resolve(),
-        sources=(profile_dir / data["sources"].strip()).resolve(),
-        settings={k: _check_setting(k, v, where) for k, v in settings.items()},
+        audience_prompt=_existing_file(profile_dir, "audience_prompt", data["audience_prompt"],
+                                       where),
+        sources=_existing_file(profile_dir, "sources", data["sources"], where),
+        settings=checked,
     )
 
 

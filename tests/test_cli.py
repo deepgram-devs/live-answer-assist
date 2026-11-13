@@ -290,6 +290,7 @@ def test_replay_end_to_end_prints_one_card(fakes, capsys):
     stt = FakeStt.instances[0]
     assert stt.kwargs == {
         "api_key": SECRET_DG, "sample_rate": 16000, "channels": 2, "model": "nova-2",
+        "keyterms": list(load_profile("appeng", REPO / "profiles").settings["keyterms"]),
     }
     assert stt.chunks == 2  # 0.2 s at 100 ms chunks
     assert fakes["llm_keys"] == [SECRET_AN]

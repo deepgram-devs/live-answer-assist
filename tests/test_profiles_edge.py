@@ -20,9 +20,12 @@ def _args(*extra: str):
 
 
 def _write(profiles_dir: Path, name: str, body: str) -> Path:
+    """A profile dir with profile.toml plus the a.md / s.csv files the bodies here refer to."""
     directory = profiles_dir / name
     directory.mkdir(parents=True)
     (directory / "profile.toml").write_text(body, encoding="utf-8")
+    (directory / "a.md").write_text("Reader\n", encoding="utf-8")
+    (directory / "s.csv").write_text("url,title,type,customer_safe,notes\n", encoding="utf-8")
     return directory
 
 
@@ -91,6 +94,9 @@ def test_traversal_like_names_rejected(name):
 
 def test_paths_outside_profile_dir_and_absolute_are_resolved(tmp_path):
     outside = tmp_path / "shared" / "aud.md"
+    outside.parent.mkdir()
+    outside.write_text("Reader\n", encoding="utf-8")
+    (tmp_path / "s.csv").write_text("url,title,type,customer_safe,notes\n", encoding="utf-8")
     _write(tmp_path / "profiles", "cs",
            f'description = "x"\naudience_prompt = "{outside}"\nsources = "../../s.csv"\n')
     profile = load_profile("cs", tmp_path / "profiles")

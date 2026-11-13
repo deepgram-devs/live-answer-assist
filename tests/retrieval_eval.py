@@ -1,0 +1,236 @@
+"""Offline retrieval eval: realistic customer questions -> acceptable allowlisted pages.
+
+Cases live in `tests/fixtures/retrieval_eval.json`. Each case runs through a fresh `CallSearch`
+the way a live call does: prior turns first (customer turns with word-by-word interims and a
+final search, rep turns as finished utterances), then the question with interims and the final
+search (k chunks, context from the last turns). A case is a hit if any acceptable URL is among
+the pages of the retrieved chunks (hit@k).
+
+Two corpora:
+- the committed fixture snapshot (`tests/fixtures/retrieval_docs.json`: trimmed pages) plus
+  fallback chunks for every other approved source (used by tests/test_retrieval_eval.py);
+- the real docs cache (`.cache/sources/docs-v1/`, read-only) for a manual report:
+
+    .venv/bin/python -m tests.retrieval_eval            # real cache
+    .venv/bin/python -m tests.retrieval_eval --fixture  # committed snapshot
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+from dg_link_helper.engine.docs_index import (
+    DocsCache,
+    DocsIndex,
+    build_chunks,
+    retrieval_context,
+)
+from dg_link_helper.engine.search import CallSearch
+from dg_link_helper.engine.sources import Source, load_sources
+from dg_link_helper.events import TranscriptEvent
+
+REPO = Path(__file__).resolve().parent.parent
+EVAL_FILE = REPO / "tests" / "fixtures" / "retrieval_eval.json"
+SNAPSHOT_FILE = REPO / "tests" / "fixtures" / "retrieval_docs.json"
+REAL_CACHE_DIR = REPO / ".cache" / "sources"
+SOURCES_FILE = REPO / "sources.csv"
+INTERIM_STEP_S = 0.1
+# Snapshot trimming: chunks kept per eval query, best acceptable chunks per case, chars/chunk.
+SNAPSHOT_TOP = 6
+SNAPSHOT_ACCEPTABLE = 2
+SNAPSHOT_CHUNK_CHARS = 1600
+_HASH_LINE_RE = re.compile(r"^(#)", re.M)
+LABELS = {"customer": "[Customer]", "rep": "[Deepgram - Rep]"}
+
+
+@dataclass(frozen=True)
+class CaseResult:
+    id: str
+    hit: bool
+    pages: list[str]
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def load_eval(path: Path = EVAL_FILE) -> dict[str, Any]:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def build_index(sources: Sequence[Source], pages: Mapping[str, str]) -> DocsIndex:
+    """Index like `load_docs_index`: page chunks where markdown is known, else fallback."""
+    chunks = []
+    for source in dict((s.url, s) for s in sources).values():
+        chunks.extend(build_chunks(source, pages.get(source.url), 400))
+    return DocsIndex(chunks)
+
+
+def snapshot_index() -> DocsIndex:
+    """Index over the committed snapshot pages + fallback chunks for all other sources."""
+    pages = json.loads(SNAPSHOT_FILE.read_text(encoding="utf-8"))["pages"]
+    return build_index(load_sources(SOURCES_FILE), pages)
+
+
+def real_cache_pages(cache_dir: Path = REAL_CACHE_DIR) -> dict[str, str]:
+    """Cached markdown per approved URL (read-only; empty if there is no cache)."""
+    cache = DocsCache(cache_dir)
+    pages = {}
+    for source in load_sources(SOURCES_FILE):
+        text = cache.read(source.url)
+        if text is not None:
+            pages[source.url] = text
+    return pages
+
+
+def real_cache_index(cache_dir: Path = REAL_CACHE_DIR) -> DocsIndex:
+    return build_index(load_sources(SOURCES_FILE), real_cache_pages(cache_dir))
+
+
+def _customer_turn(search: CallSearch, clock: _Clock, text: str) -> None:
+    words = text.split()
+    for n in range(1, len(words)):
+        clock.now += INTERIM_STEP_S
+        search.observe(TranscriptEvent(speaker="customer", text=" ".join(words[:n]),
+                                       is_final=False, utterance_end=False))
+    clock.now += INTERIM_STEP_S
+    search.observe(TranscriptEvent(speaker="customer", text=text, is_final=True,
+                                   utterance_end=False))
+    clock.now += 1.0
+    search.observe(TranscriptEvent(speaker="customer", text=text, is_final=True,
+                                   utterance_end=True))
+
+
+def run_case(index: DocsIndex, case: Mapping[str, Any], k: int) -> CaseResult:
+    clock = _Clock()
+    search = CallSearch(index, clock=clock)
+    lines: list[str] = []
+    for turn in case.get("prior", []):
+        text = turn["text"]
+        lines.append(f"{LABELS[turn['speaker']]} {text}")
+        if turn["speaker"] == "customer":
+            _customer_turn(search, clock, text)
+            search.search(text, k, context=retrieval_context("\n".join(lines), text))
+        else:
+            clock.now += 1.0
+            search.observe(TranscriptEvent(speaker="rep", text=text, is_final=True,
+                                           utterance_end=True))
+    question = case["question"]
+    lines.append(f"{LABELS['customer']} {question}")
+    _customer_turn(search, clock, question)
+    chunks = search.search(question, k, context=retrieval_context("\n".join(lines), question))
+    pages = list(dict.fromkeys(c.url for c in chunks))
+    return CaseResult(case["id"], bool(set(pages) & set(case["acceptable"])), pages)
+
+
+def run_eval(index: DocsIndex, data: Mapping[str, Any] | None = None) -> list[CaseResult]:
+    data = data if data is not None else load_eval()
+    return [run_case(index, case, int(data["k"])) for case in data["cases"]]
+
+
+def hit_rate(results: Sequence[CaseResult]) -> float:
+    return sum(r.hit for r in results) / len(results) if results else 0.0
+
+
+def _case_queries(case: Mapping[str, Any]) -> list[str]:
+    return [t["text"] for t in case.get("prior", []) if t["speaker"] == "customer"] + [
+        case["question"]
+    ]
+
+
+def _inert(text: str) -> str:
+    """Neutralize code fences and '#' lines so a trimmed chunk cannot change the page's
+    heading structure when it is re-chunked."""
+    text = text.replace("```", "'''").replace("~~~", "---")
+    return _HASH_LINE_RE.sub(r"  \1", text)
+
+
+def snapshot_pages(
+    index: DocsIndex, data: Mapping[str, Any], *, top: int = SNAPSHOT_TOP,
+    acceptable_per_case: int = SNAPSHOT_ACCEPTABLE, max_chars: int = SNAPSHOT_CHUNK_CHARS,
+) -> dict[str, str]:
+    """Trimmed pages for the committed snapshot: per eval query, its `top` best chunks with and
+    without query synonyms (the real competitors) plus the best `acceptable_per_case` chunks
+    from acceptable pages, each cut to `max_chars`, rebuilt as Markdown with heading paths."""
+    keep: set[int] = set()
+    plain = DocsIndex(index.chunks, synonyms={})
+    for case in data["cases"]:
+        for query in _case_queries(case):
+            for variant in (index, plain):
+                scores = variant.score(query)
+                keep.update(i for i, _ in variant.rank(scores, top))
+            scores = index.score(query)
+            ranked = sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))
+            wanted = [i for i, _ in ranked if index.chunks[i].url in case["acceptable"]]
+            keep.update(wanted[:acceptable_per_case])
+    by_url: dict[str, list[int]] = {}
+    for i in sorted(keep):
+        by_url.setdefault(index.chunks[i].url, []).append(i)
+    pages: dict[str, str] = {}
+    for url in sorted(by_url):
+        first = index.chunks[by_url[url][0]]
+        parts = [f"# {first.title}"]
+        for i in by_url[url]:
+            chunk = index.chunks[i]
+            for depth, name in enumerate(filter(None, chunk.heading.split(" > "))):
+                parts.append(f"{'#' * min(depth + 2, 6)} {name}")
+            text = chunk.text if len(chunk.text) <= max_chars else (
+                chunk.text[:max_chars].rsplit(" ", 1)[0]
+            )
+            parts.append(_inert(text))
+        pages[url] = "\n\n".join(parts) + "\n"
+    return pages
+
+
+def write_snapshot(path: Path = SNAPSHOT_FILE) -> int:
+    """Rebuild the committed snapshot from the real cache; returns the number of pages."""
+    pages = snapshot_pages(real_cache_index(), load_eval())
+    payload = {
+        "note": "Trimmed copies of Deepgram docs pages for the offline retrieval eval. "
+                "Regenerate with: .venv/bin/python -m tests.retrieval_eval --write-snapshot",
+        "pages": pages,
+    }
+    path.write_text(json.dumps(payload, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    return len(pages)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Report retrieval hit@k on the eval cases.")
+    parser.add_argument("--fixture", action="store_true",
+                        help="use the committed snapshot instead of the real .cache docs")
+    parser.add_argument("--write-snapshot", action="store_true",
+                        help="rebuild the committed snapshot from the real .cache docs")
+    args = parser.parse_args(argv)
+    if args.write_snapshot:
+        if not real_cache_pages():
+            print(f"no cached docs under {REAL_CACHE_DIR}")
+            return 1
+        print(f"wrote {write_snapshot()} pages to {SNAPSHOT_FILE}")
+        return 0
+    if args.fixture:
+        index = snapshot_index()
+    else:
+        if not real_cache_pages():
+            print(f"no cached docs under {REAL_CACHE_DIR}; run the app once to fill the cache")
+            return 1
+        index = real_cache_index()
+    data = load_eval()
+    results = run_eval(index, data)
+    for r in results:
+        print(f"{'HIT ' if r.hit else 'MISS'} {r.id}: {', '.join(r.pages)}")
+    print(f"hit@{data['k']}: {sum(r.hit for r in results)}/{len(results)} "
+          f"= {hit_rate(results):.3f} ({index.page_count} pages, {len(index)} chunks)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
