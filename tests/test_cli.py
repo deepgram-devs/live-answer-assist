@@ -17,7 +17,9 @@ import pytest
 from dg_link_helper import cli
 from dg_link_helper.engine.guards import check_commitments
 from dg_link_helper.engine.docs_index import Chunk, DocsIndex, LoadedDocs
+from dg_link_helper.engine.sources import load_sources
 from dg_link_helper.engine.stt import SttError
+from dg_link_helper.engine.toc import build_toc
 from dg_link_helper.events import TranscriptEvent
 from tests.fakes import FakeLlm, LlmCall, critic_json
 
@@ -303,6 +305,18 @@ def test_docs_index_wiring_and_refresh_flag(fakes, capsys):
     assert fakes["index_kwargs"]["refresh"] is True
     assert cli.main(_replay_args(fakes, "--fetch-deadline", "7.5")) == 0
     assert fakes["index_kwargs"]["deadline_s"] == 7.5
+
+
+def test_toc_of_all_sources_is_in_the_cached_block(fakes, capsys):
+    assert cli.main(_replay_args(fakes)) == 0
+    toc = build_toc(load_sources(REPO / "sources.csv"))
+    calls = fakes["llm"].calls
+    assert len(calls) == 2  # writer + critic
+    for call in calls:
+        instructions, static, retrieved = call.system
+        assert static == {"type": "text", "text": "# Knowledge sources\n" + toc,
+                          "cache_control": {"type": "ephemeral"}}
+        assert "cache_control" not in instructions and "cache_control" not in retrieved
 
 
 @pytest.mark.parametrize("value", ["0", "-1", "abc", "inf", "nan"])

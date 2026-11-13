@@ -43,6 +43,7 @@ from dg_link_helper.engine.docs_index import (  # noqa: E402
     DOC_LINK_ONLY,
     DOC_STALE,
     LoadedDocs,
+    estimate_tokens,
     load_docs_index,
 )
 from dg_link_helper.engine.guards import check_card  # noqa: E402
@@ -51,6 +52,7 @@ from dg_link_helper.engine.search import CallSearch  # noqa: E402
 from dg_link_helper.engine.sources import Allowlist, SourcesError, load_sources  # noqa: E402
 from dg_link_helper.engine.stt import DEFAULT_MODEL as DEFAULT_STT_MODEL  # noqa: E402
 from dg_link_helper.engine.stt import DeepgramStt  # noqa: E402
+from dg_link_helper.engine.toc import build_toc  # noqa: E402
 
 PROG = "dg-link-helper"
 KEY_VARS = ("DEEPGRAM_API_KEY", "ANTHROPIC_API_KEY")
@@ -281,9 +283,12 @@ async def run(
         if timeout_line:
             display.status(timeout_line)
         search = CallSearch(docs.index)
+        toc = build_toc(sources)  # every approved page, in the prompt-cached block
+        log.info("table of contents: %d pages, ~%d tokens", len(allowlist), estimate_tokens(toc))
         llm = AnthropicLlm(keys["ANTHROPIC_API_KEY"])
         pipeline = CardPipeline(
             llm,
+            knowledge_text=toc,
             prompts=prompts,
             retriever=search,
             checker=lambda say, links: check_card(say, links, allowlist),

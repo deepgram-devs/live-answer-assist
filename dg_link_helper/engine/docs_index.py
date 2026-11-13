@@ -21,11 +21,12 @@ import json
 import logging
 import math
 import re
+import threading
 import time
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Callable, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence, TypeVar
 
 from dg_link_helper.engine.knowledge import (
     DOCS_HOSTS,
@@ -38,6 +39,8 @@ from dg_link_helper.engine.knowledge import (
 )
 
 log = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 # Bump when the cached page format changes; a new version lives in a new directory.
 DOCS_CACHE_VERSION = "v1"
@@ -508,6 +511,42 @@ def _fetch_and_store(
     return fetched
 
 
+def _resolve(future: asyncio.Future[Any], value: Any, error: BaseException | None) -> None:
+    if future.done():  # cancelled while the thread was running
+        return
+    if error is not None:
+        future.set_exception(error)
+    else:
+        future.set_result(value)
+
+
+def run_in_daemon_thread(func: Callable[..., _T], *args: Any) -> asyncio.Future[_T]:
+    """Run `func(*args)` in a new daemon thread; await the returned future for its result.
+
+    Unlike `asyncio.to_thread` (the loop's default executor) or any ThreadPoolExecutor, whose
+    worker threads are joined at loop/interpreter shutdown, a daemon thread is never waited
+    for: cancelling the future (deadline, Ctrl-C) lets the program exit while a slow HTTP
+    request is still running. Use only for work that is safe to abandon.
+    """
+    loop = asyncio.get_running_loop()
+    future: asyncio.Future[_T] = loop.create_future()
+
+    def target() -> None:
+        value: Any = None
+        error: BaseException | None = None
+        try:
+            value = func(*args)
+        except BaseException as exc:  # handed to the awaiting coroutine
+            error = exc
+        try:
+            loop.call_soon_threadsafe(_resolve, future, value, error)
+        except RuntimeError:  # the loop is closed: nobody is waiting any more
+            pass
+
+    threading.Thread(target=target, name="docs-fetch", daemon=True).start()
+    return future
+
+
 async def _fetch_page(
     url: str,
     cache: DocsCache,
@@ -515,12 +554,14 @@ async def _fetch_page(
     semaphore: asyncio.Semaphore,
     on_done: Callable[[], None],
 ) -> FetchResult:
-    """Fetch + cache one page in a thread, bounded by the semaphore."""
-    try:
-        async with semaphore:
-            return await asyncio.to_thread(_fetch_and_store, fetch, cache, url)
-    finally:
-        on_done()
+    """Fetch + cache one page in a daemon thread, bounded by the semaphore.
+
+    `on_done` runs only when the fetch finished (not when it is cancelled at the deadline).
+    """
+    async with semaphore:
+        fetched = await run_in_daemon_thread(_fetch_and_store, fetch, cache, url)
+    on_done()
+    return fetched
 
 
 def _page_result(
@@ -630,7 +671,9 @@ async def load_docs_index(
     Fetching stops `deadline_s` after the start (None = no deadline): pages still loading use
     their cached copy if any, else the fallback chunk (status DOC_FETCH_TIMEOUT). The default
     fetcher rejects pages redirected off `docs_hosts`. `progress(done, total)` is called after
-    each page fetch. Cache reads/writes and fetches run in worker threads.
+    each page fetch that finished (deadline-cancelled fetches are not counted). Cache reads run
+    in a worker thread; fetches (and their cache writes) run in daemon threads, so a deadline
+    or Ctrl-C never waits for a slow request.
     """
     started = time.monotonic()
     if fetch is None:

@@ -52,8 +52,12 @@ heading-based chunks in a local search index. For each customer question, a fast
 (BM25, no LLM, a few milliseconds) picks the most relevant chunks, and only those go to the writer
 and critic. While the customer is still talking, the search already runs on the partial
 transcript, and the call's recent topic (e.g. text-to-speech) is carried over, so a short
-follow-up like "what's the limit on that?" finds the page for the current topic. Each card costs exactly one writer call and one critic call. The static prompts use
-prompt caching. The target is a card within about 3 seconds of the customer finishing a question.
+follow-up like "what's the limit on that?" finds the page for the current topic. The writer and
+critic also get a compact table of contents of every approved page (title, one-line description,
+URL), so a docs request can be answered with the right link even when the search misses that page;
+answer facts still come only from the retrieved chunks. Each card costs exactly one writer call and
+one critic call. The static prompts and the table of contents use prompt caching. The target is a
+card within about 3 seconds of the customer finishing a question.
 
 ---
 
@@ -317,6 +321,7 @@ dg_link_helper/
     knowledge.py       page fetching (timeouts, size cap, failure reasons); legacy summarizer
     docs_index.py      docs pages → cached Markdown → heading chunks → BM25 search
     search.py          per-call search: interim narrowing + call topic carryover
+    toc.py             table of contents of every approved page (prompt-cached)
     answer.py          writer + critic
     guards.py          URL allowlist, commitment guard
     llm.py             thin LLM interface (Anthropic in production, fakes in tests)

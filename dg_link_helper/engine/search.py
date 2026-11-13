@@ -3,8 +3,9 @@
 `CallSearch` wraps a `DocsIndex` for one call. The core feeds it every `TranscriptEvent`
 (`observe`); the card pipeline uses it as its retriever (`search`).
 
-- Interim narrowing: on customer interim / segment-final events, the growing utterance text is
-  searched (debounced, at most once per `debounce_s`; a search is sub-millisecond). The latest
+- Interim narrowing: on customer interim / segment-final events, the growing utterance text
+  (its last `MAX_INTERIM_WORDS` words) is searched (debounced, at most once per `debounce_s`;
+  a search is sub-millisecond). The latest
   candidate scores are kept for that utterance and merged, with a small weight, into the final
   search when the utterance ends. No LLM calls, no tasks or timers.
 - Topic carryover: each finished turn (customer: from its final search; rep: from a search of
@@ -52,6 +53,8 @@ LONG_QUERY_TOPIC_BOOST = 1.2
 # Interim candidates add up to this fraction of the best final score.
 CANDIDATE_WEIGHT = 0.2
 CANDIDATE_K = 12
+# Interim searches use only the last this-many words of a long, still-growing utterance.
+MAX_INTERIM_WORDS = 60
 MAX_PREPARED = 4
 _DROP_TOPIC_SCORE = 0.01
 
@@ -69,6 +72,7 @@ class CallSearch:
         short_topic_boost: float = SHORT_QUERY_TOPIC_BOOST,
         long_topic_boost: float = LONG_QUERY_TOPIC_BOOST,
         candidate_weight: float = CANDIDATE_WEIGHT,
+        max_interim_words: int = MAX_INTERIM_WORDS,
     ) -> None:
         self.index = index
         self._clock = clock
@@ -77,6 +81,7 @@ class CallSearch:
         self.short_topic_boost = short_topic_boost
         self.long_topic_boost = long_topic_boost
         self.candidate_weight = candidate_weight
+        self.max_interim_words = max_interim_words
         self._topic_scores: dict[str, float] = {}
         # Current (unfinished) customer utterance.
         self._segments: list[str] = []
@@ -136,7 +141,12 @@ class CallSearch:
         self._maybe_narrow()
 
     def _growing_text(self) -> str:
-        return " ".join(self._segments + ([self._interim] if self._interim else []))
+        """The current utterance so far, capped to its last `max_interim_words` words."""
+        text = " ".join(self._segments + ([self._interim] if self._interim else []))
+        words = text.split()
+        if len(words) <= self.max_interim_words:
+            return text
+        return " ".join(words[-self.max_interim_words:]) if self.max_interim_words > 0 else ""
 
     def _maybe_narrow(self) -> None:
         """Search the growing utterance if the debounce interval has passed."""
@@ -199,15 +209,16 @@ class CallSearch:
         """Final search for a finished customer utterance; updates the call topic.
 
         Topic hints come from earlier turns only (plus any `topics` given). Interim candidates
-        recorded for this exact utterance are merged in with a small weight.
+        recorded for this exact utterance are merged in with a small weight, but only if the
+        final query itself matches something (candidates never stand in for a miss).
         """
         hints = list(dict.fromkeys([*topics, *self.current_topics()]))
         scores = self.index.score(
             query, context=context, topics=hints, topic_boost=self._boost_for(query)
         )
         candidates = self._prepared.pop(query.strip(), None)
-        if candidates:
-            best = max(scores.values(), default=1.0)
+        if candidates and scores:
+            best = max(scores.values())
             for i, value in candidates.items():
                 scores[i] = scores.get(i, 0.0) + self.candidate_weight * best * value
         ranked = self.index.top(scores, k)

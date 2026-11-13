@@ -22,6 +22,15 @@ The card is shown during a live call, so review it fast and reply short.
   "I'll send". Exception: on a pricing, roadmap or SLA deflection card, a hand-off to the
   account team or AE is fine and passes speakable, e.g. "your account team can follow up" or
   "I'll have your AE follow up".
+- The "Approved pages (table of contents)" lists every approved page: a link copied from it is
+  approved even if that page is not in the retrieved sections. links_relevant still requires
+  each link to fit the latest customer utterance; fail it for unrelated or padded links.
+- grounded: facts in SAY THIS must be supported by the retrieved docs sections. A one-line
+  table-of-contents description is not support for an answer fact.
+- Early Access or beta pages (/docs/llm, or described as Early Access or beta) and billing,
+  balance or usage reference pages are fine to link. Fail no_commitments if SAY THIS turns
+  them into a release, GA or end date, a price or amount, or a promise of what will be free or
+  included.
 - right_question: judge it ONLY against the "# Latest customer utterance" section. Earlier
   customer questions are out of scope; never penalize a card for not answering them.
 - Reply with compact JSON on ONE line: no markdown fences, no line breaks, no text before or

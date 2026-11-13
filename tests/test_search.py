@@ -626,3 +626,82 @@ def test_interim_update_and_final_search_latency_on_400_pages() -> None:
     assert search.interim_searches == 5 * len(words)
     assert statistics.median(interim_ms) < 20, interim_ms
     assert statistics.median(final_ms) < 20, final_ms
+
+
+# ---------- T23 fold-ins from the T22 review ----------
+
+
+def test_final_search_without_matches_ignores_interim_candidates() -> None:
+    search = CallSearch(DocsIndex(_chunks()))
+    search.observe(_interim("what voices"))
+    assert search.candidates  # the interim found the voices page
+    search.observe(_ev("customer", "zzz qqq"))
+    assert search.search("zzz qqq", 3) == []  # candidates never stand in for a miss
+    assert search._prepared == {}
+
+
+def test_interim_search_text_is_capped_to_last_words() -> None:
+    clock = Clock()
+    index = CountingIndex(_chunks())
+    search = CallSearch(index, clock=clock, max_interim_words=5)
+    search.observe(_ev("customer", "one two three four five six", end=False))
+    clock.now = 1.0
+    search.observe(_interim("seven eight"))
+    assert index.score_calls == ["two three four five six", "four five six seven eight"]
+    assert CallSearch(DocsIndex(_chunks())).max_interim_words == 60
+
+
+def test_progress_counts_only_finished_fetches(tmp_path) -> None:
+    slow_url = f"{DOCS}/redaction"
+    fetch = GatedFetch({slow_url})
+    progress: list[tuple[int, int]] = []
+
+    async def go():
+        try:
+            return await load_docs_index(
+                SOURCES, cache_dir=tmp_path, fetch=fetch, deadline_s=0.3,
+                progress=lambda done, total: progress.append((done, total)),
+            )
+        finally:
+            fetch.release.set()
+
+    asyncio.run(go())
+    total = len(CORPUS)
+    assert [d for d, _ in progress] == list(range(1, total))  # the cancelled fetch is not counted
+    assert all(t == total for _, t in progress)
+
+
+def test_fetches_run_in_daemon_threads_and_deadline_does_not_wait(tmp_path) -> None:
+    daemon: list[bool] = []
+    blocked = threading.Event()
+
+    def fetch(url: str):
+        daemon.append(threading.current_thread().daemon)
+        if url.endswith("/redaction"):
+            blocked.wait(10)  # a hung request: the loop must not wait for it
+        return FakeFetch()(url)
+
+    started = time.monotonic()
+    try:
+        loaded = asyncio.run(load_docs_index(SOURCES, cache_dir=tmp_path, fetch=fetch,
+                                             deadline_s=0.3))
+        elapsed = time.monotonic() - started
+    finally:
+        blocked.set()
+    assert elapsed < 3  # asyncio.run's executor shutdown did not join the hung thread
+    assert loaded.statuses[f"{DOCS}/redaction"] == DOC_FETCH_TIMEOUT
+    assert daemon and all(daemon)
+
+
+def test_run_in_daemon_thread_passes_results_and_errors() -> None:
+    async def go():
+        ok = await di.run_in_daemon_thread(lambda a, b: a + b, 2, 3)
+        with pytest.raises(ValueError):
+            await di.run_in_daemon_thread(_raise_value_error)
+        return ok
+
+    assert asyncio.run(go()) == 5
+
+
+def _raise_value_error() -> None:
+    raise ValueError("boom")
