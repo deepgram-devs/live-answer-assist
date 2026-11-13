@@ -98,7 +98,7 @@ Optional:
 | `CRITIC_EFFORT` | `low` | Critic effort: `low`, `medium` or `high` |
 
 Writer and critic calls run with extended thinking disabled and effort `low` to stay within the
-~3 s latency budget.
+~3 s latency budget. These variables override the same settings in a [profile](#profiles).
 
 ---
 
@@ -176,18 +176,20 @@ substring).
 ## Usage
 
 ```
-dg-link-helper --replay call.wav | --live | --list-devices
-  --sources PATH           approved sources CSV (default: ./sources.csv)
-  --audience appeng|sales  reader of the card (default: appeng)
+dg-link-helper --replay call.wav | --live | --list-devices | --list-profiles
+  --profile NAME           role profile from profiles/NAME/ (default: appeng)
+  --sources PATH           approved sources CSV (default: the profile's sources)
+  --audience appeng|sales  use prompts/audience_NAME.md (default: the profile's audience prompt)
   --mic-device NAME|IDX    rep microphone (default: system default input)
   --system-device NAME|IDX customer/system audio (default: first "BlackHole" device)
   --cache-dir PATH         docs page cache (default: ./.cache/sources)
   --refresh-sources        refetch every docs page instead of using the cache
-  --fetch-deadline SECONDS stop fetching docs pages after this long at startup (default: 60)
+  --fetch-deadline SECONDS stop fetching docs pages after this long at startup
+                           (default: profile setting, else 60)
   --prompts-dir PATH       prompt files (default: the repo's prompts/)
   --model NAME             Deepgram model (default: nova-3)
   --no-warmup              skip the startup writer + critic call that fills the prompt cache
-  --cache-ttl 5m|1h        prompt cache lifetime (default: 5m)
+  --cache-ttl 5m|1h        prompt cache lifetime (default: profile setting, else 5m)
   -v/--verbose             log per-card timings and pipeline decisions
   -vv                      also log raw writer/critic output (DEBUG)
 ```
@@ -200,7 +202,7 @@ call and stop it with Ctrl-C.
 ```sh
 .venv/bin/dg-link-helper --live
 .venv/bin/dg-link-helper --live --mic-device "MacBook Pro Microphone" --system-device "BlackHole"
-.venv/bin/dg-link-helper --live --audience sales -v
+.venv/bin/dg-link-helper --live --profile sales -v
 ```
 
 ### Replay a recording (no live call needed)
@@ -214,6 +216,45 @@ The file is streamed to Deepgram at **real-time speed**, so it behaves like a li
 - **Stereo WAV:** channel 0 = rep, channel 1 = customer (the same layout as live capture).
 - **Mono WAV:** treated as customer-only (the rep channel is silent).
 - Format: **16-bit PCM** WAV. Any sample rate; it is passed to Deepgram as is.
+
+### Profiles
+
+A profile bundles the settings for one role (Applied Engineering, sales, CS, ...). Each lives in
+`profiles/<name>/profile.toml`:
+
+```toml
+description = "Applied Engineering: technical answers and docs links"
+audience_prompt = "../../prompts/audience_appeng.md"   # relative to the profile directory
+sources = "../../sources.csv"                          # relative to the profile directory
+
+[settings]                # optional; every key is optional
+writer_model = "claude-haiku-5-5"
+critic_model = "claude-haiku-5-5"
+writer_effort = "low"     # low | medium | high
+critic_effort = "low"
+cache_ttl = "5m"          # 5m | 1h
+fetch_deadline = 60       # seconds
+```
+
+Shipped profiles:
+
+- `appeng` (default): the same behavior as before profiles existed.
+- `sales`: plain-language answers (`prompts/audience_sales.md`), the same approved sources.
+
+```sh
+.venv/bin/dg-link-helper --list-profiles
+.venv/bin/dg-link-helper --live --profile sales
+```
+
+**Precedence:** command-line flag > environment variable > profile setting > built-in default.
+`--sources` and `--audience` still work and override the profile. `--audience` picks
+`audience_<NAME>.md` from `--prompts-dir` (or the repo's `prompts/`). Without it the profile's
+`audience_prompt` file is used even when `--prompts-dir` is set. Profile paths point at the repo's
+files, so the profile works from any working directory. To add a role, copy `profiles/appeng/`,
+then change `description`, `audience_prompt` (a new audience file goes next to the profile or in
+`prompts/`; don't edit the original prompts) and, if needed, `sources`. An unknown profile name
+stops with an error listing the available profiles. An unknown or invalid key in `profile.toml`
+stops with an error naming it.
 
 ### List audio devices
 
@@ -336,6 +377,7 @@ pricing ask → no promise, unapproved link → rejected, and JSON round-trips o
 dg_link_helper/
   events.py            TranscriptEvent, CardEvent: the only module every component shares
   cli.py               the only place that wires capture → engine → display
+  profiles.py          load profiles/<name>/profile.toml (used only by cli.py)
   capture/
     base.py            AudioSource protocol (stereo 16-bit PCM, ch0 = rep, ch1 = customer)
     live.py            mic + BlackHole via sounddevice
@@ -354,6 +396,7 @@ dg_link_helper/
   display/
     terminal.py        terminal card renderer
 prompts/               writer/critic/audience prompts (verbatim) + live-mode addendum
+profiles/              role profiles: audience prompt, sources, settings (see Profiles)
 ```
 
 ### Event interfaces

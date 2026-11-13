@@ -435,6 +435,16 @@ def test_load_prompts_unknown_audience():
         load_prompts(PROMPTS_DIR, "execs")
 
 
+def test_load_prompts_audience_file_replaces_named_audience(tmp_path):
+    custom = tmp_path / "audience_cs.md"
+    custom.write_text("Customer success reader.\n", encoding="utf-8")
+    prompts = load_prompts(PROMPTS_DIR, "not-checked", audience_file=custom)
+    assert prompts.writer.endswith("# Who reads the card\nCustomer success reader.")
+    assert prompts.critic.endswith("# Who reads the card\nCustomer success reader.")
+    same = load_prompts(PROMPTS_DIR, audience_file=PROMPTS_DIR / "audience_appeng.md")
+    assert same == load_prompts(PROMPTS_DIR, "appeng")
+
+
 def test_load_prompts_missing_file(tmp_path):
     (tmp_path / "audience_appeng.md").write_text("reader")
     with pytest.raises(PromptError, match="answer_writer.md"):

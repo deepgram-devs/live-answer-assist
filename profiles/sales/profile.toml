@@ -1,0 +1,4 @@
+# Sales / account management: plain-language answers, same approved sources.
+description = "Sales: plain-language answers for sellers and account managers"
+audience_prompt = "../../prompts/audience_sales.md"
+sources = "../../sources.csv"

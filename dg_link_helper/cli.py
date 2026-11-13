@@ -55,11 +55,18 @@ from dg_link_helper.engine.sources import Allowlist, SourcesError, load_sources 
 from dg_link_helper.engine.stt import DEFAULT_MODEL as DEFAULT_STT_MODEL  # noqa: E402
 from dg_link_helper.engine.stt import DeepgramStt  # noqa: E402
 from dg_link_helper.engine.toc import build_toc, toc_page_count  # noqa: E402
+from dg_link_helper.profiles import (  # noqa: E402
+    DEFAULT_PROFILE,
+    EFFORT_LEVELS,
+    Profile,
+    ProfileError,
+    available_profiles,
+    default_profiles_dir,
+    load_profile,
+)
 
 PROG = "dg-link-helper"
 KEY_VARS = ("DEEPGRAM_API_KEY", "ANTHROPIC_API_KEY")
-# Thinking is disabled for writer/critic, which the API allows only at effort "high" or below.
-EFFORT_LEVELS = ("low", "medium", "high")
 EXIT_OK, EXIT_ERROR, EXIT_USAGE = 0, 1, 2
 # Docs fetch progress: first line after this many seconds, then at most this often.
 PROGRESS_FIRST_S = 2.0
@@ -115,10 +122,16 @@ def build_parser() -> argparse.ArgumentParser:
                       help="capture mic (rep) + system audio (customer)")
     mode.add_argument("--list-devices", action="store_true",
                       help="list audio input devices and exit")
-    parser.add_argument("--sources", metavar="PATH", type=Path, default=Path("sources.csv"),
-                        help="approved sources CSV (default: ./sources.csv)")
-    parser.add_argument("--audience", choices=AUDIENCES, default="appeng",
-                        help="reader of the card (default: appeng)")
+    mode.add_argument("--list-profiles", action="store_true",
+                      help="list available profiles and exit")
+    parser.add_argument("--profile", metavar="NAME", default=DEFAULT_PROFILE,
+                        help="role profile from profiles/<NAME>/ (audience, sources, settings; "
+                             f"default: {DEFAULT_PROFILE})")
+    parser.add_argument("--sources", metavar="PATH", type=Path, default=None,
+                        help="approved sources CSV (default: the profile's sources)")
+    parser.add_argument("--audience", choices=AUDIENCES, default=None,
+                        help="reader of the card; uses prompts/audience_<NAME>.md instead of "
+                             "the profile's audience prompt (default: from the profile)")
     parser.add_argument("--mic-device", metavar="NAME|IDX", type=device_spec, default=None,
                         help="rep microphone (default: system default input)")
     parser.add_argument("--system-device", metavar="NAME|IDX", type=device_spec, default=None,
@@ -129,19 +142,20 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--refresh-sources", action="store_true",
                         help="refetch every docs page instead of using the cache")
     parser.add_argument("--fetch-deadline", metavar="SECONDS", type=positive_seconds,
-                        default=DEFAULT_FETCH_DEADLINE_S,
+                        default=None,
                         help="stop fetching docs pages after this long at startup; pages not "
                              "loaded use their short description "
-                             f"(default: {DEFAULT_FETCH_DEADLINE_S:g})")
+                             f"(default: profile setting, else {DEFAULT_FETCH_DEADLINE_S:g})")
     parser.add_argument("--prompts-dir", metavar="PATH", type=Path, default=None,
                         help="prompt files (default: the repo's prompts/)")
     parser.add_argument("--model", metavar="NAME", default=DEFAULT_STT_MODEL,
                         help=f"Deepgram model (default: {DEFAULT_STT_MODEL})")
     parser.add_argument("--no-warmup", action="store_true",
                         help="skip the startup writer + critic call that fills the prompt cache")
-    parser.add_argument("--cache-ttl", choices=CACHE_TTLS, default=DEFAULT_CACHE_TTL,
+    parser.add_argument("--cache-ttl", choices=CACHE_TTLS, default=None,
                         help="prompt cache lifetime; 1h costs more per cache write but survives "
-                             f"long gaps between questions (default: {DEFAULT_CACHE_TTL})")
+                             "long gaps between questions "
+                             f"(default: profile setting, else {DEFAULT_CACHE_TTL})")
     parser.add_argument("-v", "--verbose", action="count", default=0,
                         help="log per-card timings and pipeline decisions; -vv also logs "
                              "raw writer/critic output")
@@ -156,20 +170,46 @@ def read_keys(environ: Mapping[str, str]) -> dict[str, str]:
     return {name: environ[name].strip() for name in KEY_VARS}
 
 
-def _env_model(environ: Mapping[str, str], name: str) -> str:
-    return environ.get(name, "").strip() or DEFAULT_MODEL
+def _env_model(environ: Mapping[str, str], name: str, fallback: str = DEFAULT_MODEL) -> str:
+    return environ.get(name, "").strip() or fallback
 
 
-def _env_effort(environ: Mapping[str, str], name: str) -> str:
+def _env_effort(environ: Mapping[str, str], name: str, fallback: str = DEFAULT_EFFORT) -> str:
     value = environ.get(name, "").strip().lower()
     if not value:
-        return DEFAULT_EFFORT
+        return fallback
     if value not in EFFORT_LEVELS:
-        log.warning(
-            "%s must be one of %s; using %s", name, ", ".join(EFFORT_LEVELS), DEFAULT_EFFORT
-        )
-        return DEFAULT_EFFORT
+        log.warning("%s must be one of %s; using %s", name, ", ".join(EFFORT_LEVELS), fallback)
+        return fallback
     return value
+
+
+def apply_profile(
+    args: argparse.Namespace, profile: Profile, environ: Mapping[str, str]
+) -> argparse.Namespace:
+    """Resolve settings in place: CLI flag > env var > profile setting > built-in default."""
+    settings = profile.settings
+    if args.sources is None:
+        args.sources = profile.sources
+    # --audience picks prompts/audience_<NAME>.md; otherwise the profile's audience prompt.
+    args.audience_file = None if args.audience is not None else profile.audience_prompt
+    if args.cache_ttl is None:
+        args.cache_ttl = settings.get("cache_ttl", DEFAULT_CACHE_TTL)
+    if args.fetch_deadline is None:
+        args.fetch_deadline = settings.get("fetch_deadline", DEFAULT_FETCH_DEADLINE_S)
+    args.writer_model = _env_model(
+        environ, "WRITER_MODEL", settings.get("writer_model", DEFAULT_MODEL)
+    )
+    args.critic_model = _env_model(
+        environ, "CRITIC_MODEL", settings.get("critic_model", DEFAULT_MODEL)
+    )
+    args.writer_effort = _env_effort(
+        environ, "WRITER_EFFORT", settings.get("writer_effort", DEFAULT_EFFORT)
+    )
+    args.critic_effort = _env_effort(
+        environ, "CRITIC_EFFORT", settings.get("critic_effort", DEFAULT_EFFORT)
+    )
+    return args
 
 
 def configure_logging(verbose: int) -> None:
@@ -208,6 +248,20 @@ def list_devices() -> int:
         print("no audio input devices found")
     for index, name, channels in devices:
         print(f"{index:>3}  {name}  ({channels} ch)")
+    return EXIT_OK
+
+
+def list_profiles(profiles_dir: Path) -> int:
+    """Print each profile name with its description; an invalid profile shows its error."""
+    names = available_profiles(profiles_dir)
+    if not names:
+        print(f"no profiles found in {profiles_dir}")
+    for name in names:
+        try:
+            description = load_profile(name, profiles_dir).description
+        except ProfileError as exc:
+            description = f"(invalid: {exc})"
+        print(f"{name:<12}  {description}")
     return EXIT_OK
 
 
@@ -288,7 +342,11 @@ async def run(
     if not sources:
         raise SourcesError(f"no customer_safe=yes sources in {args.sources}")
     allowlist = Allowlist(sources)
-    prompts = load_prompts(args.prompts_dir or default_prompts_dir(), args.audience)
+    prompts = load_prompts(
+        args.prompts_dir or default_prompts_dir(),
+        args.audience or DEFAULT_PROFILE,
+        audience_file=args.audience_file,
+    )
     capture = _make_capture(args)  # validates the WAV / devices before any network work
     try:
         display.status(f"loading {len(sources)} approved sources…")
@@ -315,10 +373,10 @@ async def run(
             prompts=prompts,
             retriever=search,
             checker=lambda say, links: check_card(say, links, allowlist),
-            writer_model=_env_model(environ, "WRITER_MODEL"),
-            critic_model=_env_model(environ, "CRITIC_MODEL"),
-            writer_effort=_env_effort(environ, "WRITER_EFFORT"),
-            critic_effort=_env_effort(environ, "CRITIC_EFFORT"),
+            writer_model=args.writer_model,
+            critic_model=args.critic_model,
+            writer_effort=args.writer_effort,
+            critic_effort=args.critic_effort,
             cache_ttl=args.cache_ttl,
         )
         if not args.no_warmup:
@@ -354,6 +412,13 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:
             _error(exc, {}, args.verbose)
             return EXIT_ERROR
+    if args.list_profiles:
+        return list_profiles(default_profiles_dir())
+    try:
+        apply_profile(args, load_profile(args.profile, default_profiles_dir()), os.environ)
+    except ProfileError as exc:
+        _error(exc, {}, False)
+        return EXIT_USAGE
     try:
         keys = read_keys(os.environ)
     except MissingKeysError as exc:

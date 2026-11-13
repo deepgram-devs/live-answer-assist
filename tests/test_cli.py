@@ -22,6 +22,7 @@ from dg_link_helper.engine.sources import load_sources
 from dg_link_helper.engine.stt import SttError
 from dg_link_helper.engine.toc import build_toc, toc_page_count
 from dg_link_helper.events import TranscriptEvent
+from dg_link_helper.profiles import load_profile
 from tests.fakes import FakeLlm, LlmCall, critic_json
 
 REPO = Path(__file__).resolve().parent.parent
@@ -84,8 +85,8 @@ def test_modes_are_required_and_exclusive(capsys):
 def test_defaults():
     args = cli.build_parser().parse_args(["--live"])
     assert args.live and args.replay is None and not args.list_devices
-    assert args.sources == Path("sources.csv")
-    assert args.audience == "appeng"
+    assert args.profile == "appeng"
+    assert args.sources is None and args.audience is None  # resolved from the profile
     assert args.mic_device is None and args.system_device is None
     assert args.cache_dir == Path(".cache/sources")
     assert args.refresh_sources is False
@@ -109,6 +110,10 @@ def test_audience_choices():
     assert cli.build_parser().parse_args(["--live", "--audience", "sales"]).audience == "sales"
     with pytest.raises(SystemExit):
         cli.build_parser().parse_args(["--live", "--audience", "cfo"])
+
+
+def _appeng() -> Any:
+    return load_profile("appeng", REPO / "profiles")
 
 
 def test_default_prompts_dir_is_repo_prompts():
@@ -386,7 +391,9 @@ def test_cache_ttl_flag_sets_both_breakpoints(fakes, capsys):
 
 
 def test_cache_ttl_default_and_choices(capsys):
-    assert cli.build_parser().parse_args(["--live"]).cache_ttl == "5m"
+    args = cli.build_parser().parse_args(["--live"])
+    assert args.cache_ttl is None
+    assert cli.apply_profile(args, _appeng(), {}).cache_ttl == "5m"
     assert cli.build_parser().parse_args(["--live"]).no_warmup is False
     with pytest.raises(SystemExit) as exc:
         cli.build_parser().parse_args(["--live", "--cache-ttl", "2h"])
@@ -411,7 +418,8 @@ def test_fetch_deadline_must_be_positive(value, capsys):
 
 
 def test_default_fetch_deadline():
-    assert cli.build_parser().parse_args(["--live"]).fetch_deadline == 60.0
+    args = cli.build_parser().parse_args(["--live"])
+    assert cli.apply_profile(args, _appeng(), {}).fetch_deadline == 60.0
 
 
 def test_progress_printer_is_quiet_on_fast_starts_then_throttled():
@@ -465,6 +473,27 @@ def test_env_models_are_used(fakes, monkeypatch, capsys):
     monkeypatch.setenv("CRITIC_MODEL", "critic-y")
     assert cli.main(_replay_args(fakes)) == 0
     assert [c.model for c in fakes["llm"].calls] == ["writer-x", "critic-y"]
+
+
+def test_profile_settings_reach_pipeline_and_env_wins(fakes, monkeypatch, capsys, tmp_path):
+    profile_dir = tmp_path / "profiles" / "cs"
+    profile_dir.mkdir(parents=True)
+    (profile_dir / "profile.toml").write_text(
+        'description = "CS"\n'
+        f'audience_prompt = "{REPO / "prompts" / "audience_sales.md"}"\n'
+        f'sources = "{REPO / "sources.csv"}"\n'
+        '[settings]\nwriter_model = "w-prof"\ncritic_model = "c-prof"\n'
+        'critic_effort = "medium"\ncache_ttl = "1h"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(cli, "default_profiles_dir", lambda: tmp_path / "profiles")
+    monkeypatch.setenv("CRITIC_MODEL", "c-env")
+    assert cli.main(_replay_args(fakes, "--profile", "cs")) == 0
+    calls = fakes["llm"].calls
+    assert [(c.model, c.effort) for c in calls] == [("w-prof", "low"), ("c-env", "medium")]
+    sales = (REPO / "prompts" / "audience_sales.md").read_text(encoding="utf-8").strip()
+    assert sales in calls[0].system[1]["text"]
+    assert calls[0].system[0]["cache_control"]["ttl"] == "1h"
 
 
 def test_default_effort_low_and_thinking_disabled(fakes, capsys):

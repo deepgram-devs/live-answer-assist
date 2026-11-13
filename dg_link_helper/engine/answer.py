@@ -194,14 +194,21 @@ def _read_prompt(path: Path) -> str:
         raise PromptError(f"Cannot read prompt file {path.name}: {exc.strerror}") from exc
 
 
-def load_prompts(prompts_dir: Path, audience: str = "appeng") -> Prompts:
-    """Build writer/critic system instructions from the prompt files."""
-    if audience not in AUDIENCES:
-        raise PromptError(
-            f"Unknown audience {audience!r}; expected one of: {', '.join(AUDIENCES)}"
-        )
+def load_prompts(
+    prompts_dir: Path, audience: str = "appeng", audience_file: Path | None = None
+) -> Prompts:
+    """Build writer/critic system instructions from the prompt files.
+
+    `audience_file`, if given, replaces `prompts_dir/audience_<audience>.md`.
+    """
     prompts_dir = Path(prompts_dir)
-    audience_text = _read_prompt(prompts_dir / f"audience_{audience}.md")
+    if audience_file is None:
+        if audience not in AUDIENCES:
+            raise PromptError(
+                f"Unknown audience {audience!r}; expected one of: {', '.join(AUDIENCES)}"
+            )
+        audience_file = prompts_dir / f"audience_{audience}.md"
+    audience_text = _read_prompt(Path(audience_file))
     reader = "# Who reads the card\n" + audience_text
     writer = "\n\n".join([
         _read_prompt(prompts_dir / "answer_writer.md"),

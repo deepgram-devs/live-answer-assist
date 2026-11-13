@@ -1,0 +1,13 @@
+# Applied Engineering (default). Same behavior as running without a profile before profiles existed.
+description = "Applied Engineering: technical answers and docs links"
+audience_prompt = "../../prompts/audience_appeng.md"
+sources = "../../sources.csv"
+
+# Optional overrides of the built-in defaults (env vars and CLI flags still win):
+# [settings]
+# writer_model = "claude-haiku-5-5"
+# critic_model = "claude-haiku-5-5"
+# writer_effort = "low"        # low | medium | high
+# critic_effort = "low"
+# cache_ttl = "5m"             # 5m | 1h
+# fetch_deadline = 60          # seconds
