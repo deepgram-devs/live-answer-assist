@@ -183,9 +183,10 @@ def test_usage_logged_at_info_without_warning(caplog) -> None:
     with caplog.at_level("INFO", logger="dg_link_helper.llm"):
         assert asyncio.run(llm.complete(model="m", system="s", user="u", max_tokens=5)) == "hi"
     infos = [r.getMessage() for r in caplog.records if r.levelname == "INFO"]
-    assert any("input=11" in m and "cache_creation=0" in m and "cache_read=900" in m
-               and "output=3" in m and "stop_reason=end_turn" in m
+    assert any("input=11" in m and "output=3" in m and "stop_reason=end_turn" in m
                and "blocks=['text']" in m for m in infos)
+    # cache tokens are logged once per call by the pipeline (role-labeled), not here
+    assert not any("cache_" in m for m in infos)
     assert not [r for r in caplog.records if r.levelname == "WARNING"]
 
 

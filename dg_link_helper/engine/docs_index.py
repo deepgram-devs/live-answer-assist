@@ -717,7 +717,7 @@ async def load_docs_index(
         cache_dir, version=cache_version, failure_ttl_s=failure_ttl_s, clock=clock
     )
     await asyncio.to_thread(cache.remove_stray_temp_files)
-    urls =list(dict.fromkeys(s.url for s in sources if is_docs_url(s.url, docs_hosts)))
+    urls = list(dict.fromkeys(s.url for s in sources if is_docs_url(s.url, docs_hosts)))
     pages = await _load_pages(
         urls, cache, fetch, concurrency=concurrency, refresh=refresh,
         deadline_at=None if deadline_s is None else started + deadline_s, progress=progress,

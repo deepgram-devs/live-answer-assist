@@ -161,13 +161,11 @@ class AnthropicLlm:
         usage = _usage_counts(getattr(response, "usage", None))
         stop_reason = getattr(response, "stop_reason", None)
         blocks = [getattr(block, "type", None) for block in content or []]
+        # Cache token counts are logged once per call, role-labeled, by the card pipeline.
         log.info(
-            "llm usage: model=%s input=%s cache_creation=%s cache_read=%s output=%s "
-            "stop_reason=%s blocks=%s",
+            "llm usage: model=%s input=%s output=%s stop_reason=%s blocks=%s",
             model,
             usage["input"],
-            usage["cache_creation"],
-            usage["cache_read"],
             usage["output"],
             stop_reason,
             blocks,

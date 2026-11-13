@@ -164,6 +164,27 @@ def test_warm_up_one_writer_and_one_critic_call_with_cached_blocks() -> None:
     assert set(result.timings) == {"writer_ms", "critic_ms", "total_ms"}
 
 
+def test_warm_up_sends_thinking_disabled_even_when_thinking_enabled() -> None:
+    # budget_tokens must be < max_tokens; with WARMUP_MAX_TOKENS=16 an enabled config would 400
+    enabled = {"type": "enabled", "budget_tokens": 1024}
+    llm = _llm()
+    pipe = _pipeline(llm, writer_thinking=enabled, critic_thinking=enabled,
+                     writer_effort="xhigh", critic_effort="max")
+    result = asyncio.run(pipe.warm_up())
+    assert result.ok
+    for call in llm.calls:
+        assert call.thinking == {"type": "disabled"}
+        assert call.max_tokens == WARMUP_MAX_TOKENS
+        assert call.effort == "high"  # xhigh/max are rejected with thinking disabled
+    # same cached system blocks as the real calls, so they still read the warm-up's cache
+    writer, critic = llm.calls
+    assert writer.system == pipe._writer_system and critic.system == pipe._critic_system
+    # real calls keep the configured thinking
+    llm.calls.clear()
+    asyncio.run(pipe.run("[Customer] q?", "q?"))
+    assert [c.thinking for c in llm.calls] == [enabled, enabled]
+
+
 def test_warm_up_returns_no_card_even_if_writer_writes_one() -> None:
     llm = _llm(writer=CARD_TEXT)
     result = asyncio.run(_pipeline(llm).warm_up())
@@ -268,6 +289,32 @@ def test_card_calls_log_cache_tokens(caplog) -> None:
     messages = [r.getMessage() for r in caplog.records]
     assert "writer cache tokens: creation=0 read=4321" in messages
     assert "critic cache tokens: creation=0 read=4321" in messages
+
+
+def test_cache_tokens_logged_once_per_real_call(caplog) -> None:
+    from types import SimpleNamespace
+
+    from dg_link_helper.engine.llm import AnthropicLlm
+
+    usage = SimpleNamespace(input_tokens=11, output_tokens=3,
+                            cache_creation_input_tokens=0, cache_read_input_tokens=4321)
+
+    class _Messages:
+        def __init__(self) -> None:
+            self.replies = [CARD_TEXT, critic_json()]
+
+        async def create(self, **kwargs):
+            text = self.replies.pop(0)
+            return SimpleNamespace(content=[SimpleNamespace(type="text", text=text)],
+                                   usage=usage, stop_reason="end_turn")
+
+    llm = AnthropicLlm("not-a-key", client=SimpleNamespace(messages=_Messages()))
+    with caplog.at_level(logging.INFO):
+        result = asyncio.run(_pipeline(llm).run("[Customer] q?", "q?"))
+    assert result.reason == "card"
+    cache_lines = [r.getMessage() for r in caplog.records if "4321" in r.getMessage()]
+    assert cache_lines == ["writer cache tokens: creation=0 read=4321",
+                           "critic cache tokens: creation=0 read=4321"]
 
 
 # ---------- TOC page count ----------

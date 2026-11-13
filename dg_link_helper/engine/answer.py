@@ -53,8 +53,14 @@ NO_CARD = "NO_CARD"
 # card within 5 minutes refreshes it); 1h suits calls with long gaps between questions.
 CACHE_TTLS = ("5m", "1h")
 DEFAULT_CACHE_TTL = "5m"
-# Warm-up calls only need to write the cache; their output is discarded.
+# Warm-up calls only need to write the cache; their output is discarded. They always send
+# thinking disabled: an enabled budget_tokens must be below max_tokens, which 16 never is.
+# The cache breakpoints are on system blocks, and thinking changes only invalidate cached
+# messages (system/tools stay cached), so the real call still reads the warm-up's cache.
 WARMUP_MAX_TOKENS = 16
+WARMUP_THINKING: dict[str, Any] = {"type": "disabled"}
+# Highest effort the API accepts with thinking disabled.
+WARMUP_MAX_EFFORT = "high"
 WARMUP_WRITER_USER = "Startup warm-up, not a customer utterance. Reply with exactly: NO_CARD"
 WARMUP_CRITIC_USER = "Startup warm-up, no card to review. Reply with exactly: {}"
 AUDIENCES = ("appeng", "sales")
@@ -97,6 +103,11 @@ class CardParseError(ValueError):
 
 class PromptError(ValueError):
     """Raised when prompt files are missing or the audience is unknown."""
+
+
+def _warmup_effort(effort: str | None) -> str | None:
+    """The configured effort, capped so it is valid with thinking disabled."""
+    return WARMUP_MAX_EFFORT if effort in EFFORTS_REQUIRING_THINKING else effort
 
 
 def _check_thinking_effort(
@@ -535,11 +546,11 @@ class CardPipeline:
     async def _warm_up(self, result: WarmupResult) -> None:
         calls = (
             ("writer", self.writer_model, self._writer_system, WARMUP_WRITER_USER,
-             self.writer_thinking, self.writer_effort),
+             self.writer_effort),
             ("critic", self.critic_model, self._critic_system, WARMUP_CRITIC_USER,
-             self.critic_thinking, self.critic_effort),
+             self.critic_effort),
         )
-        for role, model, system, user, thinking, effort in calls:
+        for role, model, system, user, effort in calls:
             t0 = self._clock()
             reply = await complete_with_meta(
                 self._llm,
@@ -547,8 +558,8 @@ class CardPipeline:
                 system=system,
                 user=user,
                 max_tokens=WARMUP_MAX_TOKENS,
-                thinking=thinking,
-                effort=effort,
+                thinking=WARMUP_THINKING,
+                effort=_warmup_effort(effort),
             )
             result.timings[f"{role}_ms"] = self._ms_since(t0)
             result.cache_tokens[role] = _cache_tokens(reply)
