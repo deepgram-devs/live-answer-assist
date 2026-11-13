@@ -239,6 +239,20 @@
         "https://developers.deepgram.com/docs/flux/flux-nova-3-comparison",
         "https://developers.deepgram.com/docs/flux/nova-3-migration"
       ]
+    },
+    {
+      "id": "filler-words",
+      "question": "Will the transcript keep the ums and uhs, or are those removed?",
+      "acceptable": ["https://developers.deepgram.com/docs/filler-words"]
+    },
+    {
+      "id": "endpointing-by-name",
+      "question": "How does endpointing work?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/endpointing",
+        "https://developers.deepgram.com/docs/understand-endpointing-interim-results",
+        "https://developers.deepgram.com/docs/understanding-end-of-speech-detection"
+      ]
     }
   ]
 }

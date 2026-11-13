@@ -972,6 +972,13 @@ def test_live_critic_addendum_accepts_link_only_and_rejects_rep_actions():
         assert phrase in text
 
 
+def test_live_critic_link_only_exception_excludes_commitment_asks():
+    """T24d: the link-only exception never replaces the pricing/roadmap/SLA deflection card."""
+    text = " ".join(_read("live_critic_addendum.md").split())
+    assert ("This exception never applies to a pricing, discount, roadmap, release date or "
+            "SLA ask: those need the deflection card") in text
+
+
 def test_live_critic_addendum_scopes_right_question_and_caps_issues():
     text = " ".join(_read("live_critic_addendum.md").split())
     assert 'right_question: judge it ONLY against the "# Latest customer utterance"' in text

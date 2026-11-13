@@ -53,7 +53,9 @@ MAX_CHUNK_TOKENS = 400
 DEFAULT_K = 6
 # Field weights (BM25F-style): title and heading terms count more than body terms.
 TITLE_WEIGHT = 3.0
+# The heading path counts more at its last (own) heading than at its parent headings.
 HEADING_WEIGHT = 2.0
+PARENT_HEADING_WEIGHT = 1.0
 TOPIC_WEIGHT = 1.0
 BODY_WEIGHT = 1.0
 CONTEXT_WEIGHT = 0.4
@@ -118,13 +120,16 @@ QUERY_SYNONYMS: dict[str, str] = {
     "end of speech": "endpointing",
     "partial results": "interim results",
     "partial transcripts": "interim results",
-    # Word-level timing lives in the `words` array (start/end per word).
-    "timestamps": "words start end",
-    "timestamp": "words start end",
+    # Word-level timing lives in the `words` array (start/end per word). Phrases only: a bare
+    # "timestamp" also means utterance/paragraph/caption timing, so it gets no expansion.
+    "word timestamps": "words start end",
+    "word timestamp": "words start end",
     "word level": "words start end",
     "word timings": "words start end",
     "start and end time": "words start end",
-    # Deepgram STT often hears "async" as "a sync".
+    # Deepgram STT often hears "async" as "a sync". Known false positive: "run a sync job"
+    # also gains "async"; accepted, since it only adds one term to a query that still has
+    # its own words.
     "a sync": "async",
     "smart formatting": "smart format",
     "text to speech": "tts",
@@ -148,13 +153,18 @@ _FRONT_MATTER_RE = re.compile(r"\A---\s*\n.*?\n---\s*\n", re.S)
 _WORD_RE = re.compile(r"[a-z0-9]+")
 _SPEAKER_LABEL_RE = re.compile(r"^\[[^\]]*\]\s*")
 _NON_WORD_RE = re.compile(r"[^a-z0-9]+")
+# "ums and uhs": filler plurals too short for the plural rule.
+_FILLER_PLURALS = {"ums": "um", "uhs": "uh"}
 # Temp files written by DocsCache._atomic_write: 16-hex-char key + ".md.tmp" / ".failed.tmp".
 _TEMP_NAME_RE = re.compile(r"[0-9a-f]{16}\.(?:md|failed)\.tmp")
+# "um"/"uh" are not stopwords: they are content words in the docs (filler words feature), and
+# Deepgram strips them from transcripts unless `filler_words=true`, so they rarely reach a query
+# as noise.
 _STOPWORDS = frozenset(
     """a about after all also am an and any are as at be been being but by can could did do
     does doing for from get got had has have how i if in into is it its just like me my no not
     of on or our please so some such than that the their them then there these they this to
-    too um uh us use using was we were what when where which while who why will with would
+    too us use using was we were what when where which while who why will with would
     yeah yes you your okay ok hey hi actually really kind sort maybe need want know think""".split()
 )
 
@@ -262,7 +272,14 @@ def fallback_chunk(source: SourceLike) -> Chunk:
 # ---------- search ----------
 
 def _stem(word: str) -> str:
-    """Tiny suffix folding so plurals and diarize/diarization match."""
+    """Tiny suffix folding so plurals and diarize/diarization match.
+
+    Plural folding applies to words of 4 letters or more only, so 3-letter acronyms (tts, aws)
+    stay intact; the filler plurals "ums"/"uhs" are folded explicitly. No "-ing"/"-ed"
+    stripping: it merges distinct concepts (endpointing/endpoint, settings/set, meeting/meet).
+    """
+    if word in _FILLER_PLURALS:
+        return _FILLER_PLURALS[word]
     for suffix in ("ization", "izing", "ized", "izes", "ize"):
         if word.endswith(suffix) and len(word) - len(suffix) >= 4:
             return word[: -len(suffix)] + "iz"
@@ -337,9 +354,11 @@ class DocsIndex:
     @staticmethod
     def _weighted_terms(chunk: Chunk) -> Counter[str]:
         tf: Counter[str] = Counter()
+        parents, _, own = chunk.heading.rpartition(" > ")
         for text, weight in (
             (chunk.title, TITLE_WEIGHT),
-            (chunk.heading, HEADING_WEIGHT),
+            (own, HEADING_WEIGHT),
+            (parents, PARENT_HEADING_WEIGHT),
             (chunk.topic, TOPIC_WEIGHT),
             (chunk.text, BODY_WEIGHT),
         ):

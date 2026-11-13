@@ -159,6 +159,33 @@ def test_tokenize_stems_and_drops_stopwords() -> None:
     assert tokenize("class status") == ["class", "status"]
 
 
+@pytest.mark.parametrize(
+    ("word", "stem"),
+    [("keys", "key"), ("sdks", "sdk"), ("tts", "tts"), ("aws", "aws"), ("ums", "um"),
+     ("uhs", "uh"), ("endpointing", "endpointing"), ("settings", "setting")],
+)
+def test_plural_folding_spares_three_letter_words(word, stem) -> None:
+    """T24d: plurals fold from 4 letters up (acronyms like tts stay); no -ing/-ed stripping."""
+    assert tokenize(word) == [stem]
+
+
+def test_filler_words_are_searchable() -> None:
+    """'um'/'uh' are content words in the filler-words docs, not stopwords (T24d)."""
+    index = DocsIndex([
+        Chunk(url="https://d/filler", title="Filler words", text="Transcribes uh and um."),
+        Chunk(url="https://d/other", title="Smart format", text="Formats numbers and dates."),
+    ])
+    assert index.search("does it drop every um from the output", 1)[0].url == (
+        "https://d/filler")
+
+
+def test_own_heading_outweighs_parent_headings() -> None:
+    a = Chunk(url="https://d/a", title="A", heading="Keepalive > Overview", text="details")
+    b = Chunk(url="https://d/b", title="B", heading="Overview > Keepalive", text="details")
+    index = DocsIndex([a, b])
+    assert index.search("keepalive", 1)[0].url == "https://d/b"
+
+
 # ---------- startup: fetch + cache ----------
 
 def test_cold_load_fetches_docs_only_and_caches(tmp_path) -> None:

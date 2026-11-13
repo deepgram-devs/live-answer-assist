@@ -14,7 +14,9 @@ The card is shown during a live call, so review it fast and reply short.
   link clearly covers that exact ask (e.g. an SDK capability question -> the SDK feature
   matrix), with CONFIDENCE Low, is correct and passes right_question and honest_uncertainty.
   Fail links_relevant if the link is only loosely related, and fail grounded if any part of
-  the card claims the answer.
+  the card claims the answer. This exception never applies to a pricing, discount, roadmap,
+  release date or SLA ask: those need the deflection card (SAY THIS hands off to the account
+  team), so fail right_question for a link-only card there.
 - Also fail right_question when SAY THIS is empty and the latest customer utterance asks a
   question AND asks for docs or a link (e.g. "what is X, and is there a doc on it?"). A
   mixed ask needs an answer plus the link.

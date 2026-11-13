@@ -1,18 +1,31 @@
 """Offline retrieval eval: realistic customer questions -> acceptable allowlisted pages.
 
-Cases live in `tests/fixtures/retrieval_eval.json`. Each case runs through a fresh `CallSearch`
-the way a live call does: prior turns first (customer turns with word-by-word interims and a
-final search, rep turns as finished utterances), then the question with interims and the final
-search (k chunks, context from the last turns). A case is a hit if any acceptable URL is among
-the pages of the retrieved chunks (hit@k).
+Cases live in `tests/fixtures/retrieval_eval.json` (the TUNED set). Each case runs through a
+fresh `CallSearch` the way a live call does: prior turns first (customer turns with word-by-word
+interims and a final search, rep turns as finished utterances), then the question with interims
+and the final search (k chunks, context from the last turns). A case is a hit if any acceptable
+URL is among the pages of the retrieved chunks (hit@k).
+
+Case sets:
+- TUNED (`retrieval_eval.json`): search changes (synonyms, weights) were made while looking at
+  these cases, so their hit rate overstates real-world recall.
+- HELD-OUT (`retrieval_heldout.json`, `retrieval_heldout2.json`): questions written after
+  tuning and never used to tune search or to build the snapshot. Their hit rates are the honest
+  generalization numbers. They are scored only against the real docs cache: the trimmed
+  snapshot lacks most real competitors, so a held-out score on it would be meaningless.
 
 Two corpora:
 - the committed fixture snapshot (`tests/fixtures/retrieval_docs.json`: trimmed pages) plus
-  fallback chunks for every other approved source (used by tests/test_retrieval_eval.py);
-- the real docs cache (`.cache/sources/docs-v1/`, read-only) for a manual report:
+  fallback chunks for every other approved source (used by tests/test_retrieval_eval.py).
+  The fixture hit rate is OPTIMISTIC BY CONSTRUCTION: the snapshot keeps, for every tuned
+  question, its best acceptable chunks and only its top competitors, so most distractors of the
+  full docs are missing. Use it to catch regressions, not to measure recall;
+- the real docs cache (`.cache/sources/docs-v1/`, read-only) for a manual report (both sets):
 
-    .venv/bin/python -m tests.retrieval_eval            # real cache
-    .venv/bin/python -m tests.retrieval_eval --fixture  # committed snapshot
+    .venv/bin/python -m tests.retrieval_eval            # real cache: tuned + both held-out
+    .venv/bin/python -m tests.retrieval_eval --fixture  # committed snapshot: tuned only
+
+  or as opt-in tests: DG_RETRIEVAL_REAL=1 .venv/bin/python -m pytest tests/test_retrieval_eval.py
 """
 
 from __future__ import annotations
@@ -36,6 +49,8 @@ from dg_link_helper.events import TranscriptEvent
 
 REPO = Path(__file__).resolve().parent.parent
 EVAL_FILE = REPO / "tests" / "fixtures" / "retrieval_eval.json"
+HELDOUT_FILE = REPO / "tests" / "fixtures" / "retrieval_heldout.json"
+HELDOUT2_FILE = REPO / "tests" / "fixtures" / "retrieval_heldout2.json"
 SNAPSHOT_FILE = REPO / "tests" / "fixtures" / "retrieval_docs.json"
 REAL_CACHE_DIR = REPO / ".cache" / "sources"
 SOURCES_FILE = REPO / "sources.csv"
@@ -192,8 +207,11 @@ def snapshot_pages(
 
 
 def write_snapshot(path: Path = SNAPSHOT_FILE) -> int:
-    """Rebuild the committed snapshot from the real cache; returns the number of pages."""
-    pages = snapshot_pages(real_cache_index(), load_eval())
+    """Rebuild the committed snapshot from the real cache; returns the number of pages.
+
+    Built from the TUNED cases only: held-out cases must never shape the snapshot.
+    """
+    pages = snapshot_pages(real_cache_index(), load_eval(EVAL_FILE))
     payload = {
         "note": "Trimmed copies of Deepgram docs pages for the offline retrieval eval. "
                 "Regenerate with: .venv/bin/python -m tests.retrieval_eval --write-snapshot",
@@ -223,12 +241,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"no cached docs under {REAL_CACHE_DIR}; run the app once to fill the cache")
             return 1
         index = real_cache_index()
-    data = load_eval()
-    results = run_eval(index, data)
-    for r in results:
-        print(f"{'HIT ' if r.hit else 'MISS'} {r.id}: {', '.join(r.pages)}")
-    print(f"hit@{data['k']}: {sum(r.hit for r in results)}/{len(results)} "
-          f"= {hit_rate(results):.3f} ({index.page_count} pages, {len(index)} chunks)")
+    sets = [("tuned", EVAL_FILE)] + ([] if args.fixture else [
+        ("held-out", HELDOUT_FILE), ("held-out-2", HELDOUT2_FILE)])
+    for name, path in sets:
+        data = load_eval(path)
+        results = run_eval(index, data)
+        print(f"== {name} ({path.name})")
+        for r in results:
+            print(f"{'HIT ' if r.hit else 'MISS'} {r.id}: {', '.join(r.pages)}")
+        print(f"{name} hit@{data['k']}: {sum(r.hit for r in results)}/{len(results)} "
+              f"= {hit_rate(results):.3f} ({index.page_count} pages, {len(index)} chunks)")
+    if args.fixture:
+        print("held-out: not scored on the snapshot (real cache only)")
     return 0
 
 

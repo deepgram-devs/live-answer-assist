@@ -8,7 +8,7 @@
         "https://developers.deepgram.com/sdks/sdk-features",
         "https://developers.deepgram.com/developer-tools/agentic-tools",
         "https://developers.deepgram.com/guides/fundamentals/token-based-authentication",
-        "https://developers.deepgram.com/guides/fundamentals/using-custom-parameters-sdks"
+        "https://developers.deepgram.com/docs/audio-keep-alive"
       ]
     },
     "python-sdk-a-sync-mistranscribed": {
@@ -17,7 +17,7 @@
         "https://developers.deepgram.com/sdks/sdk-features",
         "https://developers.deepgram.com/developer-tools/agentic-tools",
         "https://developers.deepgram.com/guides/fundamentals/token-based-authentication",
-        "https://developers.deepgram.com/guides/fundamentals/using-custom-parameters-sdks"
+        "https://developers.deepgram.com/docs/audio-keep-alive"
       ]
     },
     "go-sdk": {
@@ -130,9 +130,9 @@
     "tts-voices": {
       "hit": true,
       "pages": [
+        "https://developers.deepgram.com/docs/livekit-integration",
         "https://developers.deepgram.com/docs/flux-tts/migrating",
         "https://developers.deepgram.com/docs/tts-models-languages-overview",
-        "https://developers.deepgram.com/docs/livekit-integration",
         "https://developers.deepgram.com/docs/deploy-tts-services"
       ]
     },
@@ -191,8 +191,8 @@
         "https://developers.deepgram.com/docs/build-a-voice-agent-python",
         "https://developers.deepgram.com/docs/build-a-voice-agent-javascript",
         "https://developers.deepgram.com/reference/manage/keys/create",
-        "https://developers.deepgram.com/docs/build-a-voice-agent-go",
-        "https://developers.deepgram.com/guides/deep-dives/safely-removing-team-members-with-active-api-keys"
+        "https://developers.deepgram.com/guides/deep-dives/safely-removing-team-members-with-active-api-keys",
+        "https://developers.deepgram.com/docs/build-a-voice-agent-go"
       ]
     },
     "short-lived-token": {
@@ -271,6 +271,27 @@
         "https://developers.deepgram.com/docs/flux/nova-3-migration",
         "https://developers.deepgram.com/docs/flux-tts/migrating",
         "https://developers.deepgram.com/docs/voice-agent-stt-models"
+      ]
+    },
+    "filler-words": {
+      "hit": true,
+      "pages": [
+        "https://developers.deepgram.com/docs/filler-words",
+        "https://developers.deepgram.com/docs/agent-keep-alive",
+        "https://developers.deepgram.com/docs/deepgram-unimrcp-plugin",
+        "https://developers.deepgram.com/guides/fundamentals/model-metadata",
+        "https://developers.deepgram.com/docs/flux-tts/context",
+        "https://developers.deepgram.com/docs/flux-tts/interrupt-handling"
+      ]
+    },
+    "endpointing-by-name": {
+      "hit": true,
+      "pages": [
+        "https://developers.deepgram.com/docs/endpointing",
+        "https://developers.deepgram.com/docs/understanding-end-of-speech-detection",
+        "https://developers.deepgram.com/docs/understand-endpointing-interim-results",
+        "https://developers.deepgram.com/docs/interim-results",
+        "https://developers.deepgram.com/docs/llm/prompting"
       ]
     }
   }

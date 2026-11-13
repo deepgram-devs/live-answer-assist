@@ -431,6 +431,11 @@ def test_synonyms_custom_vocabulary_and_pii(fixture_index) -> None:
         ("Is there a Go SDK?", ["sdk", "feature", "matrix"]),
         ("Is it async?", []),  # the docs term itself needs no expansion
         ("Can we sync the go to market plan?", []),  # "sync" / "go" alone expand to nothing
+        # T24d: a bare "timestamp(s)" (utterance, caption, paragraph timing) is not expanded.
+        ("Do the captions have timestamps?", []),
+        ("What timestamp format do utterances use?", []),
+        ("Can we get word timestamps?", ["word", "start", "end"]),
+        ("We need start and end time for every word", ["word", "start", "end"]),
     ],
 )
 def test_t24c_synonyms(query, terms) -> None:
