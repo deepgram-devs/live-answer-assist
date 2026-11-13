@@ -27,6 +27,7 @@ from typing import Any, Callable, Protocol, Sequence
 
 from dg_link_helper.engine.docs_index import Chunk, estimate_tokens, retrieval_context
 from dg_link_helper.engine.llm import LlmClient, LlmResult, complete_with_meta
+from dg_link_helper.engine.notes import is_note_chunk
 from dg_link_helper.engine.text import sanitize_text
 from dg_link_helper.events import MAX_LINKS, CardEvent, Link
 
@@ -411,7 +412,8 @@ def format_retrieved(chunks: Sequence[Chunk], budget_tokens: int) -> tuple[str, 
     """Group chunks by page as numbered `[S1]` sources, within a token budget.
 
     Chunks are taken in rank order; one that would exceed the budget is skipped. Returns the
-    text and the page URLs it contains, in order.
+    text and the page URLs it contains, in order. Internal note chunks are labeled
+    "internal note: <title>" with no URL line, and their keys are not returned as URLs.
     """
     pages: dict[str, list[Chunk]] = {}
     used = 0
@@ -428,13 +430,17 @@ def format_retrieved(chunks: Sequence[Chunk], budget_tokens: int) -> tuple[str, 
     blocks = []
     for i, (url, page_chunks) in enumerate(pages.items(), 1):
         first = page_chunks[0]
-        lines = [f"[S{i}] {first.title or url}", f"URL: {url}"]
+        if is_note_chunk(first):  # knowledge only: never show a URL the writer could copy
+            lines = [f"[S{i}] internal note: {first.title}"]
+        else:
+            lines = [f"[S{i}] {first.title or url}", f"URL: {url}"]
         if first.topic:
             lines.append(f"Topic: {first.topic}")
         for chunk in page_chunks:
             lines.append(f"## {chunk.heading}\n{chunk.text}" if chunk.heading else chunk.text)
         blocks.append("\n".join(lines))
-    return "\n\n".join(blocks), list(pages)
+    return "\n\n".join(blocks), [url for url, group in pages.items()
+                                  if not is_note_chunk(group[0])]
 
 
 def _retrieved_block(text: str) -> dict[str, Any]:
@@ -681,7 +687,9 @@ class CardPipeline:
         chunks = retriever.search(utterance, self.retrieval_k, context=context)
         text, urls = format_retrieved(chunks, self.retrieval_budget_tokens)
         result.retrieved_urls = urls
-        log.info("retrieved %d chunk(s) from %d page(s)", len(chunks), len(urls))
+        notes = sum(1 for chunk in chunks if is_note_chunk(chunk))
+        log.info("retrieved %d chunk(s) from %d page(s) + %d note(s)",
+                 len(chunks) - notes, len(urls), notes)
         return text
 
     async def _critic_reason(

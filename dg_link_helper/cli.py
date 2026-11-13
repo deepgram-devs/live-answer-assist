@@ -51,6 +51,12 @@ from dg_link_helper.engine.docs_index import (  # noqa: E402
 )
 from dg_link_helper.engine.guards import check_card  # noqa: E402
 from dg_link_helper.engine.llm import AnthropicLlm  # noqa: E402
+from dg_link_helper.engine.notes import (  # noqa: E402
+    LoadedNotes,
+    NoteCappedRetriever,
+    load_notes,
+    with_notes,
+)
 from dg_link_helper.engine.search import CallSearch  # noqa: E402
 from dg_link_helper.engine.sources import Allowlist, SourcesError, load_sources  # noqa: E402
 from dg_link_helper.engine.stt import DEFAULT_MODEL as DEFAULT_STT_MODEL  # noqa: E402
@@ -130,6 +136,10 @@ def build_parser() -> argparse.ArgumentParser:
                              f"default: {DEFAULT_PROFILE})")
     parser.add_argument("--sources", metavar="PATH", type=Path, default=None,
                         help="approved sources CSV (default: the profile's sources)")
+    parser.add_argument("--notes-dir", metavar="PATH", type=Path, default=None,
+                        help="internal notes folder (e.g. a Notion Markdown export) used as "
+                             "knowledge for answers, never linked (default: the profile's "
+                             "notes_dir, else off)")
     parser.add_argument("--audience", choices=AUDIENCES, default=None,
                         help="reader of the card; uses prompts/audience_<NAME>.md instead of "
                              "the profile's audience prompt (default: from the profile)")
@@ -192,6 +202,8 @@ def apply_profile(
     settings = profile.settings
     if args.sources is None:
         args.sources = profile.sources
+    if args.notes_dir is None:
+        args.notes_dir = profile.notes_dir
     # --audience picks prompts/audience_<NAME>.md; otherwise the profile's audience prompt.
     args.audience_file = None if args.audience is not None else profile.audience_prompt
     if args.cache_ttl is None:
@@ -280,6 +292,14 @@ def _knowledge_status(docs: LoadedDocs) -> str:
     )
 
 
+def _notes_status(notes: LoadedNotes) -> str:
+    skipped = f", {len(notes.skipped)} skipped (see log)" if notes.skipped else ""
+    return (
+        f"internal notes: {notes.files} file(s), {len(notes.chunks)} chunks{skipped}; "
+        "used for answers, never linked"
+    )
+
+
 def _timeout_status(docs: LoadedDocs, deadline_s: float) -> str | None:
     timed_out = list(docs.statuses.values()).count(DOC_FETCH_TIMEOUT)
     if not timed_out:
@@ -362,7 +382,14 @@ async def run(
         timeout_line = _timeout_status(docs, args.fetch_deadline)
         if timeout_line:
             display.status(timeout_line)
-        search = CallSearch(docs.index)
+        index = docs.index
+        if args.notes_dir is not None:
+            notes = await asyncio.to_thread(load_notes, args.notes_dir)
+            display.status(_notes_status(notes))
+            index = await asyncio.to_thread(with_notes, index, notes.chunks)
+        search = CallSearch(index)
+        # With notes on, at most 2 retrieved chunks are notes, so docs are never crowded out.
+        retriever = NoteCappedRetriever(search) if args.notes_dir is not None else search
         toc = build_toc(sources)  # every approved page, in the prompt-cached block
         log.info(
             "table of contents: %d pages, ~%d tokens", toc_page_count(toc), estimate_tokens(toc)
@@ -372,7 +399,7 @@ async def run(
             llm,
             knowledge_text=toc,
             prompts=prompts,
-            retriever=search,
+            retriever=retriever,
             checker=lambda say, links: check_card(say, links, allowlist),
             writer_model=args.writer_model,
             critic_model=args.critic_model,
@@ -420,6 +447,9 @@ def main(argv: list[str] | None = None) -> int:
         apply_profile(args, load_profile(args.profile, default_profiles_dir()), os.environ)
     except ProfileError as exc:
         _error(exc, {}, False)
+        return EXIT_USAGE
+    if args.notes_dir is not None and not Path(args.notes_dir).is_dir():
+        print(f"{PROG}: error: notes directory not found: {args.notes_dir}", file=sys.stderr)
         return EXIT_USAGE
     try:
         keys = read_keys(os.environ)

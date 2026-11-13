@@ -19,7 +19,9 @@ PROFILE_FILE = "profile.toml"
 DEFAULT_PROFILE = "appeng"
 # Thinking is disabled for writer/critic, which the API allows only at effort "high" or below.
 EFFORT_LEVELS = ("low", "medium", "high")
-TOP_LEVEL_KEYS = frozenset({"description", "audience_prompt", "sources", "settings"})
+TOP_LEVEL_KEYS = frozenset(
+    {"description", "audience_prompt", "sources", "notes_dir", "settings"}
+)
 REQUIRED_KEYS = ("description", "audience_prompt", "sources")
 STRING_SETTINGS = frozenset({"writer_model", "critic_model"})
 CHOICE_SETTINGS = {
@@ -46,6 +48,8 @@ class Profile:
     audience_prompt: Path
     sources: Path
     settings: dict[str, Any] = field(default_factory=dict)
+    # Optional internal notes folder (knowledge only, never linked); None = feature off.
+    notes_dir: Path | None = None
 
 
 def default_profiles_dir() -> Path:
@@ -110,6 +114,15 @@ def _existing_file(profile_dir: Path, key: str, value: str, where: str) -> Path:
     return path
 
 
+def _notes_dir(profile_dir: Path, value: Any, where: str) -> Path | None:
+    """Resolve the optional notes_dir; existence is checked when the CLI starts."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ProfileError(f"{where}: notes_dir must be a non-empty string")
+    return (profile_dir / value.strip()).resolve()
+
+
 def parse_profile(name: str, profile_dir: Path, data: dict[str, Any]) -> Profile:
     """Validate a profile.toml mapping; raise ProfileError on unknown keys, bad values or a
     missing audience_prompt / sources file."""
@@ -130,6 +143,7 @@ def parse_profile(name: str, profile_dir: Path, data: dict[str, Any]) -> Profile
                                        where),
         sources=_existing_file(profile_dir, "sources", data["sources"], where),
         settings=checked,
+        notes_dir=_notes_dir(profile_dir, data.get("notes_dir"), where),
     )
 
 

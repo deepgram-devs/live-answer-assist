@@ -179,6 +179,8 @@ substring).
 dg-link-helper --replay call.wav | --live | --list-devices | --list-profiles
   --profile NAME           role profile from profiles/NAME/ (default: appeng)
   --sources PATH           approved sources CSV (default: the profile's sources)
+  --notes-dir PATH         internal notes folder, knowledge only, never linked
+                           (default: the profile's notes_dir, else off; see Internal notes)
   --audience appeng|sales  use prompts/audience_NAME.md (default: the profile's audience prompt)
   --mic-device NAME|IDX    rep microphone (default: system default input)
   --system-device NAME|IDX customer/system audio (default: first "BlackHole" device)
@@ -226,6 +228,7 @@ A profile bundles the settings for one role (Applied Engineering, sales, CS, ...
 description = "Applied Engineering: technical answers and docs links"
 audience_prompt = "../../prompts/audience_appeng.md"   # relative to the profile directory
 sources = "../../sources.csv"                          # relative to the profile directory
+notes_dir = "../../notes"   # optional internal notes folder (see Internal notes); default off
 
 [settings]                # optional; every key is optional
 writer_model = "claude-haiku-5-5"
@@ -271,6 +274,50 @@ short and specific to the role: at most 50 terms of up to 60 characters, duplica
 Keyterm prompting works only with Nova-3: with another `--model` the terms are ignored (with a
 warning). The `appeng` profile ships: async, SDK, WebSocket, diarization, multichannel, keyterm,
 redaction, smart format, Nova-3, Aura, Flux, endpointing, utterance end. `sales` ships none.
+
+### Internal notes (Notion)
+
+Internal knowledge, such as Notion pages exported as Markdown, can inform answers. It is
+**knowledge only: it is never linked on a card.** Off by default.
+
+1. In Notion, open the page (or teamspace) to share, then **⋯ → Export**, format
+   **Markdown & CSV**, and turn on **Include subpages** if you want them. Unzip the download.
+2. Put the folder in `notes/` at the repo root (or `.notes/`). Both are in `.gitignore`, so
+   internal content never gets committed. Any other folder outside the repo also works.
+3. Point the tool at it with `--notes-dir notes`, or set `notes_dir = "../../notes"` in the
+   profile's `profile.toml` (relative to the profile directory). The flag wins over the profile.
+
+```sh
+.venv/bin/dg-link-helper --live --notes-dir notes
+```
+
+Every `.md` file (nested folders too) is read at startup. Notion's ` <32-hex id>` suffix is
+stripped from file names to get each note's title, and each note is split into heading-based
+chunks that share the docs search. At most 2 of the chunks retrieved for a question are notes,
+so notes never crowd out the docs. Only `.md` files are used (CSV databases and images are
+ignored), as are hidden files and symlinks; bytes that aren't valid UTF-8 are replaced, and a
+file that can't be read is skipped. Size caps: at most 500 files, 200 KB per file and 2,000
+chunks in total. Skipped files are counted (with reasons) in a warning and in the startup line;
+their paths, which may contain customer names, are logged only at debug level (`-vv`). A missing
+notes folder stops with an error (exit code 2).
+
+**Never linked.** Before any note reaches the LLM, every URL in it (Notion links, links to other
+pages, email addresses, any `scheme://` (also percent-encoded or defanged like `hxxps://` and
+`[.]` or Unicode look-alike dots), `tel:`/`data:`/`javascript:` URIs, `www.`, IPv4 and
+bracketed IPv6 addresses, `localhost` and any `name.tld` host, with or without a path) is
+replaced with `[internal link]`. Any unbroken run of more than 2,048 characters with no
+whitespace (a base64 blob, minified JSON) is replaced as a whole. Kept as text: the public
+Deepgram hosts (`deepgram.com`, `developers.deepgram.com`, `api.deepgram.com`,
+`console.deepgram.com`) without a path, and file or library names with a common extension
+(`audio.wav`, `Node.js`). Notes show up in the retrieved block as `internal note: <title>` with no URL.
+The URL allowlist still drops any card whose link is not exactly an approved source, so a note's
+URL can't reach a card even if the model invented one. The prompts also tell the writer and critic
+that a card must not reveal internal-only details (internal tool names, people, customer names,
+deal details, unreleased plans).
+
+**Privacy.** The text of the notes that match a question is sent to the LLM (Anthropic) with each
+card request, like the docs. Only use notes you are allowed to send there, and keep them out of
+git.
 
 ### List audio devices
 
@@ -364,6 +411,8 @@ The prompts ask for safe answers, and the code enforces it:
 - **Commitment guard.** A deterministic check drops any card whose answer text promises
   pricing/discounts, roadmap/release dates, or SLAs/uptime guarantees. It fails closed: when in
   doubt, no card.
+- **Internal notes are never linked.** URLs in notes are replaced before the LLM sees them, and
+  the allowlist would drop a notes URL anyway (see Internal notes).
 - **Critic.** One fast review pass per card. If the critic rejects the card, errors, times out or
   returns invalid JSON, nothing is shown.
 - **No card is better than a bad card.** Small talk and statements that need no answer produce no
@@ -418,6 +467,7 @@ dg_link_helper/
     docs_index.py      docs pages → cached Markdown → heading chunks → BM25 search
     search.py          per-call search: interim narrowing + call topic carryover
     toc.py             table of contents of every approved page (prompt-cached)
+    notes.py           internal notes (Notion Markdown export): chunks for search, never linked
     answer.py          writer + critic
     guards.py          URL allowlist, commitment guard
     llm.py             thin LLM interface (Anthropic in production, fakes in tests)

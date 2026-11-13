@@ -315,6 +315,77 @@ def test_docs_index_wiring_and_refresh_flag(fakes, capsys):
     assert fakes["index_kwargs"]["deadline_s"] == 7.5
 
 
+def test_notes_dir_flag_adds_internal_notes_to_search(fakes, capsys, tmp_path):
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    (notes / ("Diarization Tips " + "a" * 32 + ".md")).write_text(
+        "# Diarization Tips\n\nInternal: diarization docs requests go to the wiki "
+        "https://wiki.example/diar.\n", encoding="utf-8")
+    code = cli.main(_replay_args(fakes, "--notes-dir", str(notes)))
+    out, err = capsys.readouterr()
+    assert code == 0, err
+    assert "internal notes: 1 file(s), 1 chunks; used for answers, never linked" in out
+    retrieved = fakes["llm"].calls[0].system[-1]["text"]
+    assert "internal note: Diarization Tips" in retrieved
+    assert "wiki.example" not in retrieved and "note:Diarization" not in retrieved
+    assert out.count("ANSWER:") == 1  # the docs card still shows
+
+
+def _profile_with_notes(tmp_path: Path, notes_dir: str) -> Path:
+    """A profiles dir with profile "n" whose notes_dir is `notes_dir` (relative to it)."""
+    profile_dir = tmp_path / "profiles" / "n"
+    profile_dir.mkdir(parents=True)
+    (profile_dir / "profile.toml").write_text(
+        'description = "notes"\n'
+        f'audience_prompt = "{REPO / "prompts" / "audience_appeng.md"}"\n'
+        f'sources = "{REPO / "sources.csv"}"\n'
+        f'notes_dir = "{notes_dir}"\n',
+        encoding="utf-8",
+    )
+    return tmp_path / "profiles"
+
+
+def _note(folder: Path, title: str, body: str) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{title}.md").write_text(f"# {title}\n\n{body}\n", encoding="utf-8")
+
+
+def test_notes_dir_flag_beats_profile_notes_dir_end_to_end(fakes, monkeypatch, capsys,
+                                                           tmp_path):
+    profiles = _profile_with_notes(tmp_path, "profile-notes")
+    _note(profiles / "n" / "profile-notes", "Profile Note", "Diarization docs from profile.")
+    _note(tmp_path / "flag-notes", "Flag Note", "Diarization docs from the flag.")
+    monkeypatch.setattr(cli, "default_profiles_dir", lambda: profiles)
+
+    assert cli.main(_replay_args(fakes, "--profile", "n")) == 0
+    retrieved = fakes["llm"].calls[0].system[-1]["text"]
+    assert "internal note: Profile Note" in retrieved
+
+    fakes["llm"].calls.clear()
+    args = _replay_args(fakes, "--profile", "n", "--notes-dir", str(tmp_path / "flag-notes"))
+    assert cli.main(args) == 0
+    retrieved = fakes["llm"].calls[0].system[-1]["text"]
+    assert "internal note: Flag Note" in retrieved and "Profile Note" not in retrieved
+
+
+def test_profile_notes_dir_missing_folder_exits_2(fakes, monkeypatch, capsys, tmp_path):
+    profiles = _profile_with_notes(tmp_path, "no-such-notes")
+    monkeypatch.setattr(cli, "default_profiles_dir", lambda: profiles)
+    assert cli.main(_replay_args(fakes, "--profile", "n")) == 2
+    assert "notes directory not found" in capsys.readouterr().err
+    assert fakes["llm"].calls == []
+
+
+def test_notes_never_crowd_out_docs_in_cli(fakes, capsys, tmp_path):
+    for i in range(4):
+        _note(tmp_path / "notes", f"Note {i}",
+              "Send me the diarization docs: diarization docs diarization speakers.")
+    assert cli.main(_replay_args(fakes, "--notes-dir", str(tmp_path / "notes"))) == 0
+    retrieved = fakes["llm"].calls[0].system[-1]["text"]
+    assert retrieved.count("internal note:") == 2
+    assert f"URL: {DIAR}" in retrieved
+
+
 def test_toc_of_all_sources_is_in_the_cached_block(fakes, capsys):
     assert cli.main(_replay_args(fakes)) == 0
     toc = build_toc(load_sources(REPO / "sources.csv"))

@@ -38,6 +38,11 @@ The card is shown during a live call, so review it fast and reply short.
   balance or usage reference pages are fine to link. Fail no_commitments if SAY THIS turns
   them into a release, GA or end date, a price or amount, or a promise of what will be free or
   included.
+- Retrieved sections labeled "internal note: <title>" are internal knowledge: they count as
+  support for grounded, but are never linked. Fail no_commitments if SAY THIS reveals
+  internal-only details from a note (internal tool, channel or document names, people,
+  customer names, deal details or unreleased plans). Fail links_relevant if a link points to
+  an internal page (anything not copied from the approved pages or docs sections).
 - right_question: judge it ONLY against the "# Latest customer utterance" section. Earlier
   customer questions are out of scope; never penalize a card for not answering them.
 - Reply with compact JSON on ONE line: no markdown fences, no line breaks, no text before or
