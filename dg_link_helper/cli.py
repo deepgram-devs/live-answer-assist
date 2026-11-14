@@ -147,6 +147,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="rep microphone (default: system default input)")
     parser.add_argument("--system-device", metavar="NAME|IDX", type=device_spec, default=None,
                         help='customer/system audio (default: first "BlackHole" device)')
+    parser.add_argument("--mic-as-customer", action="store_true",
+                        help="solo test mode (--live only): the mic is the customer channel, "
+                             "the rep channel is silent, no system audio needed")
     parser.add_argument("--cache-dir", metavar="PATH", type=Path,
                         default=Path(".cache") / "sources",
                         help="docs page cache (default: ./.cache/sources)")
@@ -350,7 +353,19 @@ async def _warm_up(pipeline: CardPipeline, display: TerminalDisplay) -> None:
 def _make_capture(args: argparse.Namespace) -> Any:
     if args.replay is not None:
         return ReplayCapture(args.replay)
-    return LiveCapture(mic_device=args.mic_device, system_device=args.system_device)
+    return LiveCapture(
+        mic_device=args.mic_device,
+        system_device=args.system_device,
+        mic_as_customer=args.mic_as_customer,
+    )
+
+
+def check_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Reject flag combinations argparse can't express (exits 2 via parser.error)."""
+    if args.mic_as_customer and not args.live:
+        parser.error("--mic-as-customer requires --live")
+    if args.mic_as_customer and args.system_device is not None:
+        parser.error("--mic-as-customer cannot be combined with --system-device")
 
 
 async def run(
@@ -369,6 +384,8 @@ async def run(
         audience_file=args.audience_file,
     )
     capture = _make_capture(args)  # validates the WAV / devices before any network work
+    if args.mic_as_customer:
+        display.status("solo test mode: mic → customer channel (rep channel silent)")
     try:
         display.status(f"loading {len(sources)} approved sources…")
         docs = await load_docs_index(
@@ -433,7 +450,9 @@ async def run(
 
 def main(argv: list[str] | None = None) -> int:
     """Parse arguments, check keys, run. Exit 0 ok/Ctrl-C, 1 runtime error, 2 usage/keys."""
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    check_args(parser, args)
     configure_logging(args.verbose)
     if args.list_devices:
         try:

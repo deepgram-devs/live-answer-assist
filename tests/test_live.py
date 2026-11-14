@@ -295,6 +295,79 @@ def test_list_input_devices_skips_output_only() -> None:
     ]
 
 
+async def start_solo(capture: LiveCapture) -> tuple[Any, asyncio.Future, FakeStream]:
+    """Start chunks() in solo mode and return (iterator, first chunk future, the mic stream)."""
+    agen = capture.chunks()
+    first = asyncio.ensure_future(agen.__anext__())
+    for _ in range(5):
+        await asyncio.sleep(0)
+    (mic,) = capture._sd.streams
+    return agen, first, mic
+
+
+def test_mic_as_customer_needs_no_system_device() -> None:
+    fake = FakeSoundDevice([{"name": "MacBook Pro Microphone", "max_input_channels": 1}])
+    capture = make_capture(fake, mic_as_customer=True)
+    assert capture.system_device is None
+    assert capture.channels == 2
+
+
+def test_mic_as_customer_rejects_system_device() -> None:
+    with pytest.raises(ValueError, match="system device"):
+        make_capture(FakeSoundDevice(), mic_as_customer=True, system_device="BlackHole")
+
+
+def test_mic_as_customer_routes_mic_to_customer_channel() -> None:
+    async def run() -> tuple[list[bytes], FakeStream]:
+        capture = make_capture(FakeSoundDevice(), mic_as_customer=True, mic_device="USB")
+        agen, first, mic = await start_solo(capture)
+        assert mic.kwargs["device"] == 3 and mic.kwargs["channels"] == 1
+        assert mic.kwargs["blocksize"] == FRAMES
+        mic.feed([i + 1 for i in range(FRAMES)])
+        chunks = [await next_chunk(first)]
+        mic.feed([7] * FRAMES)
+        chunks.append(await asyncio.wait_for(agen.__anext__(), 1.0))
+        capture.close()
+        await agen.aclose()
+        return chunks, mic
+
+    chunks, mic = asyncio.run(run())
+    first = unpack(chunks[0])
+    assert len(first) == FRAMES * 2
+    assert set(first[0::2]) == {0}  # rep channel is silence
+    assert first[1::2] == tuple(i + 1 for i in range(FRAMES))
+    assert set(unpack(chunks[1])[1::2]) == {7}
+    assert mic.started and mic.stopped and mic.closed
+
+
+def test_mic_as_customer_default_mic_and_no_runaway_silence() -> None:
+    async def run() -> tuple[int, bool, bool]:
+        capture = make_capture(FakeSoundDevice(), mic_as_customer=True, max_lag_ms=0)
+        agen, first, mic = await start_solo(capture)
+        assert mic.kwargs["device"] is None
+        for _ in range(5):
+            await asyncio.sleep(0)
+        idle = not first.done()  # no mic data: nothing is emitted
+        mic.feed([5] * FRAMES * 3)
+        count = 0
+        await next_chunk(first)
+        count += 1
+        while True:
+            try:
+                await asyncio.wait_for(agen.__anext__(), 0.05)
+            except asyncio.TimeoutError:
+                break
+            count += 1
+        capture.close()
+        await agen.aclose()
+        return count, idle, mic.closed
+
+    count, idle, closed = asyncio.run(run())
+    assert idle
+    assert count == 3  # exactly the chunks the mic delivered
+    assert closed
+
+
 def test_helpers() -> None:
     stereo = struct.pack("<4h", -100, 100, 32767, 32767)
     assert unpack(downmix_stereo(stereo)) == (0, 32767)

@@ -7,6 +7,9 @@ them to the asyncio loop with ``call_soon_threadsafe``; pairing and interleaving
 
 If one side lags the other by more than ``max_lag_ms`` (clock drift, underrun, dead device), the
 lagging side is padded with silence so neither speaker's channel ever blocks the other.
+
+Solo test mode (``mic_as_customer=True``) opens only the mic, routed to the customer channel; the
+rep channel is silence and customer audio alone paces the output. No system device is needed.
 """
 
 from __future__ import annotations
@@ -98,9 +101,13 @@ class LiveCapture:
         chunk_ms: int = 100,
         max_lag_ms: int = 200,
         sd_module: Any = None,
+        mic_as_customer: bool = False,
     ) -> None:
         if chunk_ms <= 0:
             raise ValueError(f"chunk_ms must be positive, got {chunk_ms}")
+        if mic_as_customer and system_device is not None:
+            raise ValueError("mic_as_customer does not use a system device")
+        self.mic_as_customer = mic_as_customer
         self._sd = sd_module if sd_module is not None else _load_sounddevice()
         self.sample_rate = sample_rate
         self.chunk_ms = chunk_ms
@@ -111,8 +118,11 @@ class LiveCapture:
         self.mic_device = (
             None if mic_device is None else _resolve_device(devices, mic_device, "mic")
         )
-        self.system_device = self._resolve_system(devices, system_device)
-        self._system_channels = min(2, self.system_device[2])
+        self.system_device: tuple[int, str, int] | None = None
+        self._system_channels = 1
+        if not mic_as_customer:
+            self.system_device = self._resolve_system(devices, system_device)
+            self._system_channels = min(2, self.system_device[2])
         self._buffers = {REP_CHANNEL: bytearray(), CUSTOMER_CHANNEL: bytearray()}
         self._streams: list[Any] = []
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -157,11 +167,15 @@ class LiveCapture:
             self._wakeup.set()
 
     def _open_streams(self) -> None:
-        """Open and start the mic and system-audio input streams."""
-        specs = [
-            (REP_CHANNEL, None if self.mic_device is None else self.mic_device[0], 1),
-            (CUSTOMER_CHANNEL, self.system_device[0], self._system_channels),
-        ]
+        """Open and start the input streams (mic + system audio, or only the mic in solo mode)."""
+        mic = None if self.mic_device is None else self.mic_device[0]
+        if self.system_device is None:
+            specs = [(CUSTOMER_CHANNEL, mic, 1)]
+        else:
+            specs = [
+                (REP_CHANNEL, mic, 1),
+                (CUSTOMER_CHANNEL, self.system_device[0], self._system_channels),
+            ]
         for channel, device, n_channels in specs:
             stream = self._sd.RawInputStream(
                 samplerate=self.sample_rate,
@@ -185,7 +199,10 @@ class LiveCapture:
         """Return the next stereo chunk if both sides are ready or one side lags too far."""
         rep = len(self._buffers[REP_CHANNEL])
         cust = len(self._buffers[CUSTOMER_CHANNEL])
-        ready = rep >= self._chunk_bytes and cust >= self._chunk_bytes
+        if self.mic_as_customer:  # only the customer side is live; the rep side is silence
+            ready = cust >= self._chunk_bytes
+        else:
+            ready = rep >= self._chunk_bytes and cust >= self._chunk_bytes
         lagging = max(rep, cust) >= self._chunk_bytes + self._lag_bytes
         if not (ready or lagging):
             return None

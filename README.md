@@ -184,6 +184,7 @@ dg-link-helper --replay call.wav | --live | --list-devices | --list-profiles
   --audience appeng|sales  use prompts/audience_NAME.md (default: the profile's audience prompt)
   --mic-device NAME|IDX    rep microphone (default: system default input)
   --system-device NAME|IDX customer/system audio (default: first "BlackHole" device)
+  --mic-as-customer        solo test mode (--live only): mic is the customer channel
   --cache-dir PATH         docs page cache (default: ./.cache/sources)
   --refresh-sources        refetch every docs page instead of using the cache
   --fetch-deadline SECONDS stop fetching docs pages after this long at startup
@@ -206,6 +207,18 @@ call and stop it with Ctrl-C.
 .venv/bin/dg-link-helper --live --mic-device "MacBook Pro Microphone" --system-device "BlackHole"
 .venv/bin/dg-link-helper --live --profile sales -v
 ```
+
+### Testing solo
+
+To try it alone, without a customer or BlackHole, speak questions into your own mic:
+
+```sh
+.venv/bin/dg-link-helper --live --mic-as-customer
+```
+
+Your mic (the default input, or `--mic-device`) is sent as the customer channel and the rep channel is
+silent, so every question you ask can produce a card. It can't be combined with `--system-device`
+or `--replay`.
 
 ### Replay a recording (no live call needed)
 

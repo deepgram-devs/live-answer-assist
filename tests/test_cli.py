@@ -106,6 +106,24 @@ def test_device_specs_digit_to_int():
     assert cli.device_spec("MacBook Pro Microphone") == "MacBook Pro Microphone"
 
 
+@pytest.mark.parametrize("argv, message", [
+    (["--live", "--mic-as-customer", "--system-device", "BlackHole"], "--system-device"),
+    (["--replay", "x.wav", "--mic-as-customer"], "requires --live"),
+    (["--list-devices", "--mic-as-customer"], "requires --live"),
+])
+def test_mic_as_customer_invalid_combinations_exit_2(argv, message, capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(argv)
+    assert exc.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+def test_mic_as_customer_parses_with_live_and_mic_device():
+    args = cli.build_parser().parse_args(["--live", "--mic-as-customer", "--mic-device", "USB"])
+    assert args.mic_as_customer and args.mic_device == "USB"
+    assert cli.build_parser().parse_args(["--live"]).mic_as_customer is False
+
+
 def test_audience_choices():
     assert cli.build_parser().parse_args(["--live", "--audience", "sales"]).audience == "sales"
     with pytest.raises(SystemExit):
@@ -602,6 +620,60 @@ def test_unapproved_link_gives_no_card(fakes, capsys):
     assert cli.main(_replay_args(fakes)) == 0
     out = capsys.readouterr().out
     assert "ANSWER" not in out and "evil" not in out
+
+
+def test_live_mic_as_customer_wires_capture_and_prints_status(fakes, monkeypatch, capsys):
+    made: list[dict[str, Any]] = []
+
+    class FakeLiveCapture:
+        sample_rate = 16000
+        channels = 2
+
+        def __init__(self, **kwargs: Any) -> None:
+            made.append(kwargs)
+
+        async def chunks(self):
+            yield bytes(4 * 1600)
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(cli, "LiveCapture", FakeLiveCapture)
+    argv = ["--live", "--mic-as-customer", "--sources", str(REPO / "sources.csv"),
+            "--cache-dir", str(fakes["cache"]), "--no-warmup"]
+    code = cli.main(argv)
+    out, err = capsys.readouterr()
+    assert code == 0, err
+    assert made == [{"mic_device": None, "system_device": None, "mic_as_customer": True}]
+    assert out.count("solo test mode: mic → customer channel") == 1
+    assert out.count("ANSWER:") == 1
+    assert out.rstrip().endswith("capture ended")
+
+
+def test_live_default_wiring_is_not_solo(fakes, monkeypatch, capsys):
+    made: list[dict[str, Any]] = []
+
+    class FakeLiveCapture:
+        sample_rate = 16000
+        channels = 2
+
+        def __init__(self, **kwargs: Any) -> None:
+            made.append(kwargs)
+
+        async def chunks(self):
+            yield bytes(4 * 1600)
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(cli, "LiveCapture", FakeLiveCapture)
+    argv = ["--live", "--system-device", "BlackHole", "--sources", str(REPO / "sources.csv"),
+            "--cache-dir", str(fakes["cache"]), "--no-warmup"]
+    code = cli.main(argv)
+    out, err = capsys.readouterr()
+    assert code == 0, err
+    assert made == [{"mic_device": None, "system_device": "BlackHole", "mic_as_customer": False}]
+    assert "solo test mode" not in out
 
 
 def test_keyboard_interrupt_exits_0_and_closes_capture(fakes, capsys):
