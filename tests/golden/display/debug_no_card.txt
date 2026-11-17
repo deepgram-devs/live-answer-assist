@@ -1,0 +1,7 @@
+┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
+DEBUG — draft, not approved
+Q: Thanks, have a great weekend!
+Draft: (none)
+score — / threshold 8 · critic passes: —
+Outcome: no_card (no_card)
+writer 640ms · total 641.2ms

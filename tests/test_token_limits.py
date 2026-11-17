@@ -30,7 +30,7 @@ def test_default_output_limits_are_400() -> None:
     assert [c.max_tokens for c in llm.calls] == [400, 400]
 
 
-def test_critic_max_tokens_at_default_limit_still_drops_card() -> None:
+def test_critic_max_tokens_at_default_limit_still_gives_redirect() -> None:
     llm = FakeLlm(responses=[CARD_TEXT, LlmResult(text=critic_json(), stop_reason="max_tokens")])
     result = asyncio.run(_pipeline(llm).run(CONVO, UTTERANCE))
     assert is_redirect(result.card)

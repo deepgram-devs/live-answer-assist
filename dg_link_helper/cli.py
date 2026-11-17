@@ -33,8 +33,10 @@ from dg_link_helper.engine.answer import (  # noqa: E402
     DEFAULT_AUDIENCE,
     DEFAULT_CACHE_TTL,
     DEFAULT_EFFORT,
+    DEFAULT_MIN_SCORE,
     DEFAULT_MODEL,
     CardPipeline,
+    check_min_score,
     load_prompts,
 )
 from dg_link_helper.engine.core import Core  # noqa: E402
@@ -80,6 +82,10 @@ PROGRESS_FIRST_S = 2.0
 PROGRESS_EVERY_S = 5.0
 
 log = logging.getLogger("dg_link_helper.cli")
+
+
+class SettingError(ValueError):
+    """A flag or env var value is invalid (exit 2 with a one-line message naming the source)."""
 
 
 class MissingKeysError(RuntimeError):
@@ -170,6 +176,12 @@ def build_parser() -> argparse.ArgumentParser:
                         help="prompt cache lifetime; 1h costs more per cache write but survives "
                              "long gaps between questions "
                              f"(default: profile setting, else {DEFAULT_CACHE_TTL})")
+    parser.add_argument("--debug", action="store_true",
+                        help="testing only: also show each draft card (not approved) with its "
+                             "critic score, threshold and outcome")
+    parser.add_argument("--min-score", metavar="N", default=None,
+                        help="critic score a card needs, 1-10 (default: env MIN_CRITIC_SCORE, "
+                             f"else profile setting, else {DEFAULT_MIN_SCORE})")
     parser.add_argument("-v", "--verbose", action="count", default=0,
                         help="log per-card timings and pipeline decisions; -vv also logs "
                              "raw writer/critic output")
@@ -196,6 +208,28 @@ def _env_effort(environ: Mapping[str, str], name: str, fallback: str = DEFAULT_E
         log.warning("%s must be one of %s; using %s", name, ", ".join(EFFORT_LEVELS), fallback)
         return fallback
     return value
+
+
+def _score(value: Any, source: str, shown: str = "") -> int:
+    """Parse a 1-10 integer critic threshold; SettingError naming `source` otherwise."""
+    try:
+        return check_min_score(int(str(value).strip()))
+    except ValueError:
+        raise SettingError(f"{source} must be an integer from 1 to 10{shown}") from None
+
+
+def resolve_min_score(
+    flag: str | None, environ: Mapping[str, str], profile_value: int | None
+) -> int:
+    """Critic threshold: --min-score > env MIN_CRITIC_SCORE > profile min_score > 8."""
+    if flag is not None:
+        return _score(flag, "--min-score", f" (got {flag!r})")
+    env = environ.get("MIN_CRITIC_SCORE", "").strip()
+    if env:
+        return _score(env, "MIN_CRITIC_SCORE")  # never echo env values
+    if profile_value is not None:
+        return _score(profile_value, "profile setting min_score")
+    return DEFAULT_MIN_SCORE
 
 
 def apply_profile(
@@ -227,6 +261,7 @@ def apply_profile(
     args.critic_effort = _env_effort(
         environ, "CRITIC_EFFORT", settings.get("critic_effort", DEFAULT_EFFORT)
     )
+    args.min_score = resolve_min_score(args.min_score, environ, settings.get("min_score"))
     return args
 
 
@@ -425,10 +460,16 @@ async def run(
             critic_effort=args.critic_effort,
             cache_ttl=args.cache_ttl,
             routing=args.routing,
+            min_score=args.min_score,
+            debug=args.debug,
         )
         if not args.no_warmup:
             await _warm_up(pipeline, display)
-        core = Core(pipeline, observer=search.observe)
+        core = Core(pipeline, observer=search.observe, debug=args.debug)
+        if args.debug:
+            display.status(
+                f"debug mode: drafts shown, not approved (min score {args.min_score})"
+            )
         stt = DeepgramStt(
             api_key=keys["DEEPGRAM_API_KEY"],
             sample_rate=capture.sample_rate,
@@ -440,8 +481,8 @@ async def run(
         display.status(f"{source} (Ctrl-C to stop)")
         async with contextlib.aclosing(stt.stream(capture.chunks())) as transcripts:
             async with contextlib.aclosing(core.run(transcripts)) as cards:
-                async for card in cards:
-                    display.show(card)
+                async for event in cards:
+                    display.show(event)  # a card, or a DebugEvent with --debug
     except asyncio.CancelledError:  # Ctrl-C: shutdown may still wait on network/threads
         display.status("stopping…")
         raise
@@ -466,7 +507,7 @@ def main(argv: list[str] | None = None) -> int:
         return list_profiles(default_profiles_dir())
     try:
         apply_profile(args, load_profile(args.profile, default_profiles_dir()), os.environ)
-    except ProfileError as exc:
+    except (ProfileError, SettingError) as exc:
         _error(exc, {}, False)
         return EXIT_USAGE
     if args.notes_dir is not None and not Path(args.notes_dir).is_dir():

@@ -193,6 +193,9 @@ dg-link-helper --replay call.wav | --live | --list-devices | --list-profiles
   --model NAME             Deepgram model (default: nova-3)
   --no-warmup              skip the startup writer + critic call that fills the prompt cache
   --cache-ttl 5m|1h        prompt cache lifetime (default: profile setting, else 5m)
+  --debug                  testing only: also show each draft (not approved) with its score
+  --min-score N            critic score a card needs, 1-10 (default: env MIN_CRITIC_SCORE,
+                           else profile min_score, else 8)
   -v/--verbose             log per-card timings and pipeline decisions
   -vv                      also log raw writer/critic output (DEBUG)
 ```

@@ -128,7 +128,7 @@ def test_small_talk_gives_no_card(checker):
     assert _run(_llm("NO_CARD"), checker, _fixture("sample_3.txt")) == []
 
 
-def test_pricing_promise_gives_no_card(checker):
+def test_pricing_promise_gives_redirect(checker):
     assert redirects_only(_run(_llm(_card(PROMISE)), checker, _fixture("sample_2.txt")))
 
 
@@ -140,11 +140,11 @@ def test_pricing_deflection_gives_card_without_numbers(checker):
         assert not re.search(r"\d", card.say)
 
 
-def test_unapproved_link_gives_no_card(checker):
+def test_unapproved_link_gives_redirect(checker):
     llm = _llm(_card("See this page.", "https://example.com/x"))
     assert redirects_only(_run(llm, checker, _customer("Where are the docs?")))
 
 
-def test_critic_fail_gives_no_card(checker):
+def test_critic_fail_gives_redirect(checker):
     llm = _llm(KEYTERM_CARD, critic=FAIL_JSON)
     assert redirects_only(_run(llm, checker, _customer("Should we still use keyword boosts?")))

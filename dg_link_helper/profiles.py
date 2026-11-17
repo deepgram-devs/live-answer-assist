@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from dg_link_helper.engine.answer import CACHE_TTLS
+from dg_link_helper.engine.answer import CACHE_TTLS, check_min_score
 from dg_link_helper.engine.routing import DEFAULT_TEAM, DEFAULT_TEAMS, Routing, RoutingError, Team
 from dg_link_helper.engine.stt import normalize_keyterms
 
@@ -32,9 +32,13 @@ CHOICE_SETTINGS = {
     "cache_ttl": CACHE_TTLS,
 }
 NUMBER_SETTINGS = frozenset({"fetch_deadline"})
+# Critic score threshold: an integer from 1 to 10.
+SCORE_SETTINGS = frozenset({"min_score"})
 # Lists of strings (Deepgram keyterm prompting); validated by the STT adapter's own rules.
 LIST_SETTINGS = frozenset({"keyterms"})
-SETTING_KEYS = STRING_SETTINGS | set(CHOICE_SETTINGS) | NUMBER_SETTINGS | LIST_SETTINGS
+SETTING_KEYS = (
+    STRING_SETTINGS | set(CHOICE_SETTINGS) | NUMBER_SETTINGS | LIST_SETTINGS | SCORE_SETTINGS
+)
 ROUTING_KEYS = frozenset({"teams", "default"})
 TEAM_KEYS = frozenset({"name", "covers"})
 
@@ -90,6 +94,13 @@ def _check_setting(key: str, value: Any, where: str) -> Any:
         if value not in choices:
             raise ProfileError(f"{where}: settings.{key} must be one of {', '.join(choices)}")
         return value
+    if key in SCORE_SETTINGS:
+        try:
+            return check_min_score(value)
+        except ValueError:
+            raise ProfileError(
+                f"{where}: settings.{key} must be an integer from 1 to 10"
+            ) from None
     if key in LIST_SETTINGS:
         if not isinstance(value, list):
             raise ProfileError(f"{where}: settings.{key} must be a list of strings")

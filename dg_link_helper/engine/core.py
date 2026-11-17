@@ -1,4 +1,5 @@
-"""Engine core: speaker-labeled TranscriptEvents in, CardEvents out.
+"""Engine core: speaker-labeled TranscriptEvents in, CardEvents out (plus DebugEvents in debug
+mode).
 
 Runs with no audio and no Deepgram, so tests (or Saga) can feed transcripts directly. No env
 reads, no globals, no terminal dependencies: everything comes in through constructor arguments.
@@ -10,11 +11,12 @@ import asyncio
 import logging
 import re
 import time
+import uuid
 from collections import deque
 from dataclasses import dataclass, replace
 from typing import AsyncIterator, Callable, Iterable, Protocol, Sequence
 
-from dg_link_helper.events import CARD_ANSWER, CardEvent, TranscriptEvent
+from dg_link_helper.events import CARD_ANSWER, CardEvent, DebugEvent, TranscriptEvent
 
 log = logging.getLogger("dg_link_helper.core")
 
@@ -24,7 +26,11 @@ _LINE_RE = re.compile(r"^\[\s*(Deepgram|Customer)\b[^\]]*\]\s*(.*)$", re.IGNOREC
 
 
 class PipelineResultLike(Protocol):
-    """What the core needs from a pipeline run (e.g. engine.answer.PipelineResult)."""
+    """What the core needs from a pipeline run (e.g. engine.answer.PipelineResult).
+
+    In debug mode the core also reads an optional `debug: DebugEvent | None` attribute;
+    pipelines without it simply produce no DebugEvents.
+    """
 
     card: CardEvent | None
     reason: str
@@ -91,6 +97,10 @@ class Core:
     `observer` (optional) sees every transcript event, interim ones included, right after the
     core has handled it (e.g. `engine.search.CallSearch.observe` narrows the docs search while
     the customer talks). It must be fast and synchronous; an error in it is logged and ignored.
+
+    `debug` (off by default): pass the pipeline's DebugEvent for each utterance it handled
+    through to the output, right after that utterance's card (if any). The pipeline must be
+    built with debug on too; with debug off the core never emits a DebugEvent.
     """
 
     def __init__(
@@ -104,6 +114,7 @@ class Core:
         min_question_chars: int = 0,
         max_answered: int = 5,
         observer: Callable[[TranscriptEvent], None] | None = None,
+        debug: bool = False,
     ) -> None:
         if max_turns < 1 or max_context_chars < 1:
             raise ValueError("max_turns and max_context_chars must be >= 1")
@@ -120,6 +131,7 @@ class Core:
         self._pending: _Job | None = None
         self._input_done = False
         self._observer = observer
+        self.debug = debug
 
     # ---------- context ----------
 
@@ -194,8 +206,12 @@ class Core:
 
     # ---------- pipeline worker ----------
 
-    async def _process(self, job: _Job) -> CardEvent | None:
-        """Run the pipeline for one utterance; log timings; set latency on the card."""
+    async def _process(self, job: _Job) -> list[CardEvent | DebugEvent]:
+        """Run the pipeline for one utterance; log timings; set latency on the card.
+
+        Returns the card (if any), then the DebugEvent in debug mode.
+        """
+        debug: DebugEvent | None = None
         try:
             answered = self.answered()
             if answered:
@@ -205,10 +221,16 @@ class Core:
             else:
                 result = await self._pipeline.run(job.conversation, job.utterance)
             card, reason, timings = result.card, result.reason, dict(result.timings)
+            if self.debug:
+                debug = getattr(result, "debug", None)
         except Exception as exc:  # the pipeline should never raise; be defensive anyway
             log.warning("pipeline error: %s", type(exc).__name__)
             card, reason, timings = None, "error", {}
+            if self.debug:
+                debug = DebugEvent(id=uuid.uuid4().hex, utterance=job.utterance,
+                                   outcome="error", reason="error")
         latency_ms = round((self._clock() - job.received) * 1000.0, 1)
+        events: list[CardEvent | DebugEvent] = []
         log.info(
             "card timing: reason=%s retrieve_ms=%s writer_ms=%s checks_ms=%s critic_ms=%s "
             "total_ms=%s latency_ms=%s",
@@ -222,7 +244,14 @@ class Core:
         )
         if card is None:
             log.info("no card: reason=%s utterance=%r", reason, _short(job.utterance))
-            return None
+        else:
+            events.append(self._shown(card, reason, latency_ms))
+        if debug is not None:
+            events.append(replace(debug, timings={**debug.timings, "latency_ms": latency_ms}))
+        return events
+
+    def _shown(self, card: CardEvent, reason: str, latency_ms: float) -> CardEvent:
+        """The card with its real latency; remembers answered questions."""
         shown = replace(card, latency_ms=latency_ms)
         # A no_answer redirect is not an answer: if the customer asks again (e.g. rephrased),
         # the writer may still answer it, so it never goes on the "already answered" list.
@@ -238,16 +267,20 @@ class Core:
             wake.clear()
             while self._pending is not None:
                 job, self._pending = self._pending, None
-                card = await self._process(job)
-                if card is not None:
-                    await out.put(card)
+                for event in await self._process(job):
+                    await out.put(event)
             if self._input_done:
                 return
 
     # ---------- public ----------
 
-    async def run(self, events: AsyncIterator[TranscriptEvent]) -> AsyncIterator[CardEvent]:
-        """Consume transcript events and yield cards in completion order."""
+    async def run(
+        self, events: AsyncIterator[TranscriptEvent]
+    ) -> AsyncIterator[CardEvent | DebugEvent]:
+        """Consume transcript events and yield cards in completion order.
+
+        In debug mode each handled utterance also yields its DebugEvent, after its card.
+        """
         self._pending, self._input_done = None, False
         self._answered.clear()
         wake = asyncio.Event()

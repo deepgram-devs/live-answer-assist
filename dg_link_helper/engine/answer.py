@@ -4,6 +4,8 @@ No env reads and no global state: models, prompts, knowledge, the retriever and 
 checker are constructor arguments. A failure anywhere drops the card; `run` never raises.
 A failure after the writer produced a real draft (not NO_CARD) shows a `no_answer` redirect
 card instead ("No approved answer — ask: <team>"), with no draft text or links.
+A card passes the critic when every check is true AND score >= `min_score`. With `debug=True`
+each run also returns a `DebugEvent` (draft, score/threshold, outcome); never otherwise.
 
 System blocks, in order (see `_system_blocks`):
 1. the static `knowledge_text` (table of contents), with its own cache breakpoint. It is
@@ -33,7 +35,16 @@ from dg_link_helper.engine.llm import LlmClient, LlmResult, complete_with_meta
 from dg_link_helper.engine.notes import is_note_chunk
 from dg_link_helper.engine.routing import Routing
 from dg_link_helper.engine.text import sanitize_text
-from dg_link_helper.events import CARD_NO_ANSWER, MAX_LINKS, CardEvent, Link
+from dg_link_helper.events import (
+    CARD_NO_ANSWER,
+    MAX_LINKS,
+    MAX_SCORE,
+    MIN_SCORE,
+    CardEvent,
+    DebugEvent,
+    DraftLink,
+    Link,
+)
 
 log = logging.getLogger(__name__)
 # Raw writer/critic output at DEBUG (cli -vv). Model text only: no prompts, no keys.
@@ -70,9 +81,11 @@ WARMUP_WRITER_USER = "Startup warm-up, not a customer utterance. Reply with exac
 WARMUP_CRITIC_USER = "Startup warm-up, no card to review. Reply with exactly: {}"
 AUDIENCES = ("appeng", "sales")
 DEFAULT_AUDIENCE = "appeng"
+DEFAULT_MIN_SCORE = 8
 CONFIDENCE_LEVELS = {"high": 0.9, "medium": 0.6, "low": 0.3}
 DEFAULT_CONFIDENCE = CONFIDENCE_LEVELS["low"]
-# Every one of these critic checks must be present and true for a card to pass.
+# Every one of these critic checks must be present and true for a card to pass, whatever the
+# score threshold (so no_commitments and grounded are always required).
 CRITIC_CHECKS = (
     "right_question",
     "grounded",
@@ -87,6 +100,12 @@ _HEADING_RE = re.compile(
     r"^\s*\**\s*(QUESTION|SAY THIS|DETAILS|LINKS|CONFIDENCE|ASK)\s*\**\s*:\s*\**\s*(.*)$",
     re.IGNORECASE,
 )
+# An `ASK: <team>` the writer put on the end of another line (e.g. after SAY THIS). Uppercase
+# only, so a plain "you can ask: ..." in an answer is not cut.
+_INLINE_ASK_RE = re.compile(r"\s*\**\s*\bASK\s*\**\s*:\s*\**\s*(.*)$")
+# Sections whose lines may carry an inline ASK that must not stay in the shown text.
+_INLINE_ASK_SECTIONS = ("QUESTION", "SAY THIS", "CONFIDENCE")
+_INLINE_ASK = "ASK_INLINE"
 _URL_RE = re.compile(r"https?://[^\s<>()\[\]]+")
 # Anything URL-like in the displayed question is redacted to "[link]".
 _URL_LIKE_RE = re.compile(
@@ -189,6 +208,22 @@ class PipelineResult:
     retrieved_urls: list[str] = field(default_factory=list)
     # The no_answer card to show if this run fails after a draft exists (set once parsed).
     fallback: CardEvent | None = None
+    # Debug mode only: what was drafted and why it was or wasn't shown (None otherwise).
+    debug: DebugEvent | None = None
+
+
+@dataclass
+class _Trace:
+    """What one run drafted and decided; turned into a DebugEvent only in debug mode."""
+
+    question: str = ""
+    draft_say: str = ""
+    draft_links: list[DraftLink] = field(default_factory=list)
+    ask: str = ""
+    critic_score: int | float | None = None
+    critic_passes: bool | None = None
+    failed_checks: list[str] = field(default_factory=list)
+    guard_reasons: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -281,8 +316,25 @@ def _parse_confidence(value: str) -> tuple[float, str]:
     return CONFIDENCE_LEVELS.get(level, DEFAULT_CONFIDENCE), note
 
 
+def _cut_inline_ask(
+    section: str, value: str, sections: dict[str, list[str]]
+) -> str:
+    """Move a trailing `ASK: <team>` off a QUESTION/SAY THIS/CONFIDENCE line into its own entry."""
+    if section not in _INLINE_ASK_SECTIONS:
+        return value
+    match = _INLINE_ASK_RE.search(value)
+    if match is None:
+        return value
+    sections.setdefault(_INLINE_ASK, []).append(match.group(1).strip())
+    return value[: match.start()].strip()
+
+
 def _split_sections(text: str) -> dict[str, list[str]]:
-    """Group lines under their heading; first-line values are kept as the first entry."""
+    """Group lines under their heading; first-line values are kept as the first entry.
+
+    An `ASK:` written inline at the end of a QUESTION, SAY THIS or CONFIDENCE line is cut off
+    and kept under `ASK_INLINE`, so it never shows up in the card text.
+    """
     sections: dict[str, list[str]] = {}
     current: str | None = None
     for raw in text.splitlines():
@@ -290,11 +342,13 @@ def _split_sections(text: str) -> dict[str, list[str]]:
         if match:
             current = match.group(1).upper()
             sections.setdefault(current, [])
-            rest = match.group(2).strip()
+            rest = _cut_inline_ask(current, match.group(2).strip(), sections)
             if rest:
                 sections[current].append(rest)
         elif current is not None and raw.strip():
-            sections[current].append(raw.strip())
+            rest = _cut_inline_ask(current, raw.strip(), sections)
+            if rest:
+                sections[current].append(rest)
     return sections
 
 
@@ -321,6 +375,8 @@ def parse_card(text: str) -> DraftCard | None:
         return None
     sections = _split_sections(text.strip().strip("`"))
     question = " ".join(sections.get("QUESTION", [])).strip()
+    if question.lower() in _EMPTY_VALUES:  # "QUESTION: none" is no question
+        question = ""
     say = " ".join(sections.get("SAY THIS", [])).strip()
     if say.lower() in _EMPTY_VALUES:
         say = ""
@@ -337,8 +393,17 @@ def parse_card(text: str) -> DraftCard | None:
         links=links,
         confidence=confidence,
         confidence_note=note,
-        ask=" ".join(sections.get("ASK", [])).strip(),
+        ask=_ask_value(sections),
     )
+
+
+def _ask_value(sections: dict[str, list[str]]) -> str:
+    """The raw ASK value: the ASK line if present, else one written inline on another line."""
+    for key in ("ASK", _INLINE_ASK):
+        value = " ".join(sections.get(key, [])).strip()
+        if value:
+            return value
+    return ""
 
 
 def render_card(card: DraftCard, links: Sequence[Link]) -> str:
@@ -368,6 +433,28 @@ def parse_critic(text: str) -> dict[str, Any]:
 
 
 # ---------- pipeline ----------
+
+def check_min_score(value: Any) -> int:
+    """Validate the critic score threshold (an int from 1 to 10); ValueError otherwise."""
+    if isinstance(value, bool) or not isinstance(value, int) or not MIN_SCORE <= value <= MAX_SCORE:
+        raise ValueError(
+            f"min_score must be an integer from {MIN_SCORE} to {MAX_SCORE} (got {value!r})"
+        )
+    return value
+
+
+def _draft_links(drafted: Sequence[Link], approved: Sequence[Link]) -> list[DraftLink]:
+    """Every drafted link (sanitized, for debug display) with whether its URL is approved."""
+    approved_urls = {link.url.strip() for link in approved}
+    return [
+        DraftLink(
+            title=sanitize_text(link.title),
+            url=sanitize_text(link.url),
+            allowlisted=link.url.strip() in approved_urls,
+        )
+        for link in drafted
+    ]
+
 
 def writer_message(conversation: str, utterance: str, answered: Sequence[str] = ()) -> str:
     """Writer user message: context, questions already on cards, then the utterance to answer."""
@@ -505,12 +592,14 @@ class CardPipeline:
         critic_thinking: dict[str, Any] | None = DEFAULT_THINKING,
         writer_effort: str | None = DEFAULT_EFFORT,
         critic_effort: str | None = DEFAULT_EFFORT,
-        min_critic_score: int = 8,
+        min_score: int = DEFAULT_MIN_SCORE,
+        debug: bool = False,
         routing: Routing | None = None,
         clock: Callable[[], float] = time.monotonic,
         deadline_s: float | None = 8.0,
         cache_ttl: str = DEFAULT_CACHE_TTL,
     ) -> None:
+        check_min_score(min_score)
         _check_thinking_effort("writer", writer_thinking, writer_effort)
         _check_thinking_effort("critic", critic_thinking, critic_effort)
         cache_control(cache_ttl)  # validate early: ValueError for an unknown TTL
@@ -534,7 +623,11 @@ class CardPipeline:
         self.critic_thinking = dict(critic_thinking) if critic_thinking is not None else None
         self.writer_effort = writer_effort
         self.critic_effort = critic_effort
-        self.min_critic_score = min_critic_score
+        # Gate: every critic check true AND score >= min_score (the critic's own `passes`,
+        # which its prompt ties to score >= 8, is logged and shown but does not gate).
+        self.min_score = min_score
+        # Only with debug on does a run build a DebugEvent (draft text never leaves otherwise).
+        self.debug = debug
         self._clock = clock
         self.deadline_s = deadline_s
 
@@ -548,9 +641,10 @@ class CardPipeline:
         timings: dict[str, float] = {}
         started = self._clock()
         result = PipelineResult(card=None, reason="error", timings=timings)
+        trace = _Trace()
         try:
             await asyncio.wait_for(
-                self._run(conversation, utterance, list(answered or ()), result),
+                self._run(conversation, utterance, list(answered or ()), result, trace),
                 timeout=self.deadline_s,
             )
         except asyncio.TimeoutError:
@@ -562,7 +656,33 @@ class CardPipeline:
             result.card, result.reason = result.fallback, "error"
         timings["total_ms"] = self._ms_since(started)
         log.info("card pipeline: reason=%s timings=%s", result.reason, timings)
+        if self.debug:
+            result.debug = self._debug_event(result, trace, utterance)
         return result
+
+    def _debug_event(self, result: PipelineResult, trace: _Trace, utterance: str) -> DebugEvent:
+        """The DebugEvent for this run (debug mode only); paired with the card by id."""
+        card = result.card
+        if card is not None:
+            outcome = "no_answer" if card.kind == CARD_NO_ANSWER else "card"
+        else:
+            outcome = "no_card" if result.reason == "no_card" else "error"
+        return DebugEvent(
+            id=card.id if card is not None else uuid.uuid4().hex,
+            question=trace.question or redact_urls(utterance),
+            utterance=utterance,
+            draft_say=trace.draft_say,
+            draft_links=list(trace.draft_links),
+            ask=trace.ask,
+            critic_score=trace.critic_score,
+            threshold=self.min_score,
+            critic_passes=trace.critic_passes,
+            failed_checks=list(trace.failed_checks),
+            guard_reasons=list(trace.guard_reasons),
+            outcome=outcome,
+            reason=sanitize_text(result.reason),
+            timings=dict(result.timings),
+        )
 
     async def warm_up(self) -> WarmupResult:
         """One writer + one critic call with the cached system blocks; emits no card.
@@ -627,6 +747,7 @@ class CardPipeline:
         utterance: str,
         answered: list[str],
         result: PipelineResult,
+        trace: _Trace,
     ) -> None:
         timings = result.timings
         writer_system, critic_system = self._writer_system, self._critic_system
@@ -673,15 +794,23 @@ class CardPipeline:
         # Sanitize once, before any check: the checked text is exactly the shown text.
         draft.say = sanitize_text(draft.say)
         # URL-like tokens never reach the screen.
-        question = redact_urls(draft.question) or redact_urls(utterance)
+        real_question = redact_urls(draft.question)
+        question = real_question or redact_urls(utterance)
         ask = self.routing.resolve(draft.ask)
+        trace.question, trace.draft_say, trace.ask = question, draft.say, ask
+        trace.draft_links = _draft_links(draft.links, ())
         # From here on the writer judged this a real question or request: any drop below
         # shows this redirect instead. Built only from the redacted question and a listed team.
-        result.fallback = self._no_answer_card(question, ask, utterance)
+        # No QUESTION (or "QUESTION: none") means no real question: a drop shows nothing, so
+        # small talk never gets a redirect.
+        if real_question:
+            result.fallback = self._no_answer_card(question, ask, utterance)
 
         t1 = self._clock()
         check = self._checker(draft.say, list(draft.links))
         timings["checks_ms"] = self._ms_since(t1)
+        trace.draft_links = _draft_links(draft.links, check.links)
+        trace.guard_reasons = [sanitize_text(reason) for reason in check.reasons]
         if not check.ok:
             self._drop(result, "checks_failed: " + "; ".join(check.reasons))
             return
@@ -700,7 +829,7 @@ class CardPipeline:
         t2 = self._clock()
         draft.question = question
         reason = await self._critic_reason(
-            critic_system, conversation, utterance, render_card(draft, links)
+            critic_system, conversation, utterance, render_card(draft, links), trace
         )
         timings["critic_ms"] = self._ms_since(t2)
         if reason is not None:
@@ -758,8 +887,13 @@ class CardPipeline:
         conversation: str,
         utterance: str,
         card_text: str,
+        trace: _Trace,
     ) -> str | None:
-        """One critic call. None if the card passes, else the drop reason."""
+        """One critic call. None if the card passes, else the drop reason.
+
+        Pass = every check true AND score >= min_score. The critic's `passes` is only logged
+        and traced: the threshold, not the prompt's fixed 8, decides.
+        """
         try:
             reviewed = await complete_with_meta(
                 self._llm,
@@ -788,6 +922,7 @@ class CardPipeline:
                 return stop
             review = parse_critic(reviewed.text)
             passes = review.get("passes")
+            trace.critic_passes = passes if isinstance(passes, bool) else None
             score = review.get("score")
             if (
                 isinstance(score, bool)
@@ -795,12 +930,18 @@ class CardPipeline:
                 or not math.isfinite(score)
             ):
                 raise ValueError("critic score is not a number")
+            trace.critic_score = score
         except Exception as exc:
             log.warning("critic error: %s", type(exc).__name__)
             return "critic_error"
-        if passes is not True or score < self.min_critic_score:
-            return f"critic_rejected: passes={passes!r} score={score!r}"
         failed = failed_checks(review)
+        trace.failed_checks = failed
+        log.info(
+            "critic: score=%s threshold=%s passes=%r failed=%s",
+            score, self.min_score, passes, ",".join(failed) or "none",
+        )
         if failed:
             return "critic_rejected: failed checks=" + ",".join(failed)
+        if score < self.min_score:
+            return f"critic_rejected: score={score!r} < min_score={self.min_score}"
         return None

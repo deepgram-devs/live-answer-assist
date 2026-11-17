@@ -1,4 +1,5 @@
-"""Terminal display: renders CardEvents as compact text blocks the rep can glance at mid-call.
+"""Terminal display: renders CardEvents as compact text blocks the rep can glance at mid-call,
+and (``--debug`` only) DebugEvents as clearly marked "draft, not approved" blocks.
 
 Imports only ``dg_link_helper.events`` and the stdlib (no engine, capture or cli).
 """
@@ -12,19 +13,23 @@ import textwrap
 from collections.abc import AsyncIterator
 from typing import TextIO
 
-from dg_link_helper.events import CARD_NO_ANSWER, MAX_LINKS, CardEvent
+from dg_link_helper.events import CARD_NO_ANSWER, MAX_LINKS, CardEvent, DebugEvent
 
 RESET = "\x1b[0m"
 BOLD = "\x1b[1m"
 DIM = "\x1b[2m"
 CYAN = "\x1b[36m"
 YELLOW = "\x1b[33m"
+MAGENTA = "\x1b[35m"
 
 MIN_WIDTH = 20
 # Shown to the rep. "ANSWER", not "SAY THIS": the card is information, not a script.
 ANSWER_LABEL = "ANSWER: "
 # No-answer redirect cards: the question plus who to ask, never any draft text or links.
 NO_ANSWER_LABEL = "No approved answer — ask: "
+# Debug blocks: draft text the engine did NOT approve, for testing only.
+DEBUG_HEADER = "DEBUG — draft, not approved"
+REJECTED_MARK = "  REJECTED"
 
 _WHITESPACE_CONTROLS_RE = re.compile(r"[\t\n\r\v\f]+")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
@@ -80,6 +85,48 @@ def render_card(card: CardEvent, *, color: bool = False, width: int = 80) -> str
     return "\n".join(lines)
 
 
+def _score_line(event: DebugEvent) -> str:
+    """E.g. ``score 6 / threshold 8 · critic passes: no``."""
+    score = "—" if event.critic_score is None else f"{event.critic_score:g}"
+    passes = {True: "yes", False: "no", None: "—"}[event.critic_passes]
+    return f"score {score} / threshold {event.threshold} · critic passes: {passes}"
+
+
+def _timings_line(timings: dict[str, float]) -> str:
+    """E.g. ``writer 812ms · critic 401ms · total 1300ms``."""
+    parts = [f"{_clean(name).removesuffix('_ms')} {ms:g}ms" for name, ms in timings.items()]
+    return " · ".join(parts)
+
+
+def render_debug(event: DebugEvent, *, color: bool = False, width: int = 80) -> str:
+    """Render a DebugEvent as a marked block. Draft links are plain text, never clickable;
+    unapproved ones are marked REJECTED. The raw utterance is never rendered."""
+    width = max(width, MIN_WIDTH)
+    lines = ["┄" * width, DEBUG_HEADER]
+    lines += _wrap_labeled("Q: ", _clean(event.question), width, False, "")
+    lines += _wrap_labeled("Draft: ", _clean(event.draft_say).strip() or "(none)", width,
+                           False, "")
+    for link in event.draft_links:
+        mark = "" if link.allowlisted else REJECTED_MARK
+        lines.append(f"  • {_clean(link.title)} — {_clean(link.url)}{mark}")
+    lines.append(_score_line(event))
+    if event.failed_checks:
+        lines += _wrap_labeled("Failed checks: ", ", ".join(map(_clean, event.failed_checks)),
+                               width, False, "")
+    for reason in event.guard_reasons:
+        lines += _wrap_labeled("Guard: ", _clean(reason), width, False, "")
+    outcome = event.outcome + (f" ({_clean(event.reason)})" if event.reason else "")
+    lines += _wrap_labeled("Outcome: ", outcome, width, False, "")
+    if event.outcome == CARD_NO_ANSWER:
+        lines += _wrap_labeled(NO_ANSWER_LABEL, _clean(event.ask).strip(), width, False, "")
+    if event.timings:
+        lines += _wrap_labeled("", _timings_line(event.timings), width, False, "")
+    if color:
+        lines = [_style(line, MAGENTA if i == 1 else DIM + MAGENTA, True)
+                 for i, line in enumerate(lines)]
+    return "\n".join(lines)
+
+
 def _auto_color(stream: TextIO) -> bool:
     """Color only for a TTY and when NO_COLOR is not set."""
     isatty = getattr(stream, "isatty", None)
@@ -104,9 +151,10 @@ class TerminalDisplay:
         except (AttributeError, OSError, ValueError):
             return 80
 
-    def show(self, card: CardEvent) -> None:
-        """Write one card followed by a blank line."""
-        self.stream.write(render_card(card, color=self.color, width=self._width()) + "\n\n")
+    def show(self, card: CardEvent | DebugEvent) -> None:
+        """Write one card (or, in debug mode, a debug block) followed by a blank line."""
+        render = render_debug if isinstance(card, DebugEvent) else render_card
+        self.stream.write(render(card, color=self.color, width=self._width()) + "\n\n")
         self.stream.flush()
 
     def status(self, msg: str) -> None:
@@ -114,7 +162,7 @@ class TerminalDisplay:
         self.stream.write(_style(_clean(msg), DIM, self.color) + "\n")
         self.stream.flush()
 
-    async def run(self, cards: AsyncIterator[CardEvent]) -> None:
-        """Show every card from ``cards`` until the iterator ends."""
+    async def run(self, cards: AsyncIterator[CardEvent | DebugEvent]) -> None:
+        """Show every card (and debug block) from ``cards`` until the iterator ends."""
         async for card in cards:
             self.show(card)

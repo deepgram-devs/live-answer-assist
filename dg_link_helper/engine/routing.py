@@ -15,6 +15,8 @@ from dataclasses import dataclass
 # Shown at the top of the routing section appended to the writer instructions.
 ROUTING_HEADER = "# Ask teams (for the ASK line)"
 _SPACE_RE = re.compile(r"\s+")
+# A leading list bullet the model may add ("- Research", "* Support", "• Product").
+_BULLET_RE = re.compile(r"^\s*[-*•]\s+")
 
 
 class RoutingError(ValueError):
@@ -74,7 +76,8 @@ class Routing:
 
         Always returns a name from the list, never the model's own text.
         """
-        wanted = _key((raw or "").strip().strip("`*\"'.").strip())
+        text = _BULLET_RE.sub("", raw or "")
+        wanted = _key(text.strip().strip("`*\"'.").strip())
         for team in self.teams:
             if _key(team.name) == wanted:
                 return team.name

@@ -109,12 +109,97 @@ def test_ask_line_after_confidence_does_not_leak_into_say(checker) -> None:
     assert "ASK" not in card.say and "Research" not in card.say
 
 
-@pytest.mark.xfail(strict=True, reason="T28 source gap: inline 'ASK:' on the SAY THIS line "
-                                       "is kept in say (heading regex is line-anchored)")
 def test_inline_ask_on_say_line_never_reaches_say() -> None:
     draft = parse_card("QUESTION: q\nSAY THIS: Foo works. ASK: Research\nLINKS:\n"
                        "CONFIDENCE: High — none")
     assert "ASK" not in draft.say
+    assert draft.say == "Foo works."
+    assert Routing().resolve(draft.ask) == "Research"
+
+
+@pytest.mark.parametrize("writer", [
+    "QUESTION: q\nSAY THIS: Foo works. **ASK:** Support\nLINKS:\nCONFIDENCE: High — none",
+    "QUESTION: q\nSAY THIS: Foo\nworks. ASK: Support\nLINKS:\nCONFIDENCE: High — none",
+    "QUESTION: q\nSAY THIS: Foo works.\nLINKS:\nCONFIDENCE: High — none ASK: Support",
+    "QUESTION: q ASK: Support\nSAY THIS: Foo works.\nLINKS:\nCONFIDENCE: High — none",
+])
+def test_inline_ask_is_cut_from_say_confidence_and_question(writer) -> None:
+    draft = parse_card(writer)
+    assert "ASK" not in draft.say and "Support" not in draft.say
+    assert "ASK" not in draft.question and "ASK" not in draft.confidence_note
+    assert draft.say == "Foo works."
+    assert Routing().resolve(draft.ask) == "Support"
+
+
+def test_ask_line_wins_over_inline_ask() -> None:
+    draft = parse_card("QUESTION: q\nSAY THIS: Foo works. ASK: Support\nLINKS:\n"
+                       "CONFIDENCE: High — none\nASK: Research")
+    assert draft.say == "Foo works."
+    assert Routing().resolve(draft.ask) == "Research"
+
+
+def test_lowercase_ask_inside_an_answer_is_kept() -> None:
+    draft = parse_card("QUESTION: q\nSAY THIS: Just ask: is diarization on?\nLINKS:\n"
+                       "CONFIDENCE: High — none")
+    assert draft.say == "Just ask: is diarization on?"
+
+
+def test_inline_ask_reaches_the_redirect_card(checker) -> None:
+    text = card_text("The approved docs don't cover this. ASK: Security / Compliance", ask=None)
+    card = _run(_pipeline(_llm(text), checker)).card
+    assert is_redirect(card) and card.ask == "Security / Compliance"
+
+
+@pytest.mark.parametrize(("raw", "team"), [
+    ("- Research", "Research"),
+    ("* Support", "Support"),
+    ("• Product", "Product"),
+    ("  -   Security / Compliance", "Security / Compliance"),
+    ("-Research", DEFAULT_TEAM),  # not a bullet: no space after the dash
+])
+def test_resolve_strips_a_leading_bullet(raw, team) -> None:
+    assert Routing().resolve(raw) == team
+
+
+# ---------- (b) "QUESTION: none" is no question: never a redirect ----------
+
+@pytest.mark.parametrize("value", ["none", "None", "n/a", "N/A", "-", "(none)"])
+def test_empty_question_value_counts_as_empty(value) -> None:
+    draft = parse_card(f"QUESTION: {value}\nSAY THIS: Foo works.\nLINKS:\n"
+                       "CONFIDENCE: High — none")
+    assert draft.question == ""
+
+
+@pytest.mark.parametrize("writer", [
+    "QUESTION: none\nSAY THIS: none\nLINKS:\nCONFIDENCE: Low — none\nASK: Research",
+    "QUESTION: n/a\nSAY THIS:\nLINKS:\n- none\nCONFIDENCE: Low — none",
+    "QUESTION: (none)\nSAY THIS: -\nLINKS:\nCONFIDENCE: Low — none\nASK: Support",
+])
+def test_empty_card_without_a_real_question_gives_nothing(writer, checker) -> None:
+    llm = _llm(writer)
+    result = _run(_pipeline(llm, checker), "Cool, thanks, that's great.")
+    assert result.card is None and result.fallback is None
+    assert _roles(llm) == ["writer"]
+
+
+@pytest.mark.parametrize(("say", "links", "critic"), [
+    ("Glad that helped!", "", critic_json(score=3, passes=False, failed=("right_question",))),
+    ("We give a 20% discount if you sign today.", "", critic_json()),
+    ("Sure.", f"- Secret — {EVIL}", critic_json()),
+    ("Glad that helped!", "", RuntimeError("critic down")),
+])
+def test_small_talk_draft_without_question_never_redirects(say, links, critic,
+                                                           checker) -> None:
+    text = card_text(say, links, ask="Support", question="none")
+    result = _run(_pipeline(_llm(text, critic), checker), "Cool, thanks, that's great.")
+    assert result.card is None
+    assert result.fallback is None
+
+
+def test_empty_card_with_a_real_question_still_redirects(checker) -> None:
+    text = card_text("none", ask="Research")
+    card = _run(_pipeline(_llm(text), checker)).card
+    assert is_redirect(card) and card.ask == "Research"
 
 
 # ---------- (5) events ----------

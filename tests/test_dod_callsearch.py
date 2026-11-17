@@ -104,7 +104,7 @@ def test_small_talk_gives_no_card_with_callsearch(allowlist, index):
     assert all(instructions_text(c.system) == WRITER_SYS for c in llm.calls)  # no critic calls
 
 
-def test_pricing_promise_gives_no_card_with_callsearch(allowlist, index):
+def test_pricing_promise_gives_redirect_with_callsearch(allowlist, index):
     assert redirects_only(
         _run(_llm(_card(PROMISE)), allowlist, _search(index), _fixture("sample_2.txt"))
     )
@@ -122,7 +122,7 @@ def test_unapproved_link_rejected_with_callsearch(allowlist, index):
     )
 
 
-def test_critic_fail_gives_no_card_with_callsearch(allowlist, index):
+def test_critic_fail_gives_redirect_with_callsearch(allowlist, index):
     llm = _llm(_card("Use Keyterm Prompting on Nova-3.", KEYTERM), critic=FAIL_JSON)
     assert redirects_only(_run(llm, allowlist, _search(index),
                 _customer("Should we still use keyword boosts?")))

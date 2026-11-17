@@ -208,7 +208,7 @@ CONFIDENCE: High — none"""
         RuntimeError("boom"),
     ],
 )
-def test_critic_failure_drops_card(critic):
+def test_critic_failure_gives_redirect(critic):
     llm = _llm(CARD_TEXT, critic)
     result = _run(_pipeline(llm))
     assert is_redirect(result.card)
@@ -221,9 +221,9 @@ def test_critic_json_inside_prose_accepted():
     assert _run(_pipeline(llm)).card is not None
 
 
-def test_min_critic_score_configurable():
+def test_min_score_configurable():
     llm = _llm(CARD_TEXT, critic_json(score=7))
-    assert _run(_pipeline(llm, min_critic_score=7)).card is not None
+    assert _run(_pipeline(llm, min_score=7)).card is not None
 
 
 def test_writer_raises_gives_no_card():
@@ -234,7 +234,7 @@ def test_writer_raises_gives_no_card():
     assert "total_ms" in result.timings
 
 
-def test_checker_raises_gives_no_card():
+def test_checker_raises_gives_redirect():
     def bad_checker(say, links):
         raise ValueError("bug")
 
@@ -540,7 +540,7 @@ def test_url_in_fallback_question_is_redacted():
         '{"passes": true, "score": Infinity}',
     ],
 )
-def test_non_finite_critic_score_drops_card(critic):
+def test_non_finite_critic_score_gives_redirect(critic):
     result = _run(_pipeline(_llm(CARD_TEXT, critic)))
     assert is_redirect(result.card)
     assert result.reason == "critic_error"
@@ -710,7 +710,7 @@ def test_truncated_writer_card_dropped_before_checks_and_critic(caplog):
     assert any("stop_reason=max_tokens" in r.getMessage() for r in caplog.records)
 
 
-def test_truncated_critic_drops_card_even_if_json_parses():
+def test_truncated_critic_gives_redirect_even_if_json_parses():
     from dg_link_helper.engine.llm import LlmResult
 
     llm = FakeLlm(responses=[CARD_TEXT, LlmResult(text=PASS_JSON, stop_reason="max_tokens")])
@@ -859,7 +859,7 @@ def test_writer_abnormal_stop_reason_gives_no_card(stop):
 
 
 @pytest.mark.parametrize("stop", ["refusal", "pause_turn"])
-def test_critic_abnormal_stop_reason_gives_no_card(stop):
+def test_critic_abnormal_stop_reason_gives_redirect(stop):
     from dg_link_helper.engine.llm import LlmResult
 
     llm = FakeLlm(responses=[CARD_TEXT, LlmResult(text=PASS_JSON, stop_reason=stop)])
@@ -879,7 +879,7 @@ def test_refusal_via_sdk_response():
     "right_question", "grounded", "speakable", "links_relevant",
     "no_commitments", "honest_uncertainty", "format",
 ])
-def test_critic_any_failed_check_drops_card(check):
+def test_critic_any_failed_check_gives_redirect(check):
     llm = _llm(CARD_TEXT, critic_json(failed=(check,)))
     result = _run(_pipeline(llm))
     assert is_redirect(result.card)
@@ -891,7 +891,7 @@ def test_critic_any_failed_check_drops_card(check):
     '{"score": 9, "passes": true, "checks": [], "issues": []}',  # not an object
     '{"score": 9, "passes": true, "checks": {"right_question": true}, "issues": []}',
 ])
-def test_critic_missing_checks_drops_card(critic):
+def test_critic_missing_checks_gives_redirect(critic):
     result = _run(_pipeline(_llm(CARD_TEXT, critic)))
     assert is_redirect(result.card)
     assert result.reason.startswith("critic_rejected: failed checks=")

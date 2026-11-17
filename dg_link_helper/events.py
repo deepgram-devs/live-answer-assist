@@ -1,4 +1,5 @@
-"""Shared event interfaces (TranscriptEvent, CardEvent). The only module all components share.
+"""Shared event interfaces (TranscriptEvent, CardEvent, DebugEvent). The only module all
+components share.
 
 Stdlib only; must not import anything from the package. Every event round-trips through JSON so
 the in-process transport can later be replaced by a WebSocket without changing the engine.
@@ -7,6 +8,7 @@ the in-process transport can later be replaced by a WebSocket without changing t
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import asdict, dataclass, field, fields
 from typing import Any, ClassVar, Union
 
@@ -16,6 +18,10 @@ MAX_LINKS = 3
 CARD_ANSWER = "answer"
 CARD_NO_ANSWER = "no_answer"
 CARD_KINDS = (CARD_ANSWER, CARD_NO_ANSWER)
+# DebugEvent outcomes: an answer card, a no_answer redirect, NO_CARD from the writer, or an
+# error/timeout before a usable draft.
+DEBUG_OUTCOMES = ("card", "no_answer", "no_card", "error")
+MIN_SCORE, MAX_SCORE = 1, 10
 
 
 class EventError(ValueError):
@@ -193,11 +199,131 @@ class CardEvent:
         return cls.from_dict(_loads_object(json_str))
 
 
-Event = Union[TranscriptEvent, CardEvent]
+@dataclass
+class DraftLink:
+    """A link the writer drafted, shown only in debug mode as plain text (never clickable).
+
+    ``allowlisted`` is False for a URL that is not in the approved sources.
+    """
+
+    title: str
+    url: str
+    allowlisted: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.title, str) or not isinstance(self.url, str):
+            raise EventError("draft link title and url must be strings")
+        if not isinstance(self.allowlisted, bool):
+            raise EventError("draft link allowlisted must be a boolean")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"title": self.title, "url": self.url, "allowlisted": self.allowlisted}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> DraftLink:
+        if not isinstance(data, dict) or "url" not in data:
+            raise EventError("draft link must be an object with a url")
+        return cls(title=data.get("title", ""), url=data["url"],
+                   allowlisted=data.get("allowlisted", False))
+
+
+def _str_list(value: Any, name: str) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
+        raise EventError(f"{name} must be a list of strings")
+    return list(value)
+
+
+def _optional_score(value: Any) -> int | float | None:
+    """None, or a finite number (integral floats become int)."""
+    if value is None:
+        return None
+    number = _to_float(value, "critic_score")
+    if not math.isfinite(number):
+        raise EventError("critic_score must be finite")
+    return int(number) if number.is_integer() else number
+
+
+@dataclass
+class DebugEvent:
+    """Debug mode only (``--debug``): what the engine drafted for one customer utterance and
+    why it was or wasn't shown. Never built unless the engine runs with debug on.
+
+    ``id`` equals the id of the CardEvent emitted for the same utterance (answer or no_answer),
+    so a display can pair them. ``question``, ``draft_say``, draft link titles/urls,
+    ``guard_reasons`` and ``reason`` are display-sanitized by the engine; ``utterance`` is the
+    raw customer text and, like ``CardEvent.utterance``, is NOT display-safe.
+    """
+
+    id: str
+    question: str = ""
+    utterance: str = ""
+    draft_say: str = ""
+    draft_links: list[DraftLink] = field(default_factory=list)
+    ask: str = ""
+    critic_score: int | float | None = None
+    threshold: int = 8
+    critic_passes: bool | None = None
+    failed_checks: list[str] = field(default_factory=list)
+    guard_reasons: list[str] = field(default_factory=list)
+    outcome: str = "error"
+    reason: str = ""
+    timings: dict[str, float] = field(default_factory=dict)
+    type: str = "debug"
+    v: int = SCHEMA_VERSION
+
+    TYPE: ClassVar[str] = "debug"
+
+    def __post_init__(self) -> None:
+        _check_header(self, self.TYPE)
+        if not isinstance(self.id, str) or not self.id:
+            raise EventError("debug id must be a non-empty string")
+        for name in ("question", "utterance", "draft_say", "ask", "reason"):
+            if not isinstance(getattr(self, name), str):
+                raise EventError(f"{name} must be a string")
+        if self.outcome not in DEBUG_OUTCOMES:
+            raise EventError(f"outcome must be one of {DEBUG_OUTCOMES}, got {self.outcome!r}")
+        if isinstance(self.threshold, bool) or not isinstance(self.threshold, int) \
+                or not MIN_SCORE <= self.threshold <= MAX_SCORE:
+            raise EventError(f"threshold must be an integer from {MIN_SCORE} to {MAX_SCORE}")
+        if self.critic_passes is not None and not isinstance(self.critic_passes, bool):
+            raise EventError("critic_passes must be a boolean or null")
+        self.critic_score = _optional_score(self.critic_score)
+        if not isinstance(self.draft_links, list):
+            raise EventError("draft_links must be a list")
+        self.draft_links = [x if isinstance(x, DraftLink) else DraftLink.from_dict(x)
+                            for x in self.draft_links]
+        self.failed_checks = _str_list(self.failed_checks, "failed_checks")
+        self.guard_reasons = _str_list(self.guard_reasons, "guard_reasons")
+        if not isinstance(self.timings, dict) or not all(isinstance(k, str) for k in self.timings):
+            raise EventError("timings must be an object of name -> milliseconds")
+        self.timings = {k: _to_float(v, f"timings.{k}") for k, v in self.timings.items()}
+
+    def to_dict(self) -> dict[str, Any]:
+        data = asdict(self)
+        data["draft_links"] = [link.to_dict() for link in self.draft_links]
+        return data
+
+    def to_json(self) -> str:
+        return json.dumps(self.to_dict())
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> DebugEvent:
+        try:
+            return cls(**_known_kwargs(cls, data))
+        except TypeError as exc:
+            raise EventError(f"invalid debug event: {exc}") from exc
+
+    @classmethod
+    def from_json(cls, json_str: str) -> DebugEvent:
+        return cls.from_dict(_loads_object(json_str))
+
+
+Event = Union[TranscriptEvent, CardEvent, DebugEvent]
 
 EVENT_TYPES: dict[str, type] = {
     TranscriptEvent.TYPE: TranscriptEvent,
     CardEvent.TYPE: CardEvent,
+    DebugEvent.TYPE: DebugEvent,
 }
 
 

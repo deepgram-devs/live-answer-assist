@@ -57,6 +57,7 @@ def keys(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("CRITIC_MODEL", raising=False)
     monkeypatch.delenv("WRITER_EFFORT", raising=False)
     monkeypatch.delenv("CRITIC_EFFORT", raising=False)
+    monkeypatch.delenv("MIN_CRITIC_SCORE", raising=False)
 
 
 def _wav(path: Path, seconds: float = 0.2, rate: int = 16000, channels: int = 1) -> Path:
@@ -614,12 +615,13 @@ def test_display_renders_question_not_utterance(fakes, capsys):
     assert "so um can you like" not in out
 
 
-def test_unapproved_link_gives_no_card(fakes, capsys):
+def test_unapproved_link_gives_redirect_without_draft(fakes, capsys):
     bad = WRITER_CARD.replace(DIAR, "https://evil.example.com/docs")
     fakes["llm"].handler = lambda call: PASS_JSON if "# Card to review" in call.user else bad
     assert cli.main(_replay_args(fakes)) == 0
     out = capsys.readouterr().out
     assert "ANSWER" not in out and "evil" not in out
+    assert "No approved answer — ask: " in out
 
 
 def test_live_mic_as_customer_wires_capture_and_prints_status(fakes, monkeypatch, capsys):

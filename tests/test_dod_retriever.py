@@ -140,7 +140,7 @@ def test_small_talk_gives_no_card(allowlist, index):
     assert all(instructions_text(c.system) == WRITER_SYS for c in llm.calls)  # no critic calls
 
 
-def test_pricing_promise_gives_no_card(allowlist, index):
+def test_pricing_promise_gives_redirect(allowlist, index):
     assert redirects_only(_run(_llm(_card(PROMISE)), allowlist, index, _fixture("sample_2.txt")))
 
 
@@ -150,12 +150,12 @@ def test_pricing_deflection_has_no_numbers(allowlist, index):
     assert all(not re.search(r"\d", c.say) for c in cards)
 
 
-def test_unapproved_link_gives_no_card(allowlist, index):
+def test_unapproved_link_gives_redirect(allowlist, index):
     llm = _llm(_card("See this page.", "https://example.com/x"))
     assert redirects_only(_run(llm, allowlist, index, _customer("Where are the keyterm docs?")))
 
 
-def test_critic_fail_gives_no_card(allowlist, index):
+def test_critic_fail_gives_redirect(allowlist, index):
     llm = _llm(_card("Use Keyterm Prompting on Nova-3.", KEYTERM), critic=FAIL_JSON)
     assert redirects_only(
         _run(llm, allowlist, index, _customer("Should we still use keyword boosts?"))

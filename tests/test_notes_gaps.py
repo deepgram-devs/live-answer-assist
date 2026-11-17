@@ -288,7 +288,7 @@ def test_notes_on_pricing_fixture_promise_dropped(notes_search, allowlist):
     assert redirects_only(_run(llm, notes_search, allowlist, _fixture("sample_2.txt")))
 
 
-def test_notes_on_critic_fail_gives_no_card(notes_search, allowlist):
+def test_notes_on_critic_fail_gives_redirect(notes_search, allowlist):
     llm = _llm(_card("Use keyterm prompting on Nova-3.", KEYTERM),
                critic=critic_json(score=4, passes=False, issues=["leaks internal detail"]))
     assert redirects_only(_run(llm, notes_search, allowlist,

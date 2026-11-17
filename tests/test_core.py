@@ -183,7 +183,7 @@ def test_small_talk_gives_no_card():
     assert llm.calls  # the writer was asked and declined
 
 
-def test_pricing_promise_gives_no_card():
+def test_pricing_promise_gives_redirect():
     llm = _llm(_say_card(PROMISE))
     assert redirects_only(_run(Core(_pipeline(llm)), _fixture("sample_2.txt")))
 
@@ -196,12 +196,12 @@ def test_pricing_deflection_gives_card_without_numbers():
         assert not re.search(r"\d", card.say)
 
 
-def test_unapproved_link_gives_no_card():
+def test_unapproved_link_gives_redirect():
     llm = _llm(_say_card("See this page.", "https://example.com/x"))
     assert redirects_only(_run(Core(_pipeline(llm)), [_customer("Where are the docs?")]))
 
 
-def test_critic_fail_gives_no_card():
+def test_critic_fail_gives_redirect():
     llm = _llm(KEYTERM_CARD, critic=FAIL_JSON)
     assert redirects_only(_run(Core(_pipeline(llm)), [_customer("Should we use keywords?")]))
 
