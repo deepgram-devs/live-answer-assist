@@ -66,10 +66,20 @@ THREAD_NAME = "dg-link-helper-pipeline"
 class FakeEvent:
     def __init__(self) -> None:
         self.handlers: list[Any] = []
+        self.fired = threading.Event()
 
     def __iadd__(self, handler: Any) -> "FakeEvent":
         self.handlers.append(handler)
         return self
+
+    def is_set(self) -> bool:
+        return self.fired.is_set()
+
+    def fire(self, *args: Any) -> None:
+        """Like pywebview's non-locking events: each handler in its own thread."""
+        self.fired.set()
+        for handler in self.handlers:
+            threading.Thread(target=handler, args=args).start()
 
 
 class FakeNative:
@@ -90,9 +100,11 @@ class FakeWindow:
         self.native = native
         self.width, self.height = kwargs["width"], kwargs["height"]
         self.events = types.SimpleNamespace(
-            before_show=FakeEvent(), closing=FakeEvent(), closed=FakeEvent())
+            before_show=FakeEvent(), shown=FakeEvent(), resized=FakeEvent(),
+            closing=FakeEvent(), closed=FakeEvent())
         self.gone = threading.Event()
         self.destroyed = 0
+        self.hidden = 0
         self.resizes: list[tuple[int, int, Any]] = []
         self.close_results: list[bool] = []
 
@@ -105,8 +117,13 @@ class FakeWindow:
         return not cancel
 
     def destroy(self) -> None:
+        assert self.events.shown.is_set(), "pywebview's destroy() waits for the first show"
         self.destroyed += 1
         self._close()
+
+    def hide(self) -> None:
+        assert self.events.shown.is_set(), "pywebview's hide() waits for the first show"
+        self.hidden += 1
 
     def resize(self, width: int, height: int, fix_point: Any = None) -> None:
         self.resizes.append((width, height, fix_point))
@@ -116,8 +133,7 @@ class FakeWindow:
         if self.gone.is_set():
             return
         self.gone.set()
-        for handler in self.events.closed.handlers:
-            threading.Thread(target=handler).start()  # pywebview: non-locking event
+        self.events.closed.fire()  # pywebview: non-locking event
 
 
 class FixPoint(enum.Flag):
@@ -150,6 +166,7 @@ def fake_webview(*, native: Any = "default", screens: Any = None, on_start: Any 
             handler(window)  # pywebview: locking event, main thread, before the first show
         if start_error is not None:
             raise start_error
+        window.events.shown.fire()
         if on_start is not None:
             threading.Thread(target=on_start, args=(window,), daemon=True).start()
         assert window.gone.wait(10), "window never closed"
@@ -471,15 +488,49 @@ def test_disable_screen_sharing_return_values() -> None:
 
 # ---------- collapse and preferences ----------
 
+def _shown_window(app: FloatingWindow, width: int = WIDTH, height: int = HEIGHT) -> FakeWindow:
+    window = FakeWindow("t", {"width": width, "height": height}, None)
+    window.events.shown.fired.set()
+    app._window = window
+    app._on_shown()
+    return window
+
+
 def test_collapse_shrinks_to_pill_keeping_top_right_and_restores_size() -> None:
     module = fake_webview()
     app = _app(module)
-    window = FakeWindow("t", {"width": 400, "height": 600}, None)
-    app._window = window
+    window = _shown_window(app)
+    app._on_resized(400.0, 600.0)  # the user resized it: cached, never read back
     app.collapse(True)
+    app._on_resized(400.0, float(PILL_HEIGHT))  # the pill's own resize event is not cached
     app.collapse(False)
     assert window.resizes == [(400, PILL_HEIGHT, FixPoint.NORTH | FixPoint.EAST),
                               (400, 600, FixPoint.NORTH | FixPoint.EAST)]
+
+
+def test_collapse_uses_creation_size_and_ignores_repeats() -> None:
+    app = _app(fake_webview())
+    window = _shown_window(app)
+    window.width = window.height = None  # reading the size would be a bug (it can block)
+    app.collapse(True)
+    app.collapse(True)  # repeat: ignored
+    app.collapse(False)
+    app.collapse(False)
+    assert window.resizes == [(WIDTH, PILL_HEIGHT, FixPoint.NORTH | FixPoint.EAST),
+                              (WIDTH, HEIGHT, FixPoint.NORTH | FixPoint.EAST)]
+
+
+def test_collapse_before_the_window_is_shown_is_ignored() -> None:
+    """pywebview's resize() waits up to 20 s for the first show: never call it before."""
+    app = _app(fake_webview())
+    window = FakeWindow("t", {"width": WIDTH, "height": HEIGHT}, None)
+    app._window = window
+    app.collapse(True)
+    assert window.resizes == []
+    window.events.shown.fired.set()
+    app._on_shown()
+    app.collapse(True)  # the earlier request did not change the state
+    assert window.resizes == [(WIDTH, PILL_HEIGHT, FixPoint.NORTH | FixPoint.EAST)]
 
 
 def test_collapse_without_window_or_failing_resize_never_raises(caplog) -> None:
@@ -493,6 +544,7 @@ def test_collapse_without_window_or_failing_resize_never_raises(caplog) -> None:
             raise RuntimeError("gone")
 
     app._window = Bad()
+    app._on_shown()
     app.collapse(True)
     assert "could not resize the window" in caplog.text
 
@@ -568,12 +620,28 @@ def test_importing_window_module_does_not_import_webview() -> None:
 
 # ---------- cli --ui window ----------
 
+FINISHED_HINT = "close this window to exit"
+
+
 def _window_cli(fakes, monkeypatch, tmp_path, on_start=None, page=None, *extra: str):
-    """Run `--ui window` with a fake webview; `page(url)` is an async fake page client."""
-    module = fake_webview(on_start=on_start)
+    """Run `--ui window` with a fake webview; `page(url)` is an async fake page client.
+
+    By default the user closes the window once it says the replay finished (it stays open).
+    """
+    servers: list[EventServer] = []
+
+    def close_when_finished(window: FakeWindow) -> None:
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline and not window.gone.is_set():
+            status = servers[0]._status if servers else None
+            if status is not None and FINISHED_HINT in status[1]:
+                window.user_close()
+                return
+            time.sleep(0.01)
+
+    module = fake_webview(on_start=on_start or close_when_finished)
     monkeypatch.setitem(sys.modules, "webview", module)
     monkeypatch.setattr(cli, "WINDOW_PREFS", tmp_path / "window.json")
-    servers: list[EventServer] = []
     real_server = cli.EventServer
 
     def make_server(**kw: Any) -> EventServer:
@@ -583,6 +651,8 @@ def _window_cli(fakes, monkeypatch, tmp_path, on_start=None, page=None, *extra: 
     monkeypatch.setattr(cli, "EventServer", make_server)
     if page is not None:
         async def action() -> None:
+            await _wait_for(lambda: bool(module.created)
+                            and module.created[0].events.shown.is_set(), 5)
             await page(module.created[0].kwargs["url"], servers[0])
         FakeStt.action = action
     code = cli.main(_replay_args(fakes, "--ui", "window", *extra))
@@ -595,7 +665,7 @@ def _ws_url(page_url: str) -> tuple[str, str]:
     return f"ws://{parts.netloc}/ws?token={token}", f"http://{parts.netloc}"
 
 
-def test_cli_ui_window_shows_cards_then_closes_when_replay_ends(
+def test_cli_ui_window_shows_cards_and_stays_open_after_replay_until_closed(
         fakes, monkeypatch, capsys, tmp_path):
     got: list[str] = []
 
@@ -618,10 +688,14 @@ def test_cli_ui_window_shows_cards_then_closes_when_replay_ends(
     assert code == 0, err
     window = module.created[0]
     assert window.kwargs["url"].startswith(servers[0].url + "&ui=window")
-    assert window.destroyed == 1  # replay finished -> window closed
+    # The replay finished: the window stayed open (connected) until the user closed it.
+    assert window.close_results == [False] and window.hidden == 1 and window.destroyed == 1
     assert "replay finished" in out and "ANSWER:" not in out
+    assert out.rstrip().endswith(f"replay finished — {FINISHED_HINT}\nstopped")
     cards = [e for e in map(parse_event, got) if isinstance(e, CardEvent)]
     assert len(cards) == 1 and cards[0].question == QUESTION
+    statuses = [e for e in map(parse_event, got) if isinstance(e, StatusEvent)]
+    assert statuses[-1].state == "stopped" and FINISHED_HINT in statuses[-1].message
     with pytest.raises(OSError):
         asyncio.run(asyncio.open_connection(HOST, servers[0].port))
 
@@ -638,6 +712,7 @@ def test_cli_ui_window_page_close_button_stops_the_app(fakes, monkeypatch, capsy
     assert code == 0 and "Traceback" not in err
     assert out.rstrip().endswith("stopping…\nstopped")
     assert fakes["closed"] and module.created[0].destroyed == 1
+    assert module.created[0].hidden == 1  # hidden at once, destroyed after cleanup
 
 
 def test_cli_ui_window_user_closes_window(fakes, monkeypatch, capsys, tmp_path):
@@ -662,6 +737,7 @@ def test_cli_ui_window_collapse_and_prefs_messages(fakes, monkeypatch, capsys, t
         ws_url, origin = _ws_url(url)
         async with connect(ws_url, origin=origin, proxy=None) as ws:
             for message in ({"type": "collapse", "collapsed": True},
+                            {"type": "collapse", "collapsed": True},  # repeat: ignored
                             {"type": "collapse", "collapsed": "yes"},
                             {"type": "prefs", "mode": "see-through", "opacity": 40},
                             {"type": "prefs", "mode": "x", "opacity": 40}):

@@ -349,12 +349,15 @@ def test_defang_after_unicode_space_or_control_prefix(prefix) -> None:
         assert "evil.example.com" not in out and "evil[.]example[.]com" in out
 
 
-@pytest.mark.xfail(strict=True, reason="T31 gap: zero-width/format chars (U+200B, U+2060, "
-                   "U+180E) before the scheme are not stripped, so the URL stays linkable")
-@pytest.mark.parametrize("prefix", ["​", "⁠", "᠎"])
+ZERO_WIDTH = ["\u200b", "\u200c", "\u200d", "\u200e", "\u200f", "\u2060", "\u2061",
+              "\u2062", "\u2063", "\u2064", "\u180e", "\ufeff", "\u200b \u2060\ufeff"]
+
+
+@pytest.mark.parametrize("prefix", ZERO_WIDTH)
 def test_defang_after_zero_width_prefix(prefix) -> None:
-    out = defang(_clean(prefix + "https://evil.example.com/a"))
-    assert "evil.example.com" not in out
+    for url in ("https://evil.example.com/a", "//evil.example.com/a"):
+        out = defang(_clean(prefix + url))
+        assert "evil.example.com" not in out and "evil[.]example[.]com" in out
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not on PATH")
@@ -366,7 +369,7 @@ def test_js_defang_matches_python_for_unicode_prefixes() -> None:
               + js[js.index("  function defang("):js.index("  function host(")]
               + "const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));\n"
               + "process.stdout.write(JSON.stringify(input.map(defang)));\n")
-    cases = [p + u for p in UNICODE_SPACES + ["​"]
+    cases = [p + u for p in UNICODE_SPACES + ZERO_WIDTH
              for u in ("https://evil.example.com/a", "//evil.example.com/a")]
     cases += ["HTTP://A.B", "hTtPs://a.b", "JaVaScRiPt:alert(1)", "///evil.com",
               "https:\\\\evil.com", "https:/evil.com", "a.b:80/x"]
@@ -374,3 +377,126 @@ def test_js_defang_matches_python_for_unicode_prefixes() -> None:
                           capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout) == [defang(_clean(c)) for c in cases]
+
+
+# ---------- T31b window polish ----------
+
+
+def test_window_close_hides_at_once_then_destroys_after_cleanup() -> None:
+    state: dict[str, Any] = {}
+    seen: dict[str, Any] = {}
+
+    def user_closes(window: FakeWindow) -> None:
+        time.sleep(0.1)
+        window.user_close()
+        seen["hidden_before_cleanup"] = window.hidden == 1 and window.destroyed == 0
+
+    module = fake_webview(on_start=user_closes)
+    app = _app(module)
+    assert app.run(_cancellable(app, state)) is True
+    window = module.created[0]
+    assert seen["hidden_before_cleanup"] and window.hidden == 1 and window.destroyed == 1
+
+
+def test_page_close_hides_window_from_the_loop_thread() -> None:
+    module = fake_webview()
+    app = _app(module)
+
+    async def pipeline() -> None:
+        app.page_ready(PAGE)
+        await _wait_for(lambda: bool(module.created) and module.created[0].events.shown.is_set())
+        app.close()  # EventServer on_close, on the loop thread
+        await asyncio.sleep(30)
+
+    assert app.run(pipeline) is True
+    window = module.created[0]
+    assert window.hidden == 1 and window.destroyed == 1
+
+
+def test_close_before_the_window_is_shown_only_stops() -> None:
+    app = _app(fake_webview())
+    app._window = FakeWindow("t", {"width": 380, "height": 560}, None)  # not shown: hide waits
+    app.close()
+    assert app._stop.is_set() and app._window.hidden == 0
+
+
+def test_pipeline_done_before_show_destroys_once_shown(caplog) -> None:
+    """Destroy-before-shown race: the pipeline thread leaves it to the shown handler (pywebview's
+    destroy() would block it for up to 20 s waiting for the first show)."""
+    app = _app(fake_webview())
+    window = FakeWindow("t", {"width": 380, "height": 560}, None)
+    app._window = window  # created, start() not called yet
+
+    async def pipeline() -> None:
+        return
+
+    app._pipeline_thread(pipeline)  # runs to the end on this thread
+    assert app._done.is_set() and window.destroyed == 0
+    assert "could not close the window" not in caplog.text
+    window.events.shown.fired.set()
+    app._on_shown()  # start() showed it after all
+    assert window.destroyed == 1
+
+
+def test_pipeline_done_after_show_destroys_from_the_pipeline_thread() -> None:
+    app = _app(fake_webview())
+    window = FakeWindow("t", {"width": 380, "height": 560}, None)
+    app._window = window
+    window.events.shown.fired.set()
+    app._on_shown()
+    assert window.destroyed == 0
+
+    async def pipeline() -> None:
+        return
+
+    app._pipeline_thread(pipeline)
+    assert window.destroyed == 1
+
+
+def test_pipeline_end_then_closed_event_still_reports_not_stopped() -> None:
+    """The closed event of the window the pipeline destroyed calls request_stop afterwards."""
+    module = fake_webview()
+    app = _app(module)
+
+    async def pipeline() -> None:
+        app.page_ready(PAGE)
+        await _wait_for(lambda: bool(module.created) and module.created[0].events.shown.is_set())
+
+    assert app.run(pipeline) is False
+    app.request_stop()
+    assert module.created[0].destroyed == 1
+
+
+def test_window_url_built_with_urllib_keeps_other_params(tmp_path) -> None:
+    save_prefs(tmp_path / "window.json", "solid", 70)
+    app = _app(fake_webview(), prefs_path=tmp_path / "window.json")
+    app.page_ready("http://127.0.0.1:5555/?token=a-b_c")
+    url = app._page_url()
+    parts = urlsplit(url)
+    assert (parts.scheme, parts.netloc, parts.path) == ("http", "127.0.0.1:5555", "/")
+    assert parse_qs(parts.query, strict_parsing=True) == {
+        "token": ["a-b_c"], "ui": ["window"], "mode": ["solid"], "opacity": ["70"]}
+
+
+def test_save_prefs_refuses_to_follow_a_symlink(tmp_path, caplog) -> None:
+    target = tmp_path / "elsewhere.txt"
+    target.write_text("keep me\n")
+    link = tmp_path / "window.json"
+    link.symlink_to(target)
+    save_prefs(link, "see-through", 40)
+    assert target.read_text() == "keep me\n" and link.is_symlink()
+    assert "could not save window preferences" in caplog.text
+
+
+def test_save_prefs_creates_and_overwrites_a_regular_file(tmp_path) -> None:
+    path = tmp_path / "sub" / "window.json"
+    save_prefs(path, "solid", 100)
+    save_prefs(path, "see-through", 25)
+    assert load_prefs(path) == ("see-through", 25) and not path.is_symlink()
+
+
+def test_cli_window_live_capture_end_keeps_window_open_message() -> None:
+    import argparse
+
+    assert cli._finished_status(argparse.Namespace(replay=None)) == "capture ended"
+    assert cli._finished_status(argparse.Namespace(replay="x.wav")) == "replay finished"

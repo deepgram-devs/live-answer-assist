@@ -43,9 +43,10 @@
   }
 
   // Mirrors display/terminal.py defang(): an https URL becomes "hxxps://a[.]b/x"; leading
-  // whitespace is dropped and a protocol-relative "//host" gets its host defanged too.
+  // whitespace and zero-width/format chars are dropped and a protocol-relative "//host" gets
+  // its host defanged too.
   function defang(url) {
-    const text = clean(url).replace(/^[\s\ufeff]+/, "");
+    const text = clean(url).replace(/^[\s\u180e\u200b-\u200f\u2060-\u2064\ufeff]+/, "");
     const m = /^(?:([a-z][a-z0-9+.-]*):)?([\/\\]{2,})?([^\/?#]*)([\s\S]*)$/i.exec(text);
     if (!m) return text.replace(/:/g, "[:]").replace(/\./g, "[.]");
     let out = "";

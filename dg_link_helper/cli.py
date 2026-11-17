@@ -533,8 +533,12 @@ async def run(
         raise
     finally:
         capture.close()
-    display.status("replay finished" if args.replay is not None else "capture ended",
-                   state="stopped")
+    display.status(_finished_status(args), state="stopped")
+
+
+def _finished_status(args: argparse.Namespace) -> str:
+    """The status line for a pipeline that ended on its own."""
+    return "replay finished" if args.replay is not None else "capture ended"
 
 
 async def run_web(
@@ -542,11 +546,14 @@ async def run_web(
     keys: Mapping[str, str],
     display: WebDisplay,
     open_page: Callable[[str], Any] | None = None,
+    keep_open: bool = False,
 ) -> None:
     """--ui browser/window: start the local card page server, open the page, then `run`.
 
     The server starts first so the page can connect while sources load; it is closed on exit,
     Ctrl-C or error. `open_page(url)` shows the page (default: the default browser).
+    With `keep_open` (the floating window), a pipeline that ends on its own leaves the page
+    connected with a "close this window to exit" status until this task is cancelled.
     """
     server = display.server
     await server.start()
@@ -554,6 +561,10 @@ async def run_web(
         print(f"card page: {server.url}", flush=True)  # local only; the token is per run
         await asyncio.to_thread(open_page or webbrowser.open, server.url)
         await run(args, keys, display, on_transcript=display.transcript)
+        if keep_open:
+            display.status(f"{_finished_status(args)} — close this window to exit",
+                           state="stopped")
+            await asyncio.Future()  # until the window is closed (or Ctrl-C) cancels us
     except Exception as exc:
         display.status(f"error: {type(exc).__name__}", state="error")  # details go to stderr
         raise
@@ -580,13 +591,16 @@ def run_window(
     """--ui window: the floating window on this (main) thread, the pipeline in the background.
 
     Returns the display and True if the user stopped the app (window/close button/Ctrl-C).
+    When the replay or capture ends on its own, the window stays open until the user closes it.
     """
     window = FloatingWindow(prefs_path=WINDOW_PREFS)
     server = EventServer(
-        on_close=window.request_stop, on_collapse=window.collapse, on_prefs=window.save_prefs
+        on_close=window.close, on_collapse=window.collapse, on_prefs=window.save_prefs
     )
     display = WebDisplay(server, echo=terminal.status)
-    stopped = window.run(lambda: run_web(args, keys, display, open_page=window.page_ready))
+    stopped = window.run(
+        lambda: run_web(args, keys, display, open_page=window.page_ready, keep_open=True)
+    )
     return display, stopped
 
 

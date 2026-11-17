@@ -7,13 +7,16 @@ own event loop. The pipeline reports the page URL through ``page_ready`` once it
 only then is the window created.
 
 Shutdown, whichever side ends first:
-- window closed, page close button (server ``on_close``), Ctrl-C or Quit -> ``request_stop``
+- window closed, page close button (server ``on_close`` -> ``close``), Ctrl-C or Quit -> the
+  window is hidden right away (so it doesn't look stuck during cleanup) and ``request_stop``
   cancels the pipeline task in its loop; the pipeline thread then destroys the window.
   Ctrl-C while the window is up arrives as a Cocoa terminate request (pywebview installs a Mach
   SIGINT handler), which fires the window's ``closing`` event: the first one is turned into a
   clean stop (terminate cancelled), a second one is allowed through as a force quit.
 - pipeline finished or failed -> the window is destroyed, ``webview.start()`` returns, and
-  ``run`` re-raises the pipeline's error in the main thread.
+  ``run`` re-raises the pipeline's error in the main thread. If the window has not been shown
+  yet, it is destroyed as soon as it is shown (pywebview's ``destroy``/``hide``/``resize`` wait
+  up to 20 s for the first show, so they are only called once the window is shown).
 
 Screen sharing: the NSWindow's ``sharingType`` is set to none (``NSWindowSharingNone``) on the
 main thread before the window is first shown, when pywebview exposes the native window. Not every
@@ -28,13 +31,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import signal
 import threading
 from collections.abc import Callable, Coroutine
 from pathlib import Path
 from types import ModuleType
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from dg_link_helper.display.web.server import valid_prefs
 
@@ -95,12 +99,18 @@ def load_prefs(path: Path | None) -> tuple[str, int] | None:
 
 
 def save_prefs(path: Path | None, mode: str, opacity: int) -> None:
-    """Remember the see-through preference for the next run (a failure only logs)."""
+    """Remember the see-through preference for the next run (a failure only logs).
+
+    Never follows a symlink at ``path`` (``O_NOFOLLOW``): the write fails and is logged.
+    """
     if path is None or valid_prefs(mode, opacity) is None:
         return
+    data = (json.dumps({"mode": mode, "opacity": opacity}) + "\n").encode("utf-8")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"mode": mode, "opacity": opacity}) + "\n", encoding="utf-8")
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as file:
+            file.write(data)
     except OSError as exc:
         log.warning("could not save window preferences (%s)", type(exc).__name__)
 
@@ -125,14 +135,16 @@ class FloatingWindow:
         self._url_ready = threading.Event()
         self._done = threading.Event()  # the pipeline thread has finished
         self._stop = threading.Event()  # a stop was requested
+        self._stopped_at_done = False  # whether a stop had been requested when the pipeline ended
         self._loop: asyncio.AbstractEventLoop | None = None
         self._task: asyncio.Task[Any] | None = None
         self._window: Any = None
         self._window_closed = threading.Event()
+        self._shown = False  # the window has been shown (guarded by _lock)
         self._closing_seen = False
-        self._cancelled = False
         self._error: BaseException | None = None
-        self._expanded = (WIDTH, HEIGHT)
+        self._expanded = (WIDTH, HEIGHT)  # cached: reading the size can block off the main thread
+        self._collapsed = False
 
     # ---------- called from any thread ----------
 
@@ -157,19 +169,29 @@ class FloatingWindow:
             except RuntimeError:  # the loop already closed: the pipeline is done
                 pass
 
+    def close(self) -> None:
+        """The page's close button: hide the window now, then stop (thread-safe)."""
+        self._hide()
+        self.request_stop()
+
     def collapse(self, collapsed: bool) -> None:
-        """Shrink the window to the header pill (or restore it), keeping its top-right corner."""
-        window = self._window
-        if window is None or self._window_closed.is_set():
-            return
-        webview = self._webview
+        """Shrink the window to the header pill (or restore it), keeping its top-right corner.
+
+        A repeat of the current state is ignored. Never reads the window size (that can block
+        off the main thread); the expanded size is cached from creation and resize events.
+        """
+        with self._lock:
+            window = self._window
+            if window is None or not self._shown or self._window_closed.is_set():
+                return
+            if collapsed == self._collapsed:
+                return
+            self._collapsed = collapsed
+            width, height = self._expanded
+        if collapsed:
+            height = PILL_HEIGHT
         try:
-            if collapsed:
-                self._expanded = (int(window.width), int(window.height))
-                width, height = self._expanded[0], PILL_HEIGHT
-            else:
-                width, height = self._expanded
-            fix = webview.window.FixPoint
+            fix = self._webview.window.FixPoint
             window.resize(width, height, fix_point=fix.NORTH | fix.EAST)
         except Exception as exc:
             log.warning("could not resize the window (%s)", type(exc).__name__)
@@ -203,11 +225,16 @@ class FloatingWindow:
             raise
         finally:
             _restore_sigint()
+        # Stopped = a stop was requested (window, page, Ctrl-C) before the pipeline ended, or
+        # the window went away while it was still running. A stop requested after it ended on
+        # its own (e.g. the closed event of the window it destroyed) doesn't count.
+        with self._lock:
+            stopped = self._stopped_at_done if self._done.is_set() else True
         self.request_stop()  # the window is gone: the pipeline must stop too
         self._join(thread)
         if self._error is not None:
             raise self._error
-        return self._cancelled or not self._done.is_set()
+        return stopped
 
     def _show(self) -> None:
         """Wait for the page URL, create the window and run the GUI loop until it closes."""
@@ -238,6 +265,8 @@ class FloatingWindow:
             text_select=True,
         )
         window.events.before_show += self._on_before_show
+        window.events.shown += self._on_shown
+        window.events.resized += self._on_resized
         window.events.closing += self._on_closing
         window.events.closed += self._on_closed
         with self._lock:
@@ -260,11 +289,14 @@ class FloatingWindow:
         return max(0, int(primary.width) - WIDTH - MARGIN), TOP, primary
 
     def _page_url(self) -> str:
-        query = {"ui": "window"}
+        """The server's page URL plus ``ui=window`` and the saved see-through preference."""
+        parts = urlsplit(self._url or "")
+        query = parse_qsl(parts.query, keep_blank_values=True)
+        query.append(("ui", "window"))
         prefs = load_prefs(self._prefs_path)
         if prefs is not None:
-            query.update(mode=prefs[0], opacity=str(prefs[1]))
-        return f"{self._url}&{urlencode(query)}"
+            query += [("mode", prefs[0]), ("opacity", str(prefs[1]))]
+        return urlunsplit(parts._replace(query=urlencode(query)))
 
     def _join(self, thread: threading.Thread) -> None:
         try:
@@ -280,16 +312,32 @@ class FloatingWindow:
         """Runs on the main thread before the window is first shown (pywebview locks it)."""
         disable_screen_sharing(getattr(window, "native", None))
 
+    def _on_shown(self) -> None:
+        """The window is on screen (any thread). Destroy it now if the pipeline already ended."""
+        with self._lock:
+            self._shown = True
+            destroy = self._done.is_set() and not self._window_closed.is_set()
+            window = self._window
+        if destroy and window is not None:
+            _destroy(window)
+
+    def _on_resized(self, width: float, height: float) -> None:
+        """Cache the expanded size (any thread); resizes while collapsed are the pill's."""
+        with self._lock:
+            if not self._collapsed and height > PILL_HEIGHT:
+                self._expanded = (int(width), int(height))
+
     def _on_closing(self) -> bool:
         """Window close / Quit / Ctrl-C: stop the pipeline first, then let the window close.
 
-        Returning False cancels this close; the pipeline thread destroys the window once the
-        pipeline has stopped. A second request (e.g. Ctrl-C again) closes right away.
+        Returning False cancels this close and hides the window; the pipeline thread destroys
+        it once the pipeline has stopped. A second request (e.g. Ctrl-C again) closes right away.
         """
         if self._done.is_set() or self._closing_seen:
             return True
         self._closing_seen = True
         log.info("window closing: stopping")
+        self._hide()
         self.request_stop()
         return False
 
@@ -297,26 +345,37 @@ class FloatingWindow:
         self._window_closed.set()
         self.request_stop()
 
+    def _hide(self) -> None:
+        """Hide the window if it is shown (thread-safe: pywebview posts it to the main thread)."""
+        with self._lock:
+            window = self._window if self._shown else None
+        if window is None or self._window_closed.is_set():
+            return
+        try:
+            window.hide()
+        except Exception as exc:
+            log.warning("could not hide the window (%s)", type(exc).__name__)
+
     # ---------- pipeline thread ----------
 
     def _pipeline_thread(self, pipeline: Callable[[], Coroutine[Any, Any, None]]) -> None:
         try:
             asyncio.run(self._main(pipeline))
         except asyncio.CancelledError:
-            self._cancelled = True
+            pass  # stopped on request
         except BaseException as exc:  # handed to the main thread
             self._error = exc
         finally:
             with self._lock:
                 self._loop = self._task = None
                 window = self._window
-            self._done.set()
+                self._done.set()
+                self._stopped_at_done = self._stop.is_set()
+                # Not shown yet: _on_shown destroys it (destroy() would wait for the show).
+                shown = self._shown
             self._url_ready.set()  # unblock a main thread still waiting for the page
-            if window is not None and not self._window_closed.is_set():
-                try:
-                    window.destroy()
-                except Exception as exc:
-                    log.warning("could not close the window (%s)", type(exc).__name__)
+            if window is not None and shown and not self._window_closed.is_set():
+                _destroy(window)
 
     async def _main(self, pipeline: Callable[[], Coroutine[Any, Any, None]]) -> None:
         task = asyncio.current_task()
@@ -326,6 +385,14 @@ class FloatingWindow:
         if stopped_early and task is not None:
             task.cancel()  # stopped before the pipeline even started
         await pipeline()
+
+
+def _destroy(window: Any) -> None:
+    """Close a shown window (thread-safe in pywebview); never raises."""
+    try:
+        window.destroy()
+    except Exception as exc:
+        log.warning("could not close the window (%s)", type(exc).__name__)
 
 
 def _restore_sigint() -> None:
