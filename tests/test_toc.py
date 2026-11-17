@@ -26,7 +26,7 @@ from dg_link_helper.engine.toc import (
     build_toc,
 )
 from dg_link_helper.events import Link
-from tests.fakes import FakeLlm, LlmCall, critic_json
+from tests.fakes import FakeLlm, LlmCall, critic_json, is_redirect
 from tests.test_dod_retriever import PAGES, _fake_fetch
 
 REPO = Path(__file__).resolve().parent.parent
@@ -228,7 +228,7 @@ def test_link_not_in_toc_is_still_rejected(approved, toc, index) -> None:
     llm = _llm(_link_card("", bad))
     result = asyncio.run(_pipeline(llm, toc, Allowlist(approved), index)
                          .run("[Customer] LLM pricing doc?", "LLM pricing doc?"))
-    assert result.card is None and result.reason.startswith("checks_failed")
+    assert is_redirect(result.card) and result.reason.startswith("checks_failed")
     assert len(llm.calls) == 1  # critic never called
 
 
@@ -273,7 +273,7 @@ def test_early_access_and_billing_links_with_promises_are_dropped(
     assert not check.ok
     llm = _llm(_link_card(say, url))
     result = asyncio.run(_pipeline(llm, toc, allowlist, index).run("[Customer] q?", "q?"))
-    assert result.card is None and result.reason.startswith("checks_failed")
+    assert is_redirect(result.card) and result.reason.startswith("checks_failed")
     assert len(llm.calls) == 1  # dropped before the critic
 
 
@@ -281,7 +281,7 @@ def test_critic_rejection_drops_neutral_early_access_card(approved, toc, index) 
     llm = _llm(_link_card(NEUTRAL[0][0], LLM_MODELS),
                critic=critic_json(score=4, passes=False, failed=("no_commitments",)))
     result = asyncio.run(_pipeline(llm, toc, Allowlist(approved), index).run("[Customer] q?", "q?"))
-    assert result.card is None and result.reason.startswith("critic_rejected")
+    assert is_redirect(result.card) and result.reason.startswith("critic_rejected")
 
 
 def test_live_prompts_explain_toc_and_early_access() -> None:

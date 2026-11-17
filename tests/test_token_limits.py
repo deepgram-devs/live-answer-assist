@@ -6,7 +6,7 @@ from pathlib import Path
 
 from dg_link_helper.engine.answer import CardPipeline, Prompts
 from dg_link_helper.engine.llm import LlmResult
-from tests.fakes import FakeLlm, critic_json
+from tests.fakes import FakeLlm, critic_json, is_redirect
 from tests.test_answer import CARD_TEXT, CONVO, KNOWLEDGE, UTTERANCE, FakeChecker
 
 PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
@@ -33,7 +33,7 @@ def test_default_output_limits_are_400() -> None:
 def test_critic_max_tokens_at_default_limit_still_drops_card() -> None:
     llm = FakeLlm(responses=[CARD_TEXT, LlmResult(text=critic_json(), stop_reason="max_tokens")])
     result = asyncio.run(_pipeline(llm).run(CONVO, UTTERANCE))
-    assert result.card is None
+    assert is_redirect(result.card)
     assert result.reason == "critic_truncated"
     assert llm.calls[1].max_tokens == 400
 

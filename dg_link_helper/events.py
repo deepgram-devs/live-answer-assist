@@ -13,6 +13,9 @@ from typing import Any, ClassVar, Union
 SCHEMA_VERSION = 1
 SPEAKERS = ("rep", "customer")
 MAX_LINKS = 3
+CARD_ANSWER = "answer"
+CARD_NO_ANSWER = "no_answer"
+CARD_KINDS = (CARD_ANSWER, CARD_NO_ANSWER)
 
 
 class EventError(ValueError):
@@ -127,7 +130,8 @@ class Link:
 class CardEvent:
     """A card for the rep: what to say and/or allowlisted links.
 
-    Only ``question``, ``say`` and ``links`` are sanitized and safety-checked by the engine.
+    Only ``question``, ``say`` and ``links`` are sanitized and safety-checked by the engine;
+    ``ask`` is always a name from the configured team list.
     ``utterance`` is the raw customer transcript that triggered the card; it is NOT
     display-safe (it may contain control characters or unapproved URLs), so displays must not
     render it as-is.
@@ -140,6 +144,11 @@ class CardEvent:
     confidence: float = 0.0
     latency_ms: float = 0.0
     utterance: str = ""
+    # "answer" (default) or "no_answer": a real question with no safe card, shown as
+    # "No approved answer — ask: <ask>". A no_answer card never has say or links.
+    kind: str = CARD_ANSWER
+    # Team to ask (validated against the profile's list); set on no_answer cards.
+    ask: str = ""
     type: str = "card"
     v: int = SCHEMA_VERSION
 
@@ -149,14 +158,18 @@ class CardEvent:
         _check_header(self, self.TYPE)
         if not isinstance(self.id, str) or not self.id:
             raise EventError("card id must be a non-empty string")
-        for name in ("question", "say", "utterance"):
+        for name in ("question", "say", "utterance", "ask"):
             if not isinstance(getattr(self, name), str):
                 raise EventError(f"{name} must be a string")
+        if self.kind not in CARD_KINDS:
+            raise EventError(f"kind must be one of {CARD_KINDS}, got {self.kind!r}")
         if not isinstance(self.links, list):
             raise EventError("links must be a list")
         self.links = [x if isinstance(x, Link) else Link.from_dict(x) for x in self.links]
         if len(self.links) > MAX_LINKS:
             raise EventError(f"at most {MAX_LINKS} links allowed, got {len(self.links)}")
+        if self.kind == CARD_NO_ANSWER and (self.say or self.links):
+            raise EventError("a no_answer card must have empty say and no links")
         self.confidence = _to_float(self.confidence, "confidence")
         self.latency_ms = _to_float(self.latency_ms, "latency_ms")
 

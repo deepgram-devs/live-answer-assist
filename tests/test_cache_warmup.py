@@ -22,6 +22,7 @@ from dg_link_helper.engine.answer import (
 from dg_link_helper.engine.core import Core, aiter_events
 from dg_link_helper.engine.docs_index import DocsCache, load_docs_index
 from dg_link_helper.engine.llm import LlmResult
+from dg_link_helper.engine.routing import Routing
 from dg_link_helper.engine.toc import build_toc, toc_page_count
 from dg_link_helper.events import CardEvent, Link, TranscriptEvent
 from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text
@@ -91,7 +92,9 @@ def test_toc_first_then_instructions_then_uncached_retrieved() -> None:
     result = asyncio.run(pipe.run("[Customer] speaker labels?", "speaker labels?"))
     assert result.reason == "card"
     writer, critic = llm.calls
-    for call, instructions in ((writer, WRITER_SYS), (critic, CRITIC_SYS)):
+    # The writer's instructions end with the run's team list (same cached block).
+    writer_sys = WRITER_SYS + "\n\n" + Routing().prompt_text()
+    for call, instructions in ((writer, writer_sys), (critic, CRITIC_SYS)):
         toc, instr, retrieved = call.system
         assert toc == {"type": "text", "text": "# Knowledge sources\n" + TOC,
                        "cache_control": {"type": "ephemeral"}}

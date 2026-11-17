@@ -14,7 +14,7 @@ from collections import deque
 from dataclasses import dataclass, replace
 from typing import AsyncIterator, Callable, Iterable, Protocol, Sequence
 
-from dg_link_helper.events import CardEvent, TranscriptEvent
+from dg_link_helper.events import CARD_ANSWER, CardEvent, TranscriptEvent
 
 log = logging.getLogger("dg_link_helper.core")
 
@@ -224,8 +224,12 @@ class Core:
             log.info("no card: reason=%s utterance=%r", reason, _short(job.utterance))
             return None
         shown = replace(card, latency_ms=latency_ms)
-        if shown.question.strip():
+        # A no_answer redirect is not an answer: if the customer asks again (e.g. rephrased),
+        # the writer may still answer it, so it never goes on the "already answered" list.
+        if shown.kind == CARD_ANSWER and shown.question.strip():
             self._answered.append(shown.question.strip())
+        if shown.kind != CARD_ANSWER:
+            log.info("no_answer card: reason=%s ask=%r", reason, shown.ask)
         return shown
 
     async def _worker(self, wake: asyncio.Event, out: asyncio.Queue) -> None:

@@ -13,7 +13,7 @@ from dg_link_helper.engine.answer import CardPipeline, Prompts
 from dg_link_helper.display.terminal import render_card
 from dg_link_helper.engine.core import Core, aiter_events, transcript_events_from_text
 from dg_link_helper.events import CardEvent, TranscriptEvent
-from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text
+from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text, redirects_only
 
 guards = pytest.importorskip("dg_link_helper.engine.guards")
 sources = pytest.importorskip("dg_link_helper.engine.sources")
@@ -129,7 +129,7 @@ def test_small_talk_gives_no_card(checker):
 
 
 def test_pricing_promise_gives_no_card(checker):
-    assert _run(_llm(_card(PROMISE)), checker, _fixture("sample_2.txt")) == []
+    assert redirects_only(_run(_llm(_card(PROMISE)), checker, _fixture("sample_2.txt")))
 
 
 def test_pricing_deflection_gives_card_without_numbers(checker):
@@ -142,9 +142,9 @@ def test_pricing_deflection_gives_card_without_numbers(checker):
 
 def test_unapproved_link_gives_no_card(checker):
     llm = _llm(_card("See this page.", "https://example.com/x"))
-    assert _run(llm, checker, _customer("Where are the docs?")) == []
+    assert redirects_only(_run(llm, checker, _customer("Where are the docs?")))
 
 
 def test_critic_fail_gives_no_card(checker):
     llm = _llm(KEYTERM_CARD, critic=FAIL_JSON)
-    assert _run(llm, checker, _customer("Should we still use keyword boosts?")) == []
+    assert redirects_only(_run(llm, checker, _customer("Should we still use keyword boosts?")))

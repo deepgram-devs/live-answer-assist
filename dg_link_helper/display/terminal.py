@@ -12,16 +12,19 @@ import textwrap
 from collections.abc import AsyncIterator
 from typing import TextIO
 
-from dg_link_helper.events import MAX_LINKS, CardEvent
+from dg_link_helper.events import CARD_NO_ANSWER, MAX_LINKS, CardEvent
 
 RESET = "\x1b[0m"
 BOLD = "\x1b[1m"
 DIM = "\x1b[2m"
 CYAN = "\x1b[36m"
+YELLOW = "\x1b[33m"
 
 MIN_WIDTH = 20
 # Shown to the rep. "ANSWER", not "SAY THIS": the card is information, not a script.
 ANSWER_LABEL = "ANSWER: "
+# No-answer redirect cards: the question plus who to ask, never any draft text or links.
+NO_ANSWER_LABEL = "No approved answer — ask: "
 
 _WHITESPACE_CONTROLS_RE = re.compile(r"[\t\n\r\v\f]+")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
@@ -63,6 +66,11 @@ def render_card(card: CardEvent, *, color: bool = False, width: int = 80) -> str
     width = max(width, MIN_WIDTH)
     lines = [_style("─" * width, DIM, color)]
     lines += _wrap_labeled("Q: ", _clean(card.question), width, color, BOLD)
+    if card.kind == CARD_NO_ANSWER:
+        # Only the team: a no_answer card has no say/links, and none are rendered here.
+        lines += _wrap_labeled(NO_ANSWER_LABEL, _clean(card.ask).strip(), width, color, YELLOW)
+        lines.append(_style(f"{card.latency_ms / 1000:.1f}s", DIM, color))
+        return "\n".join(lines)
     say = _clean(card.say).strip()
     if say:
         lines += _wrap_labeled(ANSWER_LABEL, say, width, color, BOLD)

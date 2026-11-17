@@ -18,6 +18,8 @@
       "links": [],
       "confidence": 0.6,
       "utterance": "Can you guys commit to a lower price if we sign before December?",
+      "kind": "answer",
+      "ask": "Product / Engineering",
       "type": "card",
       "v": 1
     }

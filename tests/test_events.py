@@ -161,6 +161,7 @@ def test_card_schema_keys() -> None:
     data = _card().to_dict()
     assert set(data) == {
         "type", "v", "id", "question", "say", "links", "confidence", "latency_ms", "utterance",
+        "kind", "ask",
     }
     assert set(data["links"][0]) == {"title", "url"}
 

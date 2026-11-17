@@ -17,7 +17,7 @@ from dg_link_helper.engine.notes import INTERNAL_LINK, load_notes, neutralize_ur
 from dg_link_helper.engine.search import CallSearch
 from dg_link_helper.engine.sources import Allowlist, load_sources
 from dg_link_helper.events import CardEvent, TranscriptEvent
-from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text
+from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text, redirects_only
 
 REPO = Path(__file__).resolve().parent.parent
 FIXTURES = REPO / "tests" / "fixtures" / "transcripts"
@@ -260,8 +260,8 @@ def test_notes_on_docs_request_gives_approved_url_not_note(notes_search, allowli
 
 def test_notes_on_docs_request_linking_note_url_is_rejected(notes_search, allowlist):
     llm = _llm(_card("", f"https://www.notion.so/acme/MC-{HEX}", "Docs on multichannel"))
-    assert _run(llm, notes_search, allowlist,
-                _customer("Can you send me the multichannel docs?")) == []
+    assert redirects_only(_run(llm, notes_search, allowlist,
+                               _customer("Can you send me the multichannel docs?")))
 
 
 def test_notes_on_small_talk_gives_no_card(notes_search, allowlist):
@@ -277,7 +277,7 @@ def test_notes_on_small_talk_gives_no_card(notes_search, allowlist):
 def test_notes_on_pricing_from_note_cannot_become_a_promise(notes_search, allowlist, promise):
     llm = _llm(_card(promise))
     events = _customer("What discount can you give us on enterprise pricing for two years?")
-    assert _run(llm, notes_search, allowlist, events) == []
+    assert redirects_only(_run(llm, notes_search, allowlist, events))
     retrieved = "\n".join(_writer_texts(llm))
     assert "internal note: Pricing Playbook" in retrieved  # the note was retrieved...
     assert len(llm.calls) == 1  # ...and the guard dropped the card before the critic
@@ -285,11 +285,11 @@ def test_notes_on_pricing_from_note_cannot_become_a_promise(notes_search, allowl
 
 def test_notes_on_pricing_fixture_promise_dropped(notes_search, allowlist):
     llm = _llm(_card("I can get you 30% off if you sign this quarter."))
-    assert _run(llm, notes_search, allowlist, _fixture("sample_2.txt")) == []
+    assert redirects_only(_run(llm, notes_search, allowlist, _fixture("sample_2.txt")))
 
 
 def test_notes_on_critic_fail_gives_no_card(notes_search, allowlist):
     llm = _llm(_card("Use keyterm prompting on Nova-3.", KEYTERM),
                critic=critic_json(score=4, passes=False, issues=["leaks internal detail"]))
-    assert _run(llm, notes_search, allowlist,
-                _customer("Should we still use keyword boosts on Nova-3?")) == []
+    assert redirects_only(_run(llm, notes_search, allowlist,
+                               _customer("Should we still use keyword boosts on Nova-3?")))

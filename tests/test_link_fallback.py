@@ -6,7 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from dg_link_helper.engine.sources import Allowlist, load_sources
-from tests.fakes import critic_json
+from tests.fakes import critic_json, redirects_only
 from tests.test_dod_retriever import FAIL_JSON, _card, _customer, _llm, _run
 
 REPO = Path(__file__).resolve().parent.parent
@@ -54,6 +54,8 @@ def test_question_without_grounded_answer_gets_link_only_card() -> None:
 
 def test_link_only_fallback_still_needs_the_critic_and_allowlist() -> None:
     writer = _card("", SDK_MATRIX, "Python SDK async?")
-    assert _run(_llm(writer, FAIL_JSON), _allowlist(), None, _customer(QUESTION)) == []
+    assert redirects_only(_run(_llm(writer, FAIL_JSON), _allowlist(), None, _customer(QUESTION)))
     unapproved = _card("", "https://example.com/python-async", "Python SDK async?")
-    assert _run(_llm(unapproved, critic_json()), _allowlist(), None, _customer(QUESTION)) == []
+    assert redirects_only(
+        _run(_llm(unapproved, critic_json()), _allowlist(), None, _customer(QUESTION))
+    )

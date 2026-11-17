@@ -16,6 +16,8 @@
       ],
       "confidence": 0.9,
       "utterance": "Our product names keep getting butchered. We're on nova three. Someone told us to use key words with those boost numbers, is that still the right way?",
+      "kind": "answer",
+      "ask": "Product / Engineering",
       "type": "card",
       "v": 1
     }

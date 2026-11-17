@@ -2,11 +2,14 @@
 
 No env reads and no global state: models, prompts, knowledge, the retriever and the safety
 checker are constructor arguments. A failure anywhere drops the card; `run` never raises.
+A failure after the writer produced a real draft (not NO_CARD) shows a `no_answer` redirect
+card instead ("No approved answer — ask: <team>"), with no draft text or links.
 
 System blocks, in order (see `_system_blocks`):
 1. the static `knowledge_text` (table of contents), with its own cache breakpoint. It is
    identical for writer and critic, so with the same model they share one cached prefix;
-2. the writer or critic instructions, with a second breakpoint;
+2. the writer or critic instructions, with a second breakpoint (the writer's end with the
+   run's fixed `Routing` team list for the ASK line, so it stays cached);
 3. if a retriever is set, the top docs chunks for the utterance (uncached, changes per call).
 
 `warm_up` makes one writer + one critic call at startup so the first card reads the cache.
@@ -28,8 +31,9 @@ from typing import Any, Callable, Protocol, Sequence
 from dg_link_helper.engine.docs_index import Chunk, estimate_tokens, retrieval_context
 from dg_link_helper.engine.llm import LlmClient, LlmResult, complete_with_meta
 from dg_link_helper.engine.notes import is_note_chunk
+from dg_link_helper.engine.routing import Routing
 from dg_link_helper.engine.text import sanitize_text
-from dg_link_helper.events import MAX_LINKS, CardEvent, Link
+from dg_link_helper.events import CARD_NO_ANSWER, MAX_LINKS, CardEvent, Link
 
 log = logging.getLogger(__name__)
 # Raw writer/critic output at DEBUG (cli -vv). Model text only: no prompts, no keys.
@@ -80,7 +84,7 @@ CRITIC_CHECKS = (
 )
 
 _HEADING_RE = re.compile(
-    r"^\s*\**\s*(QUESTION|SAY THIS|DETAILS|LINKS|CONFIDENCE)\s*\**\s*:\s*\**\s*(.*)$",
+    r"^\s*\**\s*(QUESTION|SAY THIS|DETAILS|LINKS|CONFIDENCE|ASK)\s*\**\s*:\s*\**\s*(.*)$",
     re.IGNORECASE,
 )
 _URL_RE = re.compile(r"https?://[^\s<>()\[\]]+")
@@ -97,6 +101,14 @@ _TOKEN_RE = re.compile(r"\S+")
 _EDGE_PUNCT = "\"'()<>.,;:!?"
 URL_REDACTION = "[link]"
 _EMPTY_VALUES = {"", "none", "n/a", "-", "(none)"}
+# The writer's "the approved docs don't cover this" answer (live_addendum.md). Matched only when
+# it is the whole SAY THIS (one sentence, see `is_not_covered`), never inside a partial answer.
+_NOT_COVERED_RE = re.compile(
+    r"\b(?:docs|documentation|sources)\s+(?:don['’]t|do\s+not)\s+cover\b"
+    r"|\bnot\s+covered\s+(?:in|by)\s+the\s+(?:approved\s+)?(?:docs|documentation|sources)\b",
+    re.IGNORECASE,
+)
+_SENTENCE_BREAK_RE = re.compile(r"[.;!?:]\s|\bbut\b", re.IGNORECASE)
 
 
 class CardParseError(ValueError):
@@ -141,6 +153,7 @@ class DraftCard:
     links: list[Link] = field(default_factory=list)
     confidence: float = DEFAULT_CONFIDENCE
     confidence_note: str = ""
+    ask: str = ""  # raw ASK line; only ever used through Routing.resolve
 
 
 class CardCheckLike(Protocol):
@@ -174,6 +187,8 @@ class PipelineResult:
     timings: dict[str, float] = field(default_factory=dict)
     raw_writer: str = ""
     retrieved_urls: list[str] = field(default_factory=list)
+    # The no_answer card to show if this run fails after a draft exists (set once parsed).
+    fallback: CardEvent | None = None
 
 
 @dataclass
@@ -288,6 +303,18 @@ def _bullets(lines: Sequence[str]) -> list[str]:
     return [item for item in items if item.lower() not in _EMPTY_VALUES]
 
 
+def is_not_covered(say: str) -> bool:
+    """True if SAY THIS is only the "approved docs don't cover this" statement.
+
+    A partial answer that also mentions a gap ("X works; the docs don't cover Y") is not
+    matched: it has more than one clause and still carries a fact.
+    """
+    text = say.strip()
+    if not _NOT_COVERED_RE.search(text):
+        return False
+    return not _SENTENCE_BREAK_RE.search(text.rstrip(".!? "))
+
+
 def parse_card(text: str) -> DraftCard | None:
     """Parse writer output into a DraftCard; None for NO_CARD; CardParseError if malformed."""
     if is_no_card(text):
@@ -310,6 +337,7 @@ def parse_card(text: str) -> DraftCard | None:
         links=links,
         confidence=confidence,
         confidence_note=note,
+        ask=" ".join(sections.get("ASK", [])).strip(),
     )
 
 
@@ -478,6 +506,7 @@ class CardPipeline:
         writer_effort: str | None = DEFAULT_EFFORT,
         critic_effort: str | None = DEFAULT_EFFORT,
         min_critic_score: int = 8,
+        routing: Routing | None = None,
         clock: Callable[[], float] = time.monotonic,
         deadline_s: float | None = 8.0,
         cache_ttl: str = DEFAULT_CACHE_TTL,
@@ -492,7 +521,10 @@ class CardPipeline:
         self.retrieval_budget_tokens = retrieval_budget_tokens
         self.retrieval_context_turns = retrieval_context_turns
         self.cache_ttl = cache_ttl
-        self._writer_system = _system_blocks(prompts.writer, knowledge_text, cache_ttl)
+        self.routing = routing if routing is not None else Routing()
+        # The team list is fixed for the run, so it sits in the cached writer instructions.
+        writer_instructions = prompts.writer + "\n\n" + self.routing.prompt_text()
+        self._writer_system = _system_blocks(writer_instructions, knowledge_text, cache_ttl)
         self._critic_system = _system_blocks(prompts.critic, knowledge_text, cache_ttl)
         self.writer_model = writer_model
         self.critic_model = critic_model
@@ -523,10 +555,11 @@ class CardPipeline:
             )
         except asyncio.TimeoutError:
             log.warning("card pipeline: deadline of %ss exceeded", self.deadline_s)
-            result.card, result.reason = None, "timeout"
+            # After a draft exists it was a real question: redirect (no draft content).
+            result.card, result.reason = result.fallback, "timeout"
         except Exception as exc:  # never let a bad card path break the call
             log.warning("card pipeline error: %s", type(exc).__name__)
-            result.card, result.reason = None, "error"
+            result.card, result.reason = result.fallback, "error"
         timings["total_ms"] = self._ms_since(started)
         log.info("card pipeline: reason=%s timings=%s", result.reason, timings)
         return result
@@ -641,19 +674,27 @@ class CardPipeline:
         draft.say = sanitize_text(draft.say)
         # URL-like tokens never reach the screen.
         question = redact_urls(draft.question) or redact_urls(utterance)
+        ask = self.routing.resolve(draft.ask)
+        # From here on the writer judged this a real question or request: any drop below
+        # shows this redirect instead. Built only from the redacted question and a listed team.
+        result.fallback = self._no_answer_card(question, ask, utterance)
 
         t1 = self._clock()
         check = self._checker(draft.say, list(draft.links))
         timings["checks_ms"] = self._ms_since(t1)
         if not check.ok:
-            result.reason = "checks_failed: " + "; ".join(check.reasons)
+            self._drop(result, "checks_failed: " + "; ".join(check.reasons))
             return
         links = [
             Link(title=sanitize_text(link.title) or link.url, url=link.url)
             for link in list(check.links)[:MAX_LINKS]
         ]
         if not draft.say and not links:
-            result.reason = "checks_failed: empty card (no say and no links)"
+            self._drop(result, "checks_failed: empty card (no say and no links)")
+            return
+        if not links and is_not_covered(draft.say):
+            # Nothing to say or link: redirect now and skip the critic call (saves latency).
+            self._drop(result, "not_covered")
             return
 
         t2 = self._clock()
@@ -663,7 +704,7 @@ class CardPipeline:
         )
         timings["critic_ms"] = self._ms_since(t2)
         if reason is not None:
-            result.reason = reason
+            self._drop(result, reason)
             return
 
         result.card = CardEvent(
@@ -674,8 +715,27 @@ class CardPipeline:
             confidence=draft.confidence,
             latency_ms=0.0,  # the core sets the real utterance-end -> card latency
             utterance=utterance,
+            ask=ask,
         )
         result.reason = "card"
+
+    @staticmethod
+    def _no_answer_card(question: str, ask: str, utterance: str) -> CardEvent:
+        """The redirect card: question line and team only, never draft say or links."""
+        return CardEvent(
+            id=uuid.uuid4().hex,
+            question=question,
+            kind=CARD_NO_ANSWER,
+            ask=ask,
+            latency_ms=0.0,  # the core sets the real latency
+            utterance=utterance,
+        )
+
+    @staticmethod
+    def _drop(result: PipelineResult, reason: str) -> None:
+        """Drop the drafted card: show the no_answer redirect instead (reason is kept)."""
+        result.reason = reason
+        result.card = result.fallback
 
     def _retrieve(
         self, retriever: Retriever, conversation: str, utterance: str, result: PipelineResult

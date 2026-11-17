@@ -1,4 +1,5 @@
-"""Role profiles: `profiles/<name>/profile.toml` picks the audience prompt, sources and settings.
+"""Role profiles: `profiles/<name>/profile.toml` picks the audience prompt, sources, settings
+and the `[routing]` team list for "No approved answer — ask: <team>" cards.
 
 Only cli.py uses this module. The engine never sees a profile; cli.py resolves it into plain
 constructor arguments (precedence: CLI flag > env var > profile setting > built-in default).
@@ -13,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from dg_link_helper.engine.answer import CACHE_TTLS
+from dg_link_helper.engine.routing import DEFAULT_TEAM, DEFAULT_TEAMS, Routing, RoutingError, Team
 from dg_link_helper.engine.stt import normalize_keyterms
 
 PROFILE_FILE = "profile.toml"
@@ -20,7 +22,7 @@ DEFAULT_PROFILE = "appeng"
 # Thinking is disabled for writer/critic, which the API allows only at effort "high" or below.
 EFFORT_LEVELS = ("low", "medium", "high")
 TOP_LEVEL_KEYS = frozenset(
-    {"description", "audience_prompt", "sources", "notes_dir", "settings"}
+    {"description", "audience_prompt", "sources", "notes_dir", "settings", "routing"}
 )
 REQUIRED_KEYS = ("description", "audience_prompt", "sources")
 STRING_SETTINGS = frozenset({"writer_model", "critic_model"})
@@ -33,6 +35,8 @@ NUMBER_SETTINGS = frozenset({"fetch_deadline"})
 # Lists of strings (Deepgram keyterm prompting); validated by the STT adapter's own rules.
 LIST_SETTINGS = frozenset({"keyterms"})
 SETTING_KEYS = STRING_SETTINGS | set(CHOICE_SETTINGS) | NUMBER_SETTINGS | LIST_SETTINGS
+ROUTING_KEYS = frozenset({"teams", "default"})
+TEAM_KEYS = frozenset({"name", "covers"})
 
 
 class ProfileError(ValueError):
@@ -50,6 +54,8 @@ class Profile:
     settings: dict[str, Any] = field(default_factory=dict)
     # Optional internal notes folder (knowledge only, never linked); None = feature off.
     notes_dir: Path | None = None
+    # Team list for no_answer cards; built-in placeholders when there is no [routing] table.
+    routing: Routing = field(default_factory=Routing)
 
 
 def default_profiles_dir() -> Path:
@@ -123,6 +129,41 @@ def _notes_dir(profile_dir: Path, value: Any, where: str) -> Path | None:
     return (profile_dir / value.strip()).resolve()
 
 
+def _team(value: Any, where: str) -> Team:
+    """A team entry: a name string, or a table with `name` and optional `covers`."""
+    if isinstance(value, str):
+        value = {"name": value}
+    if not isinstance(value, dict):
+        raise ProfileError(f"{where}: routing.teams entries must be strings or tables")
+    _unknown(set(value), TEAM_KEYS, f"{where} [routing] teams")
+    name, covers = value.get("name"), value.get("covers", "")
+    if not isinstance(name, str) or not name.strip():
+        raise ProfileError(f"{where}: routing.teams name must be a non-empty string")
+    if not isinstance(covers, str):
+        raise ProfileError(f"{where}: routing.teams covers must be a string")
+    return Team(name=" ".join(name.split()), covers=" ".join(covers.split()))
+
+
+def _routing(value: Any, where: str) -> Routing:
+    """Validate the optional [routing] table; missing -> the built-in placeholder teams."""
+    if value is None:
+        return Routing()
+    if not isinstance(value, dict):
+        raise ProfileError(f"{where}: routing must be a table")
+    _unknown(set(value), ROUTING_KEYS, f"{where} [routing]")
+    teams = value.get("teams", list(DEFAULT_TEAMS))
+    if not isinstance(teams, list) or not teams:
+        raise ProfileError(f"{where}: routing.teams must be a non-empty list")
+    default = value.get("default", DEFAULT_TEAM)
+    if not isinstance(default, str) or not default.strip():
+        raise ProfileError(f"{where}: routing.default must be a non-empty string")
+    parsed = [t if isinstance(t, Team) else _team(t, where) for t in teams]
+    try:
+        return Routing(teams=tuple(parsed), default=" ".join(default.split()))
+    except RoutingError as exc:
+        raise ProfileError(f"{where}: routing: {exc}") from None
+
+
 def parse_profile(name: str, profile_dir: Path, data: dict[str, Any]) -> Profile:
     """Validate a profile.toml mapping; raise ProfileError on unknown keys, bad values or a
     missing audience_prompt / sources file."""
@@ -144,6 +185,7 @@ def parse_profile(name: str, profile_dir: Path, data: dict[str, Any]) -> Profile
         sources=_existing_file(profile_dir, "sources", data["sources"], where),
         settings=checked,
         notes_dir=_notes_dir(profile_dir, data.get("notes_dir"), where),
+        routing=_routing(data.get("routing"), where),
     )
 
 

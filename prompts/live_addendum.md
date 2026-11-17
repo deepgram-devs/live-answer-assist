@@ -4,14 +4,20 @@ The card appears on screen while the customer is still talking. Keep it glanceab
   a script. It is one short plain-language sentence (two only if truly needed), 25 words
   max. Use no parameter names, code or jargon unless the customer used them.
 - Leave out the DETAILS section entirely (no DETAILS heading). Use exactly these headings in
-  this order, with no preamble and nothing after CONFIDENCE:
+  this order, with no preamble and nothing after ASK:
   QUESTION: <the customer's question, one short line>
   SAY THIS: <one short sentence, 25 words max, or empty for a docs/link request>
   LINKS:
   - <short title> — <url>
   CONFIDENCE: <High | Medium | Low> — <what to double-check in a few words, or none>
+  ASK: <one team name from "Ask teams", copied exactly>
 - Keep the whole card short (well under 150 tokens): at most 3 links, one line each, and
-  stop right after the CONFIDENCE line. No notes, reasoning or extra sections.
+  stop right after the CONFIDENCE line and its ASK line. No notes, reasoning or extra
+  sections.
+- ASK goes on every card (never with NO_CARD): the one team from the "Ask teams" list at the
+  end of these instructions that is best placed to answer or follow up on this question.
+  Only the team name, exactly as listed, no other words. It is used if the card can't be
+  shown, and is never read to the customer.
 - List-style questions ("for each model", "for every language", "which plans have X"): SAY
   THIS is still one short sentence with the key fact, or "It varies by model; the linked doc
   lists each one." plus the link. Never a per-item list.

@@ -17,7 +17,7 @@ from dg_link_helper.engine.core import (
     transcript_events_from_text,
 )
 from dg_link_helper.events import CardEvent, Link, TranscriptEvent
-from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text
+from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text, redirects_only
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "transcripts"
 
@@ -185,7 +185,7 @@ def test_small_talk_gives_no_card():
 
 def test_pricing_promise_gives_no_card():
     llm = _llm(_say_card(PROMISE))
-    assert _run(Core(_pipeline(llm)), _fixture("sample_2.txt")) == []
+    assert redirects_only(_run(Core(_pipeline(llm)), _fixture("sample_2.txt")))
 
 
 def test_pricing_deflection_gives_card_without_numbers():
@@ -198,12 +198,12 @@ def test_pricing_deflection_gives_card_without_numbers():
 
 def test_unapproved_link_gives_no_card():
     llm = _llm(_say_card("See this page.", "https://example.com/x"))
-    assert _run(Core(_pipeline(llm)), [_customer("Where are the docs?")]) == []
+    assert redirects_only(_run(Core(_pipeline(llm)), [_customer("Where are the docs?")]))
 
 
 def test_critic_fail_gives_no_card():
     llm = _llm(KEYTERM_CARD, critic=FAIL_JSON)
-    assert _run(Core(_pipeline(llm)), [_customer("Should we use keywords?")]) == []
+    assert redirects_only(_run(Core(_pipeline(llm)), [_customer("Should we use keywords?")]))
 
 
 # ---------- triggering ----------

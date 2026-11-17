@@ -17,7 +17,7 @@ from dg_link_helper.engine.guards import check_card
 from dg_link_helper.engine.knowledge import FetchResult
 from dg_link_helper.engine.sources import Allowlist, load_sources
 from dg_link_helper.events import CardEvent, TranscriptEvent
-from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text
+from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text, redirects_only
 
 REPO = Path(__file__).resolve().parent.parent
 DOC_FIXTURES = REPO / "tests" / "fixtures" / "docs"
@@ -141,7 +141,7 @@ def test_small_talk_gives_no_card(allowlist, index):
 
 
 def test_pricing_promise_gives_no_card(allowlist, index):
-    assert _run(_llm(_card(PROMISE)), allowlist, index, _fixture("sample_2.txt")) == []
+    assert redirects_only(_run(_llm(_card(PROMISE)), allowlist, index, _fixture("sample_2.txt")))
 
 
 def test_pricing_deflection_has_no_numbers(allowlist, index):
@@ -152,12 +152,14 @@ def test_pricing_deflection_has_no_numbers(allowlist, index):
 
 def test_unapproved_link_gives_no_card(allowlist, index):
     llm = _llm(_card("See this page.", "https://example.com/x"))
-    assert _run(llm, allowlist, index, _customer("Where are the keyterm docs?")) == []
+    assert redirects_only(_run(llm, allowlist, index, _customer("Where are the keyterm docs?")))
 
 
 def test_critic_fail_gives_no_card(allowlist, index):
     llm = _llm(_card("Use Keyterm Prompting on Nova-3.", KEYTERM), critic=FAIL_JSON)
-    assert _run(llm, allowlist, index, _customer("Should we still use keyword boosts?")) == []
+    assert redirects_only(
+        _run(llm, allowlist, index, _customer("Should we still use keyword boosts?"))
+    )
 
 
 def test_search_exception_gives_no_card_and_no_llm_call(allowlist):
@@ -217,7 +219,7 @@ def test_retrieved_offlist_url_cited_by_writer_is_still_rejected(allowlist):
             return [Chunk(url=rogue, title="Rogue", text="keyterm boosts")]
 
     llm = _llm(_card("Use this.", rogue))
-    assert _run(llm, allowlist, Rogue(), _customer("Keyword boosts on Nova-3?")) == []
+    assert redirects_only(_run(llm, allowlist, Rogue(), _customer("Keyword boosts on Nova-3?")))
     assert f"URL: {rogue}" in _retrieved(llm.calls[0])  # it was retrieved, but card dropped
 
 

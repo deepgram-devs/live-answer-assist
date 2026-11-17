@@ -38,6 +38,7 @@ from dg_link_helper.engine.docs_index import (
     tokenize,
 )
 from dg_link_helper.engine.knowledge import FetchResult
+from dg_link_helper.engine.routing import Routing
 from dg_link_helper.events import Link
 from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text
 
@@ -465,7 +466,7 @@ def test_pipeline_static_knowledge_stays_cached_before_retrieved(index) -> None:
     static, instructions, retrieved = llm.calls[0].system
     assert static["cache_control"] == {"type": "ephemeral"} and "STATIC TOC" in static["text"]
     assert instructions["cache_control"] == {"type": "ephemeral"}
-    assert instructions["text"] == WRITER_SYS
+    assert instructions["text"] == WRITER_SYS + "\n\n" + Routing().prompt_text()
     assert "cache_control" not in retrieved
 
 

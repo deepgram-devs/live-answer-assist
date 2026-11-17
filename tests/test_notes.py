@@ -32,7 +32,7 @@ from dg_link_helper.engine.search import CallSearch
 from dg_link_helper.engine.sources import Allowlist, load_sources
 from dg_link_helper.events import TranscriptEvent
 from dg_link_helper.profiles import ProfileError, load_profile, parse_profile
-from tests.fakes import FakeLlm, LlmCall, critic_json
+from tests.fakes import FakeLlm, LlmCall, critic_json, is_redirect
 
 REPO = Path(__file__).resolve().parent.parent
 HEX = "0123456789abcdef0123456789abcdef"
@@ -318,7 +318,7 @@ def test_card_linking_a_notes_url_is_dropped(notes_dir):
     llm = FakeLlm(handler=handler)
     result = asyncio.run(_pipeline(llm, CallSearch(index), allowlist).run(
         f"[Customer] {QUESTION}", QUESTION))
-    assert result.card is None
+    assert is_redirect(result.card)
     assert result.reason.startswith("checks_failed")
     assert len(llm.calls) == 1  # dropped by code before the critic
     retrieved = llm.calls[0].system[-1]["text"]

@@ -19,7 +19,7 @@ from dg_link_helper.engine.answer import (
     redact_urls,
 )
 from dg_link_helper.events import CardEvent, Link
-from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text
+from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text, is_redirect
 
 REPO = Path(__file__).resolve().parent.parent
 PROMPTS_DIR = REPO / "prompts"
@@ -165,7 +165,7 @@ def test_unapproved_url_rejected_without_critic():
     text = CARD_TEXT.replace(DIAR, "https://evil.example.com/docs")
     llm = _llm(text)
     result = _run(_pipeline(llm))
-    assert result.card is None
+    assert is_redirect(result.card)
     assert result.reason.startswith("checks_failed:")
     assert "evil.example.com" in result.reason
     assert _roles(llm) == ["writer"]
@@ -178,7 +178,7 @@ def test_pricing_promise_rejected():
     )
     llm = _llm(text)
     result = _run(_pipeline(llm))
-    assert result.card is None
+    assert is_redirect(result.card)
     assert "commitment: discount" in result.reason
     assert _roles(llm) == ["writer"]
 
@@ -211,7 +211,7 @@ CONFIDENCE: High — none"""
 def test_critic_failure_drops_card(critic):
     llm = _llm(CARD_TEXT, critic)
     result = _run(_pipeline(llm))
-    assert result.card is None
+    assert is_redirect(result.card)
     assert result.reason.startswith(("critic_rejected", "critic_error"))
     assert _roles(llm) == ["writer", "critic"]
 
@@ -239,7 +239,7 @@ def test_checker_raises_gives_no_card():
         raise ValueError("bug")
 
     result = _run(_pipeline(_llm(CARD_TEXT), bad_checker))
-    assert result.card is None
+    assert is_redirect(result.card)
     assert result.reason == "error"
 
 
@@ -255,7 +255,7 @@ def test_empty_card_dropped_before_critic():
     text = "QUESTION: Something\nSAY THIS:\nDETAILS:\nLINKS:\nCONFIDENCE: Low — none"
     llm = _llm(text)
     result = _run(_pipeline(llm))
-    assert result.card is None
+    assert is_redirect(result.card)
     assert result.reason.startswith("checks_failed")
     assert _roles(llm) == ["writer"]
 
@@ -542,7 +542,7 @@ def test_url_in_fallback_question_is_redacted():
 )
 def test_non_finite_critic_score_drops_card(critic):
     result = _run(_pipeline(_llm(CARD_TEXT, critic)))
-    assert result.card is None
+    assert is_redirect(result.card)
     assert result.reason == "critic_error"
 
 
@@ -578,7 +578,7 @@ def test_deadline_covers_writer_plus_critic():
 
     llm.complete = complete
     result = _run(_pipeline(llm, deadline_s=0.15))
-    assert result.card is None
+    assert is_redirect(result.card)
     assert result.reason == "timeout"
 
 
@@ -715,7 +715,7 @@ def test_truncated_critic_drops_card_even_if_json_parses():
 
     llm = FakeLlm(responses=[CARD_TEXT, LlmResult(text=PASS_JSON, stop_reason="max_tokens")])
     result = _run(_pipeline(llm))
-    assert result.card is None
+    assert is_redirect(result.card)
     assert result.reason == "critic_truncated"
     assert "critic_ms" in result.timings
 
@@ -864,7 +864,7 @@ def test_critic_abnormal_stop_reason_gives_no_card(stop):
 
     llm = FakeLlm(responses=[CARD_TEXT, LlmResult(text=PASS_JSON, stop_reason=stop)])
     result = _run(_pipeline(llm))
-    assert result.card is None
+    assert is_redirect(result.card)
     assert result.reason == f"critic_stop:{stop}"
 
 
@@ -882,7 +882,7 @@ def test_refusal_via_sdk_response():
 def test_critic_any_failed_check_drops_card(check):
     llm = _llm(CARD_TEXT, critic_json(failed=(check,)))
     result = _run(_pipeline(llm))
-    assert result.card is None
+    assert is_redirect(result.card)
     assert result.reason == f"critic_rejected: failed checks={check}"
 
 
@@ -893,7 +893,7 @@ def test_critic_any_failed_check_drops_card(check):
 ])
 def test_critic_missing_checks_drops_card(critic):
     result = _run(_pipeline(_llm(CARD_TEXT, critic)))
-    assert result.card is None
+    assert is_redirect(result.card)
     assert result.reason.startswith("critic_rejected: failed checks=")
 
 

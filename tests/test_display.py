@@ -155,3 +155,33 @@ def test_render_caps_links_at_three() -> None:
     out = render_card(card, color=False, width=80)
     assert out.count("• ") == 3
     assert "Fourth" not in out
+
+
+# ---------- no_answer redirect cards ----------
+
+def _no_answer(**overrides) -> CardEvent:
+    data = dict(id="n1", question="Why is Japanese accuracy lower?", kind="no_answer",
+                ask="Research", latency_ms=1400, utterance="why is japanese worse")
+    data.update(overrides)
+    return CardEvent(**data)
+
+
+def test_no_answer_render_shows_question_and_team_only() -> None:
+    lines = render_card(_no_answer()).splitlines()
+    assert lines[1:] == [
+        "Q: Why is Japanese accuracy lower?",
+        "No approved answer — ask: Research",
+        "1.4s",
+    ]
+    assert "ANSWER" not in "\n".join(lines) and "confidence" not in "\n".join(lines)
+
+
+def test_no_answer_label_is_yellow_when_colored() -> None:
+    out = render_card(_no_answer(), color=True)
+    assert "\x1b[33mNo approved answer — ask:\x1b[0m Research" in out
+
+
+def test_no_answer_text_is_sanitized() -> None:
+    out = render_card(_no_answer(question="Q\x1b[31m?\nnext", ask="Sup\x1b]8;;x\x07port"))
+    assert "\x1b" not in out and "\x07" not in out
+    assert "Q: Q[31m? next" in out

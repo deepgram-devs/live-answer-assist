@@ -214,6 +214,7 @@ def apply_profile(
     if args.fetch_deadline is None:
         args.fetch_deadline = settings.get("fetch_deadline", DEFAULT_FETCH_DEADLINE_S)
     args.keyterms = list(settings.get("keyterms", ()))
+    args.routing = profile.routing  # team list for no_answer cards (engine gets it as an arg)
     args.writer_model = _env_model(
         environ, "WRITER_MODEL", settings.get("writer_model", DEFAULT_MODEL)
     )
@@ -423,6 +424,7 @@ async def run(
             writer_effort=args.writer_effort,
             critic_effort=args.critic_effort,
             cache_ttl=args.cache_ttl,
+            routing=args.routing,
         )
         if not args.no_warmup:
             await _warm_up(pipeline, display)

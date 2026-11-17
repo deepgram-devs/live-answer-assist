@@ -16,7 +16,7 @@ from dg_link_helper.engine.docs_index import DocsIndex
 from dg_link_helper.engine.guards import check_card
 from dg_link_helper.engine.search import CallSearch
 from dg_link_helper.events import CardEvent, TranscriptEvent
-from tests.fakes import instructions_text
+from tests.fakes import instructions_text, redirects_only
 from tests.test_dod_retriever import (  # noqa: F401  (module fixtures)
     CRITIC_SYS,
     DEFLECT,
@@ -105,7 +105,9 @@ def test_small_talk_gives_no_card_with_callsearch(allowlist, index):
 
 
 def test_pricing_promise_gives_no_card_with_callsearch(allowlist, index):
-    assert _run(_llm(_card(PROMISE)), allowlist, _search(index), _fixture("sample_2.txt")) == []
+    assert redirects_only(
+        _run(_llm(_card(PROMISE)), allowlist, _search(index), _fixture("sample_2.txt"))
+    )
 
 
 def test_pricing_deflection_has_no_numbers_with_callsearch(allowlist, index):
@@ -115,13 +117,15 @@ def test_pricing_deflection_has_no_numbers_with_callsearch(allowlist, index):
 
 def test_unapproved_link_rejected_with_callsearch(allowlist, index):
     llm = _llm(_card("See this page.", "https://example.com/x"))
-    assert _run(llm, allowlist, _search(index), _customer("Where are the keyterm docs?")) == []
+    assert redirects_only(
+        _run(llm, allowlist, _search(index), _customer("Where are the keyterm docs?"))
+    )
 
 
 def test_critic_fail_gives_no_card_with_callsearch(allowlist, index):
     llm = _llm(_card("Use Keyterm Prompting on Nova-3.", KEYTERM), critic=FAIL_JSON)
-    assert _run(llm, allowlist, _search(index),
-                _customer("Should we still use keyword boosts?")) == []
+    assert redirects_only(_run(llm, allowlist, _search(index),
+                _customer("Should we still use keyword boosts?")))
 
 
 def test_utterance_end_path_does_exactly_one_search_through_core(allowlist, index):

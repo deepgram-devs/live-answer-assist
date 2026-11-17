@@ -18,3 +18,17 @@ keyterms = [
 # critic_effort = "low"
 # cache_ttl = "5m"             # 5m | 1h
 # fetch_deadline = 60          # seconds
+
+[routing]
+# Who the rep should ask when no approved answer can be shown ("No approved answer — ask: X").
+# PLACEHOLDERS: replace these with your real teams or Slack channels. The writer picks one name
+# from this list per card (using `covers` as the hint); anything else becomes `default`.
+default = "Product / Engineering"
+teams = [
+  { name = "Product / Engineering", covers = "why a feature or model behaves a certain way, limits, internals" },
+  { name = "Research", covers = "accuracy, model quality, languages" },
+  { name = "Account team", covers = "pricing, contracts, discounts" },
+  { name = "Security / Compliance", covers = "SOC 2, HIPAA, data retention, privacy" },
+  { name = "Support", covers = "bugs, outages, account problems" },
+  { name = "Product", covers = "roadmap, release dates" },
+]

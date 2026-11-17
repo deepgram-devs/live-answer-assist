@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from dg_link_helper.engine.llm import LlmResult
+from dg_link_helper.engine.routing import ROUTING_HEADER
 
 
 CRITIC_CHECK_NAMES = (
@@ -29,9 +30,11 @@ def instructions_text(system: Any) -> str:
 
     It is the last prompt-cached block: after the table of contents (if any), before the
     uncached retrieved block (if any).
+    The writer's team list (appended by the pipeline, see engine.routing) is left out, so
+    tests can compare against the configured instructions.
     """
     cached = [b for b in system if isinstance(b, dict) and "cache_control" in b]
-    return cached[-1]["text"]
+    return cached[-1]["text"].split("\n\n" + ROUTING_HEADER, 1)[0]
 
 
 @dataclass
@@ -90,3 +93,19 @@ class FakeLlm:
             if isinstance(item, BaseException):
                 raise item
         return item if isinstance(item, LlmResult) else LlmResult(text=item)
+
+
+def is_redirect(card: Any) -> bool:
+    """True for a "No approved answer" card: kind no_answer, no say and no links."""
+    return (
+        card is not None
+        and card.kind == "no_answer"
+        and card.say == ""
+        and card.links == []
+        and bool(card.ask)
+    )
+
+
+def redirects_only(cards: list[Any]) -> bool:
+    """True if `cards` is non-empty and every card is a no-draft-content redirect."""
+    return bool(cards) and all(is_redirect(card) for card in cards)

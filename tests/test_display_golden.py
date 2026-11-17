@@ -53,6 +53,14 @@ CARDS = {
         confidence=0.72,
         latency_ms=2950,
     ),
+    "no_answer_card": CardEvent(
+        id="c4",
+        question="Why does Nova-3 sometimes drop filler words in Japanese transcripts?",
+        kind="no_answer",
+        ask="Research",
+        latency_ms=1400,
+        utterance="why does nova three drop the filler words in japanese",
+    ),
 }
 
 

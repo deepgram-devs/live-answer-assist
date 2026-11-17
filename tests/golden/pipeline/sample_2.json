@@ -1,6 +1,8 @@
 {
   "card": {
+    "ask": "Product / Engineering",
     "confidence": 0.6,
+    "kind": "answer",
     "latency_ms": 0.0,
     "links": [],
     "question": "Can Deepgram commit to a lower price if they sign before December?",
