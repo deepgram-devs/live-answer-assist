@@ -36,9 +36,12 @@ _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 # A rejected draft URL: optional scheme, slashes (browsers also accept "\\" and 3+), host, rest.
 _DEFANG_RE = re.compile(r"^(?:([a-z][a-z0-9+.-]*):)?([/\\]{2,})?([^/?#]*)(.*)$",
                         re.IGNORECASE | re.DOTALL)
-# Leading whitespace (incl. Unicode spaces) and zero-width/format chars (ZWSP..RLM, word
-# joiner..invisible plus, Mongolian vowel separator, BOM) a renderer might skip before linking.
-_LEADING_SPACE_RE = re.compile(r"^[\s\u180e\u200b-\u200f\u2060-\u2064\ufeff]+")
+# Leading whitespace (incl. Unicode spaces) and zero-width/format chars (ZWSP..RLM, bidi
+# embeddings/overrides LRE..RLO, word joiner..invisible plus, bidi isolates LRI..PDI, Mongolian
+# vowel separator, BOM) a renderer might skip before linking.
+_LEADING_SPACE_RE = re.compile(
+    r"^[\s\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]+"
+)
 
 
 def defang(url: str) -> str:

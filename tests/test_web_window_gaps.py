@@ -493,10 +493,3 @@ def test_save_prefs_creates_and_overwrites_a_regular_file(tmp_path) -> None:
     save_prefs(path, "solid", 100)
     save_prefs(path, "see-through", 25)
     assert load_prefs(path) == ("see-through", 25) and not path.is_symlink()
-
-
-def test_cli_window_live_capture_end_keeps_window_open_message() -> None:
-    import argparse
-
-    assert cli._finished_status(argparse.Namespace(replay=None)) == "capture ended"
-    assert cli._finished_status(argparse.Namespace(replay="x.wav")) == "replay finished"

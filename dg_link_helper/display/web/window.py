@@ -10,6 +10,8 @@ Shutdown, whichever side ends first:
 - window closed, page close button (server ``on_close`` -> ``close``), Ctrl-C or Quit -> the
   window is hidden right away (so it doesn't look stuck during cleanup) and ``request_stop``
   cancels the pipeline task in its loop; the pipeline thread then destroys the window.
+  A watchdog destroys the hidden window anyway if the pipeline hasn't stopped within
+  ``STOP_TIMEOUT_S``, so a hung cleanup can't leave an invisible app running.
   Ctrl-C while the window is up arrives as a Cocoa terminate request (pywebview installs a Mach
   SIGINT handler), which fires the window's ``closing`` event: the first one is turned into a
   clean stop (terminate cancelled), a second one is allowed through as a force quit.
@@ -51,7 +53,7 @@ TOP = 40  # from the top of the screen: clears the macOS menu bar plus a margin
 BACKGROUND = "#0B0B0C"  # shown only before the page paints (the window is transparent)
 NS_WINDOW_SHARING_NONE = 0  # AppKit NSWindowSharingNone
 START_TIMEOUT_S = 15.0  # the page server starts before any slow startup work
-STOP_TIMEOUT_S = 10.0  # max wait for the pipeline thread after the window is gone
+STOP_TIMEOUT_S = 10.0  # max wait for the pipeline to stop after a close / the window is gone
 
 log = logging.getLogger("dg_link_helper.display.web.window")
 
@@ -141,6 +143,8 @@ class FloatingWindow:
         self._window: Any = None
         self._window_closed = threading.Event()
         self._shown = False  # the window has been shown (guarded by _lock)
+        self._destroy_claimed = False  # someone is destroying the window (guarded by _lock)
+        self._watchdog_started = False  # guarded by _lock
         self._closing_seen = False
         self._error: BaseException | None = None
         self._expanded = (WIDTH, HEIGHT)  # cached: reading the size can block off the main thread
@@ -173,6 +177,7 @@ class FloatingWindow:
         """The page's close button: hide the window now, then stop (thread-safe)."""
         self._hide()
         self.request_stop()
+        self._start_watchdog()
 
     def collapse(self, collapsed: bool) -> None:
         """Shrink the window to the header pill (or restore it), keeping its top-right corner.
@@ -186,6 +191,7 @@ class FloatingWindow:
                 return
             if collapsed == self._collapsed:
                 return
+            previous = self._collapsed
             self._collapsed = collapsed
             width, height = self._expanded
         if collapsed:
@@ -195,6 +201,8 @@ class FloatingWindow:
             window.resize(width, height, fix_point=fix.NORTH | fix.EAST)
         except Exception as exc:
             log.warning("could not resize the window (%s)", type(exc).__name__)
+            with self._lock:  # the size didn't change: keep the state in step with it
+                self._collapsed = previous
 
     def save_prefs(self, mode: str, opacity: int) -> None:
         """Remember the page's see-through choice for the next run."""
@@ -316,7 +324,7 @@ class FloatingWindow:
         """The window is on screen (any thread). Destroy it now if the pipeline already ended."""
         with self._lock:
             self._shown = True
-            destroy = self._done.is_set() and not self._window_closed.is_set()
+            destroy = self._done.is_set() and self._claim_destroy()
             window = self._window
         if destroy and window is not None:
             _destroy(window)
@@ -339,6 +347,7 @@ class FloatingWindow:
         log.info("window closing: stopping")
         self._hide()
         self.request_stop()
+        self._start_watchdog()
         return False
 
     def _on_closed(self) -> None:
@@ -356,6 +365,33 @@ class FloatingWindow:
         except Exception as exc:
             log.warning("could not hide the window (%s)", type(exc).__name__)
 
+    def _claim_destroy(self) -> bool:
+        """True for the one caller that may destroy the window (call with ``_lock`` held)."""
+        if self._destroy_claimed or self._window_closed.is_set():
+            return False
+        self._destroy_claimed = True
+        return True
+
+    def _start_watchdog(self) -> None:
+        """After a close hid the window: destroy it if the pipeline doesn't stop in time."""
+        with self._lock:
+            if self._watchdog_started or self._done.is_set():
+                return
+            self._watchdog_started = True
+        threading.Thread(target=self._watchdog, name="dg-link-helper-watchdog",
+                         daemon=True).start()
+
+    def _watchdog(self) -> None:
+        if self._done.wait(self._stop_timeout_s):
+            return  # stopped in time: the pipeline thread closes the window
+        with self._lock:
+            window = self._window if self._shown and self._claim_destroy() else None
+        if window is None:
+            return
+        log.warning("the pipeline did not stop within %.0fs; closing the window anyway",
+                    self._stop_timeout_s)
+        _destroy(window)
+
     # ---------- pipeline thread ----------
 
     def _pipeline_thread(self, pipeline: Callable[[], Coroutine[Any, Any, None]]) -> None:
@@ -372,9 +408,9 @@ class FloatingWindow:
                 self._done.set()
                 self._stopped_at_done = self._stop.is_set()
                 # Not shown yet: _on_shown destroys it (destroy() would wait for the show).
-                shown = self._shown
+                destroy = window is not None and self._shown and self._claim_destroy()
             self._url_ready.set()  # unblock a main thread still waiting for the page
-            if window is not None and shown and not self._window_closed.is_set():
+            if destroy:
                 _destroy(window)
 
     async def _main(self, pipeline: Callable[[], Coroutine[Any, Any, None]]) -> None:

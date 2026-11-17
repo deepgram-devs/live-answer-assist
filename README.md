@@ -14,8 +14,10 @@ sees nothing. It works with any meeting app (Zoom, Google Meet, Teams, a browser
 captures audio on your Mac instead of integrating with each platform.
 
 Cards never promise pricing, discounts, roadmap or dates, or SLAs. Answers and links come only from
-approved sources (`sources.csv`, `customer_safe=yes`). If a card can't pass the safety checks, you
-get no card.
+approved sources (`sources.csv`, `customer_safe=yes`). If the customer asked a real question but no
+card passes the safety checks, you get a **"No approved answer — ask: <team>"** card instead, with
+no draft text and no links (see [No approved answer](#no-approved-answer-redirect-cards)). Small
+talk gets nothing.
 
 ---
 
@@ -44,8 +46,10 @@ is talking without guessing.
    - **code checks**: every URL must be on the allowlist, and the commitment guard drops answers that
      promise pricing, roadmap or SLAs.
    - the **critic** (one LLM call, single pass, no revision loop).
-   - a `CardEvent` if everything passes, otherwise nothing.
-4. **Display** prints the card in the terminal.
+   - a `CardEvent` if everything passes; a "No approved answer — ask: <team>" redirect card if the
+     writer saw a real question but the card failed; otherwise nothing.
+4. **Display** prints the card in the terminal, or shows it in the floating card window or a
+   browser page (`--ui`, see [Card window](#card-window---ui-window)).
 
 Docs pages are fetched once at **startup** (as Markdown, cached on disk) and split into small
 heading-based chunks in a local search index. For each customer question, a fast keyword search
@@ -71,6 +75,7 @@ card within about 3 seconds of the customer finishing a question.
 ```sh
 python3.12 -m venv .venv
 .venv/bin/pip install -e '.[test]'
+.venv/bin/pip install -e '.[ui]'    # optional: the floating card window (--ui window, pywebview)
 ```
 
 Always run the tool and tests through `.venv/bin/...` (for example `.venv/bin/dg-link-helper`,
@@ -96,6 +101,7 @@ Optional:
 | `CRITIC_MODEL` | `claude-haiku-5-5` | Model that reviews the card |
 | `WRITER_EFFORT` | `low` | Writer effort: `low`, `medium` or `high` |
 | `CRITIC_EFFORT` | `low` | Critic effort: `low`, `medium` or `high` |
+| `MIN_CRITIC_SCORE` | `8` | Critic score a card needs, 1-10 (see [Debug mode](#debug-mode---debug)) |
 
 Writer and critic calls run with extended thinking disabled and effort `low` to stay within the
 ~3 s latency budget. These variables override the same settings in a [profile](#profiles).
@@ -227,6 +233,16 @@ Your mic (the default input, or `--mic-device`) is sent as the customer channel 
 silent, so every question you ask can produce a card. It can't be combined with `--system-device`
 or `--replay`.
 
+To test the window, redirect cards and drafts in one go (needs the `ui` extra):
+
+```sh
+.venv/bin/dg-link-helper --live --mic-as-customer --ui window --debug
+```
+
+Ask a question the docs cover (a card), one they can't answer, such as "why is that limit what it
+is?" (a "No approved answer — ask: <team>" card plus the DEBUG panel with the draft and its score),
+and some small talk (nothing).
+
 ### Replay a recording (no live call needed)
 
 ```sh
@@ -239,24 +255,100 @@ The file is streamed to Deepgram at **real-time speed**, so it behaves like a li
 - **Mono WAV:** treated as customer-only (the rep channel is silent).
 - Format: **16-bit PCM** WAV. Any sample rate; it is passed to Deepgram as is.
 
+### Where cards appear (`--ui`)
+
+| `--ui` | What you get |
+|---|---|
+| `terminal` (default) | Cards printed in the terminal |
+| `window` | A floating card window, always on top (needs `.venv/bin/pip install -e '.[ui]'`) |
+| `browser` | The same card page in your default browser (no always-on-top, no see-through) |
+
+`--ui window` without the `ui` extra stops right away (exit code 2) with the install command.
+Status lines still print in the terminal in every mode.
+
+### Card window (`--ui window`)
+
+```sh
+.venv/bin/dg-link-helper --live --ui window
+```
+
+A small dark window (about 380×560) opens at the top right of the screen and stays on top of the
+meeting. The newest card is on top and older ones are dimmed below it (the last 10 are kept);
+"No approved answer — ask: <team>" cards are amber, and with `--debug` a dashed "DEBUG — draft,
+not approved" panel sits under its card. The header has:
+
+- a pulsing **listening** dot and the current status;
+- a **Solid / See-through** toggle (also **⌘T**); in see-through mode an opacity slider
+  (20-100%) appears. See-through makes the panel background transparent so the meeting stays visible behind it; card text stays
+  readable. The choice is remembered for the next run;
+- a **transcript** toggle: a collapsible live transcript (finals only, You / Customer), collapsed
+  by default, for catching up;
+- **collapse**: shrink the window to a small pill (click again to expand);
+- **close**: stops the app (same as Ctrl-C).
+
+Drag the window by its header (the status area). Clicking a link opens it in your default
+browser; only links that were on an approved card can be opened. Each card shows its latency and
+confidence as small labels. With `--replay`, the window stays open after the replay finishes
+("replay finished — close this window to exit") so you can read the cards; close it to exit.
+
+> **Screen sharing: share a single window or tab, never the entire screen.** The window asks macOS
+> to keep it out of screen captures (`NSWindow.sharingType = none`), but newer capture paths
+> (for example ScreenCaptureKit-based sharing in some meeting apps) may ignore that. Before a
+> customer call, start a test meeting, share the way you normally do and check by hand that the
+> window doesn't show up for the other side.
+
 ### Card page (`--ui browser`)
 
 ```sh
 .venv/bin/dg-link-helper --live --ui browser
 ```
 
-Instead of printing cards in the terminal, this starts a small local server and opens a card page
-in your default browser (status lines still print in the terminal, with the page URL once). The
-page shows the newest card on top, older ones dimmed, "No approved answer — ask: <team>" cards in
-amber, and with `--debug` a dashed "DEBUG — draft, not approved" panel under its card. A
-collapsible live transcript (You / Customer) is in the header, plus a Solid / See-through toggle
-(⌘T; the choice is remembered). Clicking a link opens it in your browser; only links that were on
-an approved card can be opened.
+Instead of printing cards in the terminal, this opens the same card page in your default browser
+(the page URL is printed once). Use it when the window extra isn't installed. Everything above
+works except always-on-top, see-through over other apps and shrinking the window to a pill.
 
-The server listens on `127.0.0.1` only, on a random port, and the page URL carries a random
-per-run token: only that page can read the cards. Don't share the URL. When you share your screen
-in a meeting, share a single window or tab, not the entire screen, and check what the customer
-sees.
+Both modes use a small local server: it listens on `127.0.0.1` only, on a random port, and the
+page URL carries a random per-run token, so only that page can read the cards. Don't share the
+URL. The screen-sharing warning above applies to a browser tab too.
+
+### No approved answer (redirect cards)
+
+When the writer judged the customer's words a real question or request, but no safe card can be
+shown (the critic rejects it or scores it below `--min-score`, the critic errors, the URL
+allowlist or commitment guard drops it, or the approved docs don't cover it), you get a redirect
+card instead of silence:
+
+```
+Q: Why is Nova-3 capped at 500 tokens for keyterms?
+No approved answer — ask: Product / Engineering
+```
+
+It shows only the question and a team to ask: **never any text or links from the rejected draft.**
+Small talk and anything the writer marks `NO_CARD` still get nothing, and so do writer errors and
+timeouts (it isn't known that it was a question). The redirect costs no extra LLM call: the writer
+already adds one `ASK: <team>` line to every card, picked from the profile's `[routing]` list (see
+Profiles); an unknown or missing team becomes the profile's `default`. Pricing and discount asks
+still get the deflection card first when it passes.
+
+### Debug mode (`--debug`)
+
+**For testing only: it shows drafts that were NOT approved.** Don't use it on a customer call.
+
+```sh
+.venv/bin/dg-link-helper --replay call.wav --debug
+```
+
+For every customer utterance the writer handles, a "DEBUG — draft, not approved" block shows the
+question, the drafted answer, its links as plain text (never clickable; links not on the allowlist
+are marked REJECTED), the critic's `score N / threshold M`, failed checks, guard reasons and the
+outcome (card, no_answer with its team, no_card or error). Without `--debug` no draft text ever
+leaves the engine.
+
+`--min-score N` (1-10, default 8) sets the critic score a card needs. Precedence: `--min-score` >
+env `MIN_CRITIC_SCORE` > profile `[settings] min_score` > 8. A card is shown only if every critic
+check passes **and** the score is at least the threshold; the critic's own `passes` field is shown
+in debug output but isn't the gate. The URL allowlist and the commitment guard always run first
+and the no-commitments and grounded checks must always pass, whatever the threshold.
 
 ### Profiles
 
@@ -277,6 +369,15 @@ critic_effort = "low"
 cache_ttl = "5m"          # 5m | 1h
 fetch_deadline = 60       # seconds
 keyterms = ["async", "SDK", "WebSocket", "Nova-3"]   # Deepgram keyterm prompting
+min_score = 8             # critic score threshold, 1-10
+
+[routing]                 # teams for "No approved answer — ask: <team>" cards
+default = "Product / Engineering"
+teams = [
+  { name = "Product / Engineering", covers = "why a feature or model behaves a certain way, limits, internals" },
+  { name = "Research", covers = "accuracy, model quality, languages" },
+  # ...
+]
 ```
 
 Shipped profiles:
@@ -300,6 +401,21 @@ then change `description`, `audience_prompt` (a new audience file goes next to t
 stops with an error listing the available profiles. An unknown or invalid key in `profile.toml`,
 or an `audience_prompt` / `sources` file that doesn't exist, stops with an error naming it
 (exit code 2).
+
+**Routing.** `[routing]` lists the teams a redirect card can name: each has a `name` (shown on
+the card) and `covers` (a hint the writer uses to pick one). `default` must be one of the names;
+it is used when the writer's pick isn't on the list. Without a `[routing]` table the built-in list
+below is used. **The shipped teams are placeholders: replace them with your real teams or Slack
+channels** (AppEng and Sales can differ).
+
+| Team | Covers |
+|---|---|
+| Product / Engineering (default) | why a feature or model behaves a certain way, limits, internals |
+| Research | accuracy, model quality, languages |
+| Account team | pricing, contracts, discounts |
+| Security / Compliance | SOC 2, HIPAA, data retention, privacy |
+| Support | bugs, outages, account problems |
+| Product | roadmap, release dates |
 
 **Profiles are trusted local config.** A profile picks which prompt the LLM follows and which
 sources become the link allowlist, so only use profiles from this repo (or ones you wrote and
@@ -419,6 +535,8 @@ confidence 0.9 · 1.8s
 
 A request for docs gets a link-only card: just the link(s), no ANSWER line. The footer shows
 the critic's confidence and the latency from the end of the customer's utterance to the card.
+A question with no approved answer gets a redirect card (`No approved answer — ask: <team>`)
+instead; see No approved answer above.
 
 ---
 
@@ -452,10 +570,12 @@ The prompts ask for safe answers, and the code enforces it:
   doubt, no card.
 - **Internal notes are never linked.** URLs in notes are replaced before the LLM sees them, and
   the allowlist would drop a notes URL anyway (see Internal notes).
-- **Critic.** One fast review pass per card. If the critic rejects the card, errors, times out or
-  returns invalid JSON, nothing is shown.
+- **Critic.** One fast review pass per card, with a score threshold (`--min-score`, default 8).
+  If the critic rejects the card, scores it too low, errors, times out or returns invalid JSON,
+  the draft is never shown: the rep gets a "No approved answer — ask: <team>" redirect card with
+  only the question and a team.
 - **No card is better than a bad card.** Small talk and statements that need no answer produce no
-  card.
+  card at all.
 
 Known limitation: the commitment guard matches explicit wording. A promise phrased in an unusual way
 relies on the critic to catch it. The rep is always the final filter: read the card before you say
@@ -491,7 +611,7 @@ instead or rebuild the snapshot from the cache.
 
 ```
 dg_link_helper/
-  events.py            TranscriptEvent, CardEvent: the only module every component shares
+  events.py            TranscriptEvent, CardEvent, DebugEvent, StatusEvent: shared by every component
   cli.py               the only place that wires capture → engine → display
   profiles.py          load profiles/<name>/profile.toml (used only by cli.py)
   capture/
@@ -512,6 +632,9 @@ dg_link_helper/
     llm.py             thin LLM interface (Anthropic in production, fakes in tests)
   display/
     terminal.py        terminal card renderer
+    web/server.py      local WebSocket + static page server (127.0.0.1, per-run token)
+    web/window.py      floating pywebview window (optional ui extra)
+    web/static/        the card page: index.html, app.css, app.js (no build step, no CDN)
 prompts/               writer/critic/audience prompts (verbatim) + live-mode addendum
 profiles/              role profiles: audience prompt, sources, settings (see Profiles)
 ```
@@ -531,9 +654,30 @@ Every event is a dataclass with `to_json()` / `from_json()` and a schema version
  "confidence": 0.95, "latency_ms": 1200, "utterance": "Can you send me the diarization docs?"}
 ```
 
-New event types (for example `status` or `error`) may be added, but existing fields never change
-meaning. Because every boundary is serializable, the in-process queues can later be swapped for a
-local WebSocket without changing the engine.
+`CardEvent.kind` is `"answer"` (default) or `"no_answer"`; `CardEvent.ask` is the team to ask
+(set on `no_answer` cards, which always have `say=""` and `links=[]`). Readers that don't know
+these keys ignore them.
+
+```json
+{"type": "card", "v": 1, "id": "c-4", "question": "Why is Nova-3 capped at 500 tokens for keyterms?",
+ "say": "", "links": [], "confidence": 0.0, "latency_ms": 2100, "utterance": "...",
+ "kind": "no_answer", "ask": "Product / Engineering"}
+```
+
+- `DebugEvent` (`type="debug"`, only with `--debug`): `id`, `question`, `utterance`, `draft_say`,
+  `draft_links` (each with `allowlisted`), `ask`, `critic_score`, `threshold`, `critic_passes`,
+  `failed_checks`, `guard_reasons`, `outcome` (`card`, `no_answer`, `no_card`, `error`), `reason`,
+  `timings`.
+- `StatusEvent` (`type="status"`): `message` and `state` (`info`, `listening`, `stopping`,
+  `stopped`, `error`), for the window's status line.
+
+New event types may be added, but existing fields never change meaning.
+
+**Display transport.** In the terminal the components connect through in-process async iterators.
+`--ui window` and `--ui browser` push the same event JSON over a local WebSocket
+(`127.0.0.1`, random port, random per-run token in the page URL) to a static page. That socket is
+the swappable display boundary: a native app or Deepgram Saga could connect to it instead of the
+bundled page, without changing the engine.
 
 ### Import rule
 
@@ -550,8 +694,8 @@ can feed it transcripts directly and render cards however they like.
 
 ### Not in v1
 
-A native menu-bar app with a floating card window, system audio without BlackHole, calendar-based
-auto-start, and Saga integration are possible future phases. They are not part of this version.
+A native menu-bar app, system audio without BlackHole, calendar-based auto-start, and Saga
+integration are possible future phases. They are not part of this version.
 
 ---
 
@@ -574,9 +718,12 @@ or 16000 Hz in Audio MIDI Setup.
 - If you hear nothing, the Multi-Output Device doesn't include your headphones, or the primary device
   is wrong.
 - Cards appear only for customer questions and requests. Small talk and statements get no card by
-  design, and so do cards that fail the allowlist, the commitment guard or the critic (`-v` logs
-  why).
+  design. A question whose card fails the allowlist, the commitment guard or the critic gets a
+  "No approved answer" card (`-v` logs why; `--debug` shows the draft and score).
 - In replay mode, check the WAV layout: the customer must be on channel 1 (or use a mono file).
+
+**`--ui window` says the `ui` extra is missing.** Run `.venv/bin/pip install -e '.[ui]'`, or use
+`--ui browser`.
 
 **Ctrl-C doesn't stop it right away.** After Ctrl-C it prints `stopping…` and finishes any
 network call in flight (for example fetching sources at startup). If it hasn't stopped within a
