@@ -30,6 +30,7 @@ from dg_link_helper.capture.live import LiveCapture, list_input_devices  # noqa:
 from dg_link_helper.capture.replay import ReplayCapture  # noqa: E402
 from dg_link_helper.display.terminal import TerminalDisplay  # noqa: E402
 from dg_link_helper.display.web.server import EventServer, WebDisplay  # noqa: E402
+from dg_link_helper.display.web.window import FloatingWindow, import_webview  # noqa: E402
 from dg_link_helper.engine.answer import (  # noqa: E402
     AUDIENCES,
     CACHE_TTLS,
@@ -82,6 +83,8 @@ PROG = "dg-link-helper"
 UI_CHOICES = ("terminal", "window", "browser")
 UI_INSTALL_HINT = "--ui window needs pywebview: .venv/bin/pip install -e '.[ui]'"
 KEY_VARS = ("DEEPGRAM_API_KEY", "ANTHROPIC_API_KEY")
+# The floating window's see-through choice, kept across runs (each run is a new page origin).
+WINDOW_PREFS = Path(".cache") / "window.json"
 EXIT_OK, EXIT_ERROR, EXIT_USAGE = 0, 1, 2
 # Docs fetch progress: first line after this many seconds, then at most this often.
 PROGRESS_FIRST_S = 2.0
@@ -534,17 +537,22 @@ async def run(
                    state="stopped")
 
 
-async def run_web(args: argparse.Namespace, keys: Mapping[str, str], display: WebDisplay) -> None:
-    """--ui browser: start the local card page server, open the page, then `run`.
+async def run_web(
+    args: argparse.Namespace,
+    keys: Mapping[str, str],
+    display: WebDisplay,
+    open_page: Callable[[str], Any] | None = None,
+) -> None:
+    """--ui browser/window: start the local card page server, open the page, then `run`.
 
     The server starts first so the page can connect while sources load; it is closed on exit,
-    Ctrl-C or error.
+    Ctrl-C or error. `open_page(url)` shows the page (default: the default browser).
     """
     server = display.server
     await server.start()
     try:
         print(f"card page: {server.url}", flush=True)  # local only; the token is per run
-        await asyncio.to_thread(webbrowser.open, server.url)
+        await asyncio.to_thread(open_page or webbrowser.open, server.url)
         await run(args, keys, display, on_transcript=display.transcript)
     except Exception as exc:
         display.status(f"error: {type(exc).__name__}", state="error")  # details go to stderr
@@ -559,7 +567,27 @@ def check_ui(ui: str) -> str | None:
         return None
     if importlib.util.find_spec("webview") is None:
         return UI_INSTALL_HINT
-    return "--ui window is not available yet; use --ui browser"
+    try:
+        import_webview()
+    except ImportError:  # installed but broken (e.g. a missing pyobjc framework)
+        return UI_INSTALL_HINT
+    return None
+
+
+def run_window(
+    args: argparse.Namespace, keys: Mapping[str, str], terminal: TerminalDisplay
+) -> tuple[WebDisplay, bool]:
+    """--ui window: the floating window on this (main) thread, the pipeline in the background.
+
+    Returns the display and True if the user stopped the app (window/close button/Ctrl-C).
+    """
+    window = FloatingWindow(prefs_path=WINDOW_PREFS)
+    server = EventServer(
+        on_close=window.request_stop, on_collapse=window.collapse, on_prefs=window.save_prefs
+    )
+    display = WebDisplay(server, echo=terminal.status)
+    stopped = window.run(lambda: run_web(args, keys, display, open_page=window.page_ready))
+    return display, stopped
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -599,6 +627,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.ui == "browser":
             display = WebDisplay(EventServer(), echo=terminal.status)
             asyncio.run(run_web(args, keys, display))
+        elif args.ui == "window":
+            display, stopped = run_window(args, keys, terminal)
+            if stopped:
+                display.status("stopped")
         else:
             asyncio.run(run(args, keys, display))
     except KeyboardInterrupt:

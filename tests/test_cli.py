@@ -846,6 +846,10 @@ def test_import_rule():
         elif name.startswith("dg_link_helper/capture/"):
             bad = _only(imports, "dg_link_helper.events", "dg_link_helper.capture.base")
             assert not bad, (name, bad)
+        elif name == "dg_link_helper/display/web/window.py":
+            # the floating window shows the web display's page (same component)
+            bad = _only(imports, "dg_link_helper.events", "dg_link_helper.display.web.server")
+            assert not bad, (name, bad)
         elif name.startswith("dg_link_helper/display/"):
             bad = _only(imports, "dg_link_helper.events")
             assert not bad, (name, bad)

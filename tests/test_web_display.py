@@ -509,7 +509,9 @@ def test_upgrade_on_a_page_path_is_refused() -> None:
 # ---------- import rule ----------
 
 def test_web_display_imports_only_events_stdlib_and_websockets() -> None:
+    """server.py: events + stdlib + websockets; window.py: also webview and server.py."""
     for path in sorted(WEB_PKG.rglob("*.py")):
+        window = path.name == "window.py"
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -522,7 +524,8 @@ def test_web_display_imports_only_events_stdlib_and_websockets() -> None:
             for name in names:
                 top = name.split(".")[0]
                 ok = (name == "dg_link_helper.events" or top == "websockets"
-                      or top in sys.stdlib_module_names or top == "__future__")
+                      or top in sys.stdlib_module_names or top == "__future__"
+                      or (window and name in ("webview", "dg_link_helper.display.web.server")))
                 assert ok, (path.name, name)
 
 
@@ -546,10 +549,15 @@ def test_ui_window_without_pywebview_exits_2_with_install_hint(fakes, monkeypatc
     assert not FakeStt.instances
 
 
-def test_ui_window_with_pywebview_is_not_available_yet(fakes, monkeypatch, capsys):
+def test_ui_window_with_broken_pywebview_import_exits_2_with_install_hint(
+        fakes, monkeypatch, capsys):
     monkeypatch.setattr(cli.importlib.util, "find_spec", lambda name: object())
+    monkeypatch.setitem(sys.modules, "webview", None)  # import webview -> ImportError
     assert cli.main(_replay_args(fakes, "--ui", "window")) == 2
-    assert "not available yet" in capsys.readouterr().err
+    err = capsys.readouterr().err.strip().splitlines()
+    assert err == ["dg-link-helper: error: --ui window needs pywebview: "
+                   ".venv/bin/pip install -e '.[ui]'"]
+    assert not FakeStt.instances
 
 
 def test_ui_window_check_needs_no_keys(monkeypatch, capsys, tmp_path):

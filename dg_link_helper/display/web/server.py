@@ -11,9 +11,13 @@ Security model (the page shows call content, so only this user's own page may re
   (requiring it would mean putting the token in every asset URL). Only names in a fixed list are
   served, so nothing outside ``static/`` is reachable. Responses carry a strict CSP and
   ``Cache-Control: no-store``.
-- The page asks Python to open a link (``{"type": "open", "url": ...}``); only URLs that were
-  links on an answer card pushed by this server are opened (the engine already enforced the
-  allowlist). Debug draft URLs are never opened.
+- Pages are served for GET and HEAD only (HEAD gets no body); anything else is 405.
+- The page asks Python to open a link (``{"type": "open", "url": ...}``); only http(s) URLs that
+  were links on an answer card pushed by this server are opened (the engine already enforced the
+  allowlist), in the background, at most once per ``OPEN_DEDUPE_S`` per URL. Debug draft URLs are
+  never opened.
+- The floating window also sends ``close``, ``collapse`` and ``prefs`` (see-through mode and
+  opacity); each goes to an optional callback, only after its values are validated.
 
 Pushing never blocks the caller: each client has a bounded queue (oldest message dropped when
 full) drained by its own sender task. Imports only ``dg_link_helper.events``, the stdlib and
@@ -31,6 +35,7 @@ import json
 import logging
 import secrets
 import socket
+import time
 import webbrowser
 from collections import deque
 from collections.abc import Callable
@@ -45,6 +50,7 @@ from websockets.http11 import Request, Response
 
 from dg_link_helper.events import (
     CARD_ANSWER,
+    CARD_NO_ANSWER,
     CardEvent,
     DebugEvent,
     StatusEvent,
@@ -69,6 +75,14 @@ TRANSCRIPT_BUFFER = 50
 CLIENT_QUEUE = 256
 MAX_CLIENT_MESSAGE_BYTES = 4096  # the page only sends small control messages
 CLOSE_TIMEOUT_S = 2.0
+OPEN_DEDUPE_S = 2.0  # a double click (or two pages) opens a link once
+PAGE_METHODS = ("GET", "HEAD")
+OPEN_SCHEMES = ("http", "https")
+# See-through preferences the page may report (mirrors app.js).
+PREF_MODES = ("solid", "see-through")
+MIN_OPACITY, MAX_OPACITY = 20, 100
+# Debug outcomes that always follow a card with the same id (the others have no card).
+CARD_OUTCOMES = ("card", CARD_NO_ANSWER)
 
 log = logging.getLogger("dg_link_helper.display.web")
 
@@ -87,7 +101,10 @@ def _csp(port: int) -> str:
     ])
 
 
-def _response(status: int, reason: str, body: bytes, content_type: str, port: int) -> Response:
+def _response(
+    status: int, reason: str, body: bytes, content_type: str, port: int, *, head: bool = False
+) -> Response:
+    """An HTTP response with the security headers; ``head`` sends the headers only."""
     headers = Headers([
         ("Date", email.utils.formatdate(usegmt=True)),
         ("Connection", "close"),
@@ -99,7 +116,9 @@ def _response(status: int, reason: str, body: bytes, content_type: str, port: in
         ("Referrer-Policy", "no-referrer"),
         ("Cross-Origin-Resource-Policy", "same-origin"),
     ])
-    return Response(status, reason, headers, body)
+    if status == 405:
+        headers["Allow"] = ", ".join(PAGE_METHODS)
+    return Response(status, reason, headers, b"" if head else body)
 
 
 def _single_header(headers: Headers, name: str) -> str | None:
@@ -116,17 +135,27 @@ class EventServer:
         *,
         opener: Callable[[str], Any] | None = None,
         on_close: Callable[[], None] | None = None,
+        on_collapse: Callable[[bool], None] | None = None,
+        on_prefs: Callable[[str, int], None] | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         # opener(url) opens an approved link; resolved at call time so tests can patch it.
         self._opener = opener
-        # Called when the page's close button is pressed (the floating window uses it).
+        # Floating-window callbacks (called on the loop thread): the page's close button,
+        # collapse-to-pill toggle, and see-through preference (mode, opacity percent).
         self._on_close = on_close
+        self._on_collapse = on_collapse
+        self._on_prefs = on_prefs
+        self._clock = clock
+        self._opened: dict[str, float] = {}  # url -> when it was last opened
+        self._open_tasks: set[asyncio.Task[None]] = set()
         self.token = secrets.token_urlsafe(24)
         self._server: Server | None = None
         self._port = 0
         self._seq = 0
-        self._cards: deque[tuple[int, str]] = deque(maxlen=CARD_BUFFER)
-        self._debug: deque[tuple[int, str]] = deque(maxlen=DEBUG_BUFFER)
+        self._cards: deque[tuple[int, str, str]] = deque(maxlen=CARD_BUFFER)  # (seq, json, id)
+        # (seq, message, id of the card it belongs to or None if it has no card)
+        self._debug: deque[tuple[int, str, str | None]] = deque(maxlen=DEBUG_BUFFER)
         self._transcript: deque[tuple[int, str]] = deque(maxlen=TRANSCRIPT_BUFFER)
         self._status: tuple[int, str] | None = None
         self._clients: set[asyncio.Queue[str]] = set()
@@ -173,6 +202,8 @@ class EventServer:
         if self._server is None:
             return
         server, self._server = self._server, None
+        for task in self._open_tasks:
+            task.cancel()  # the opener thread itself finishes on its own
         server.close()
         try:
             await asyncio.wait_for(server.wait_closed(), CLOSE_TIMEOUT_S)
@@ -186,23 +217,24 @@ class EventServer:
 
         Interim transcripts are ignored (the page shows finals only). Call on the loop thread.
         """
+        if not isinstance(event, (CardEvent, DebugEvent, TranscriptEvent, StatusEvent)):
+            raise TypeError(f"unsupported event: {type(event).__name__}")
         if isinstance(event, TranscriptEvent) and not event.is_final:
             return
         message = event.to_json()
         self._seq += 1
         entry = (self._seq, message)
         if isinstance(event, CardEvent):
-            self._cards.append(entry)
+            self._cards.append((self._seq, message, event.id))
             if event.kind == CARD_ANSWER:
                 self._card_urls.update(link.url for link in event.links)
         elif isinstance(event, DebugEvent):
-            self._debug.append(entry)
+            card_id = event.id if event.outcome in CARD_OUTCOMES else None
+            self._debug.append((self._seq, message, card_id))
         elif isinstance(event, TranscriptEvent):
             self._transcript.append(entry)
-        elif isinstance(event, StatusEvent):
-            self._status = entry
         else:
-            raise TypeError(f"unsupported event: {type(event).__name__}")
+            self._status = entry
         for queue in self._clients:
             self._enqueue(queue, message)
 
@@ -214,8 +246,16 @@ class EventServer:
         queue.put_nowait(message)
 
     def _replay(self) -> list[str]:
-        """Buffered messages in the order they were pushed."""
-        entries = [*self._cards, *self._debug, *self._transcript]
+        """Buffered messages in the order they were pushed.
+
+        A debug event whose card already left the card buffer is skipped (it would show up as
+        an orphan draft panel with no card).
+        """
+        card_ids = {card_id for _, _, card_id in self._cards}
+        entries = [(seq, message) for seq, message, _ in self._cards]
+        entries += [(seq, message) for seq, message, card_id in self._debug
+                    if card_id is None or card_id in card_ids]
+        entries += self._transcript
         if self._status is not None:
             entries.append(self._status)
         return [message for _, message in sorted(entries)]
@@ -228,6 +268,10 @@ class EventServer:
         if _single_header(request.headers, "Host") != f"{HOST}:{port}":
             return _response(403, "Forbidden", b"Forbidden\n", "text/plain; charset=utf-8", port)
         parts = urlsplit(request.path)
+        head = request.method == "HEAD"
+        if request.method not in PAGE_METHODS or (parts.path == WS_PATH and head):
+            return _response(405, "Method Not Allowed", b"Method not allowed\n",
+                             "text/plain; charset=utf-8", port, head=head)
         if parts.path == WS_PATH:
             tokens = parse_qs(parts.query).get("token", [])
             token_ok = len(tokens) == 1 and secrets.compare_digest(
@@ -240,9 +284,11 @@ class EventServer:
             return None  # continue the WebSocket handshake
         static = STATIC_FILES.get(parts.path)
         if static is None or request.headers.get_all("Upgrade"):
-            return _response(404, "Not Found", b"Not found\n", "text/plain; charset=utf-8", port)
+            return _response(404, "Not Found", b"Not found\n", "text/plain; charset=utf-8", port,
+                             head=head)
         name, content_type = static
-        return _response(200, "OK", (STATIC_DIR / name).read_bytes(), content_type, port)
+        return _response(200, "OK", (STATIC_DIR / name).read_bytes(), content_type, port,
+                         head=head)
 
     # ---------- WebSocket ----------
 
@@ -271,7 +317,10 @@ class EventServer:
             pass
 
     async def _on_message(self, message: str | bytes) -> None:
-        """Handle a control message from the page: open an approved link, or close."""
+        """Handle a control message from the page (open, close, collapse, prefs).
+
+        Never waits on the opener, so a slow browser launch can't stall this page's messages.
+        """
         if not isinstance(message, str):
             return
         try:
@@ -280,15 +329,50 @@ class EventServer:
             return
         if not isinstance(data, dict):
             return
-        if data.get("type") == "open":
-            url = data.get("url")
-            if isinstance(url, str) and url in self._card_urls:
-                opener = self._opener or webbrowser.open
-                await asyncio.to_thread(opener, url)
-            else:
-                log.warning("web display: refused to open a link that is not on a card")
-        elif data.get("type") == "close" and self._on_close is not None:
+        kind = data.get("type")
+        if kind == "open":
+            self._open(data.get("url"))
+        elif kind == "close" and self._on_close is not None:
             self._on_close()
+        elif kind == "collapse" and self._on_collapse is not None:
+            collapsed = data.get("collapsed")
+            if isinstance(collapsed, bool):
+                self._on_collapse(collapsed)
+        elif kind == "prefs" and self._on_prefs is not None:
+            prefs = valid_prefs(data.get("mode"), data.get("opacity"))
+            if prefs is not None:
+                self._on_prefs(*prefs)
+
+    def _open(self, url: Any) -> None:
+        """Open an approved card link in the background (deduped; never logs the URL)."""
+        approved = isinstance(url, str) and url in self._card_urls
+        if not approved or urlsplit(url).scheme.lower() not in OPEN_SCHEMES:
+            log.warning("web display: refused to open a link that is not on a card")
+            return
+        now = self._clock()
+        last = self._opened.get(url)
+        if last is not None and now - last < OPEN_DEDUPE_S:
+            return
+        self._opened[url] = now
+        task = asyncio.create_task(self._run_opener(url))
+        self._open_tasks.add(task)
+        task.add_done_callback(self._open_tasks.discard)
+
+    async def _run_opener(self, url: str) -> None:
+        opener = self._opener or webbrowser.open
+        try:
+            await asyncio.to_thread(opener, url)
+        except Exception as exc:
+            log.warning("web display: could not open a link (%s)", type(exc).__name__)
+
+
+def valid_prefs(mode: Any, opacity: Any) -> tuple[str, int] | None:
+    """(mode, opacity) if both are valid see-through preferences, else None."""
+    if mode not in PREF_MODES or isinstance(opacity, bool) or not isinstance(opacity, int):
+        return None
+    if not MIN_OPACITY <= opacity <= MAX_OPACITY:
+        return None
+    return mode, opacity
 
 
 class WebDisplay:

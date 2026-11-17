@@ -21,6 +21,10 @@ dependencies = [
 
 [project.optional-dependencies]
 test = ["pytest>=9.2.0"]
+# Floating card window (--ui window): native always-on-top, frameless, transparent window.
+# On macOS it pulls in pyobjc-core and pyobjc-framework-{Cocoa,WebKit,Quartz,Security,
+# UniformTypeIdentifiers}, plus bottle and proxy_tools.
+ui = ["pywebview>=6.2.1"]
 
 [project.scripts]
 dg-link-helper = "dg_link_helper.cli:main"

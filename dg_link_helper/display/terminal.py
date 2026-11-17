@@ -33,13 +33,18 @@ REJECTED_MARK = "  REJECTED"
 
 _WHITESPACE_CONTROLS_RE = re.compile(r"[\t\n\r\v\f]+")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
-# A rejected draft URL: optional scheme, then host, then the rest.
-_DEFANG_RE = re.compile(r"^(?:([a-z][a-z0-9+.-]*):(//)?)?([^/?#]*)(.*)$", re.IGNORECASE | re.DOTALL)
+# A rejected draft URL: optional scheme, slashes (browsers also accept "\\" and 3+), host, rest.
+_DEFANG_RE = re.compile(r"^(?:([a-z][a-z0-9+.-]*):)?([/\\]{2,})?([^/?#]*)(.*)$",
+                        re.IGNORECASE | re.DOTALL)
+# Leading whitespace (incl. Unicode spaces and BOM) a renderer might trim before linking.
+_LEADING_SPACE_RE = re.compile(r"^[\s\ufeff]+")
 
 
 def defang(url: str) -> str:
     """Make a rejected URL non-clickable in terminals: ``https://a.b/x`` -> ``hxxps://a[.]b/x``
-    (``http`` -> ``hxxp``, any other scheme gets ``[:]``, dots in the host become ``[.]``)."""
+    (``http`` -> ``hxxp``, any other scheme gets ``[:]``, dots in the host become ``[.]``).
+    Leading whitespace is dropped and a protocol-relative ``//host`` gets its host defanged too."""
+    url = _LEADING_SPACE_RE.sub("", url)
     match = _DEFANG_RE.match(url)
     if match is None:  # unreachable (the pattern matches any string); stay safe anyway
         return url.replace(":", "[:]").replace(".", "[.]")
@@ -51,7 +56,7 @@ def defang(url: str) -> str:
             out = "hxxp" + lower[4:] + ":"
         else:
             out = scheme + "[:]"
-        out += slashes or ""
+    out += slashes or ""
     # A URL nested in the path/query (e.g. "?next=https://...") must not be linkable either.
     return out + host.replace(".", "[.]") + rest.replace("://", "[:]//")
 

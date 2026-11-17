@@ -1,0 +1,337 @@
+"""Floating card window (``--ui window``): the card page from ``server.py`` in a frameless,
+always-on-top, transparent pywebview window at the top right of the primary screen.
+
+Threading: on macOS ``webview.start()`` must own the main thread, so the asyncio pipeline (the
+card page server + engine, given as a coroutine factory) runs in a background thread with its
+own event loop. The pipeline reports the page URL through ``page_ready`` once its server is up;
+only then is the window created.
+
+Shutdown, whichever side ends first:
+- window closed, page close button (server ``on_close``), Ctrl-C or Quit -> ``request_stop``
+  cancels the pipeline task in its loop; the pipeline thread then destroys the window.
+  Ctrl-C while the window is up arrives as a Cocoa terminate request (pywebview installs a Mach
+  SIGINT handler), which fires the window's ``closing`` event: the first one is turned into a
+  clean stop (terminate cancelled), a second one is allowed through as a force quit.
+- pipeline finished or failed -> the window is destroyed, ``webview.start()`` returns, and
+  ``run`` re-raises the pipeline's error in the main thread.
+
+Screen sharing: the NSWindow's ``sharingType`` is set to none (``NSWindowSharingNone``) on the
+main thread before the window is first shown, when pywebview exposes the native window. Not every
+capture path honors it, so the README still says to share a single window, never the screen.
+
+pywebview is an optional dependency (extra ``ui``), imported lazily. Imports only the stdlib,
+``dg_link_helper.events`` (via the server module) and the web server module.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import signal
+import threading
+from collections.abc import Callable, Coroutine
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+from urllib.parse import urlencode
+
+from dg_link_helper.display.web.server import valid_prefs
+
+TITLE = "dg-link-helper"
+WIDTH, HEIGHT = 380, 560
+MIN_WIDTH = 300  # app.css body min-width
+PILL_HEIGHT = 52  # collapsed to the header only
+MARGIN = 16  # from the right edge of the screen
+TOP = 40  # from the top of the screen: clears the macOS menu bar plus a margin
+BACKGROUND = "#0B0B0C"  # shown only before the page paints (the window is transparent)
+NS_WINDOW_SHARING_NONE = 0  # AppKit NSWindowSharingNone
+START_TIMEOUT_S = 15.0  # the page server starts before any slow startup work
+STOP_TIMEOUT_S = 10.0  # max wait for the pipeline thread after the window is gone
+
+log = logging.getLogger("dg_link_helper.display.web.window")
+
+
+class WindowError(RuntimeError):
+    """The floating window could not be shown."""
+
+
+def import_webview() -> ModuleType:
+    """Import pywebview (optional extra ``ui``); raises ImportError when it isn't installed."""
+    import webview
+
+    return webview
+
+
+def disable_screen_sharing(native: Any) -> bool:
+    """Set ``sharingType = NSWindowSharingNone`` on a Cocoa NSWindow; True if it was applied.
+
+    Must run on the main thread. Never raises: other platforms (or no native window) skip it.
+    """
+    setter = getattr(native, "setSharingType_", None)
+    if setter is None:
+        log.info("screen-sharing protection not available for this window")
+        return False
+    try:
+        setter(NS_WINDOW_SHARING_NONE)
+    except Exception as exc:
+        log.info("screen-sharing protection not applied (%s)", type(exc).__name__)
+        return False
+    log.info("screen-sharing protection applied (NSWindowSharingNone)")
+    return True
+
+
+def load_prefs(path: Path | None) -> tuple[str, int] | None:
+    """The saved (mode, opacity) see-through preference, or None if absent/invalid."""
+    if path is None:
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    return valid_prefs(data.get("mode"), data.get("opacity"))
+
+
+def save_prefs(path: Path | None, mode: str, opacity: int) -> None:
+    """Remember the see-through preference for the next run (a failure only logs)."""
+    if path is None or valid_prefs(mode, opacity) is None:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"mode": mode, "opacity": opacity}) + "\n", encoding="utf-8")
+    except OSError as exc:
+        log.warning("could not save window preferences (%s)", type(exc).__name__)
+
+
+class FloatingWindow:
+    """Runs the pipeline in a background thread and the window on the calling (main) thread."""
+
+    def __init__(
+        self,
+        *,
+        webview: Any = None,
+        prefs_path: Path | None = None,
+        start_timeout_s: float = START_TIMEOUT_S,
+        stop_timeout_s: float = STOP_TIMEOUT_S,
+    ) -> None:
+        self._webview = webview  # injected in tests; else imported in run()
+        self._prefs_path = prefs_path
+        self._start_timeout_s = start_timeout_s
+        self._stop_timeout_s = stop_timeout_s
+        self._lock = threading.Lock()
+        self._url: str | None = None
+        self._url_ready = threading.Event()
+        self._done = threading.Event()  # the pipeline thread has finished
+        self._stop = threading.Event()  # a stop was requested
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._task: asyncio.Task[Any] | None = None
+        self._window: Any = None
+        self._window_closed = threading.Event()
+        self._closing_seen = False
+        self._cancelled = False
+        self._error: BaseException | None = None
+        self._expanded = (WIDTH, HEIGHT)
+
+    # ---------- called from any thread ----------
+
+    def page_ready(self, url: str) -> None:
+        """The pipeline's page server is up at ``url`` (the window can load it now)."""
+        self._url = url
+        self._url_ready.set()
+
+    def request_stop(self) -> None:
+        """Stop the pipeline (thread-safe, idempotent); the window closes when it has stopped.
+
+        The task is cancelled once: a second cancel would interrupt the pipeline's cleanup.
+        """
+        with self._lock:
+            if self._stop.is_set():
+                return
+            self._stop.set()
+            loop, task = self._loop, self._task
+        if loop is not None and task is not None:
+            try:
+                loop.call_soon_threadsafe(task.cancel)
+            except RuntimeError:  # the loop already closed: the pipeline is done
+                pass
+
+    def collapse(self, collapsed: bool) -> None:
+        """Shrink the window to the header pill (or restore it), keeping its top-right corner."""
+        window = self._window
+        if window is None or self._window_closed.is_set():
+            return
+        webview = self._webview
+        try:
+            if collapsed:
+                self._expanded = (int(window.width), int(window.height))
+                width, height = self._expanded[0], PILL_HEIGHT
+            else:
+                width, height = self._expanded
+            fix = webview.window.FixPoint
+            window.resize(width, height, fix_point=fix.NORTH | fix.EAST)
+        except Exception as exc:
+            log.warning("could not resize the window (%s)", type(exc).__name__)
+
+    def save_prefs(self, mode: str, opacity: int) -> None:
+        """Remember the page's see-through choice for the next run."""
+        save_prefs(self._prefs_path, mode, opacity)
+
+    # ---------- main thread ----------
+
+    def run(self, pipeline: Callable[[], Coroutine[Any, Any, None]]) -> bool:
+        """Show the window and run ``pipeline`` until either ends; True if stopped on request.
+
+        Must be called on the main thread. Re-raises the pipeline's error. Raises ImportError
+        if pywebview isn't installed.
+        """
+        if self._webview is None:
+            self._webview = import_webview()
+        thread = threading.Thread(
+            target=self._pipeline_thread, args=(pipeline,), name="dg-link-helper-pipeline",
+            daemon=True,
+        )
+        thread.start()
+        try:
+            self._show()
+        except KeyboardInterrupt:
+            self.request_stop()
+        except BaseException:
+            self.request_stop()
+            self._join(thread)
+            raise
+        finally:
+            _restore_sigint()
+        self.request_stop()  # the window is gone: the pipeline must stop too
+        self._join(thread)
+        if self._error is not None:
+            raise self._error
+        return self._cancelled or not self._done.is_set()
+
+    def _show(self) -> None:
+        """Wait for the page URL, create the window and run the GUI loop until it closes."""
+        if not self._url_ready.wait(self._start_timeout_s):
+            raise WindowError("the card page server did not start in time")
+        if self._url is None or self._done.is_set():
+            return  # the pipeline ended (or failed) before the page was up
+        webview = self._webview
+        x, y, screen = self._placement(webview)
+        window = webview.create_window(
+            TITLE,
+            url=self._page_url(),
+            width=WIDTH,
+            height=HEIGHT,
+            x=x,
+            y=y,
+            screen=screen,
+            min_size=(MIN_WIDTH, PILL_HEIGHT),
+            frameless=True,
+            # easy_drag on Cocoa moves the window on ANY drag (opacity slider, text selection);
+            # the page marks its header status area as the drag region instead.
+            easy_drag=False,
+            on_top=True,
+            transparent=True,
+            background_color=BACKGROUND,
+            # True: pywebview's text_select=False injects an inline <style>, which the page's
+            # CSP blocks; and the rep may want to copy an answer.
+            text_select=True,
+        )
+        window.events.before_show += self._on_before_show
+        window.events.closing += self._on_closing
+        window.events.closed += self._on_closed
+        with self._lock:
+            self._window = window
+        if self._done.is_set():
+            return  # the pipeline ended while the window was being created
+        # private_mode (default): website data from earlier runs is cleared at start.
+        webview.start(private_mode=True)
+
+    def _placement(self, webview: Any) -> tuple[int | None, int | None, Any]:
+        """(x, y, screen) for the top-right corner of the primary screen; centered if unknown."""
+        try:
+            screens = list(webview.screens)
+        except Exception as exc:
+            log.info("screen size unknown (%s); centering the window", type(exc).__name__)
+            return None, None, None
+        if not screens:
+            return None, None, None
+        primary = screens[0]
+        return max(0, int(primary.width) - WIDTH - MARGIN), TOP, primary
+
+    def _page_url(self) -> str:
+        query = {"ui": "window"}
+        prefs = load_prefs(self._prefs_path)
+        if prefs is not None:
+            query.update(mode=prefs[0], opacity=str(prefs[1]))
+        return f"{self._url}&{urlencode(query)}"
+
+    def _join(self, thread: threading.Thread) -> None:
+        try:
+            thread.join(self._stop_timeout_s)
+        except KeyboardInterrupt:  # a second Ctrl-C: stop waiting
+            return
+        if thread.is_alive():
+            log.warning("the pipeline did not stop within %.0fs", self._stop_timeout_s)
+
+    # ---------- window events ----------
+
+    def _on_before_show(self, window: Any) -> None:
+        """Runs on the main thread before the window is first shown (pywebview locks it)."""
+        disable_screen_sharing(getattr(window, "native", None))
+
+    def _on_closing(self) -> bool:
+        """Window close / Quit / Ctrl-C: stop the pipeline first, then let the window close.
+
+        Returning False cancels this close; the pipeline thread destroys the window once the
+        pipeline has stopped. A second request (e.g. Ctrl-C again) closes right away.
+        """
+        if self._done.is_set() or self._closing_seen:
+            return True
+        self._closing_seen = True
+        log.info("window closing: stopping")
+        self.request_stop()
+        return False
+
+    def _on_closed(self) -> None:
+        self._window_closed.set()
+        self.request_stop()
+
+    # ---------- pipeline thread ----------
+
+    def _pipeline_thread(self, pipeline: Callable[[], Coroutine[Any, Any, None]]) -> None:
+        try:
+            asyncio.run(self._main(pipeline))
+        except asyncio.CancelledError:
+            self._cancelled = True
+        except BaseException as exc:  # handed to the main thread
+            self._error = exc
+        finally:
+            with self._lock:
+                self._loop = self._task = None
+                window = self._window
+            self._done.set()
+            self._url_ready.set()  # unblock a main thread still waiting for the page
+            if window is not None and not self._window_closed.is_set():
+                try:
+                    window.destroy()
+                except Exception as exc:
+                    log.warning("could not close the window (%s)", type(exc).__name__)
+
+    async def _main(self, pipeline: Callable[[], Coroutine[Any, Any, None]]) -> None:
+        task = asyncio.current_task()
+        with self._lock:
+            self._loop, self._task = asyncio.get_running_loop(), task
+            stopped_early = self._stop.is_set()
+        if stopped_early and task is not None:
+            task.cancel()  # stopped before the pipeline even started
+        await pipeline()
+
+
+def _restore_sigint() -> None:
+    """Give Ctrl-C back to Python after the GUI loop (pywebview routes it to Cocoa)."""
+    if threading.current_thread() is threading.main_thread():
+        try:
+            signal.signal(signal.SIGINT, signal.default_int_handler)
+        except (ValueError, OSError):
+            pass

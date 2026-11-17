@@ -11,10 +11,16 @@
   const STORE_MODE = "dglh.mode";
   const STORE_OPACITY = "dglh.opacity";
   const RECONNECT_MS = [500, 1000, 2000, 5000];
+  // After this many failed reconnects the app has stopped (each run uses a new port and token).
+  const MAX_RECONNECTS = 6;
+  const MODES = ["solid", "see-through"];
   const CONTROL_RE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
 
   const $ = (id) => document.getElementById(id);
-  const token = new URLSearchParams(location.search).get("token") || "";
+  const params = new URLSearchParams(location.search);
+  const token = params.get("token") || "";
+  // The floating window (ui=window) has a close button and reports UI changes to Python.
+  const inWindow = params.get("ui") === "window";
   let socket = null;
   let attempts = 0;
   let closedByUser = false;
@@ -36,16 +42,18 @@
     return el("span", "chip", text);
   }
 
-  // Mirrors display/terminal.py defang(): an https URL becomes "hxxps://a[.]b/x".
+  // Mirrors display/terminal.py defang(): an https URL becomes "hxxps://a[.]b/x"; leading
+  // whitespace is dropped and a protocol-relative "//host" gets its host defanged too.
   function defang(url) {
-    const m = /^(?:([a-z][a-z0-9+.-]*):(\/\/)?)?([^\/?#]*)([\s\S]*)$/i.exec(clean(url));
-    if (!m) return clean(url).replace(/:/g, "[:]").replace(/\./g, "[.]");
+    const text = clean(url).replace(/^[\s\ufeff]+/, "");
+    const m = /^(?:([a-z][a-z0-9+.-]*):)?([\/\\]{2,})?([^\/?#]*)([\s\S]*)$/i.exec(text);
+    if (!m) return text.replace(/:/g, "[:]").replace(/\./g, "[.]");
     let out = "";
     if (m[1] !== undefined) {
       const scheme = m[1].toLowerCase();
       out = (scheme === "http" || scheme === "https") ? "hxxp" + scheme.slice(4) + ":" : m[1] + "[:]";
-      out += m[2] || "";
     }
+    out += m[2] || "";
     return out + m[3].replace(/\./g, "[.]") + m[4].split("://").join("[:]//");
   }
 
@@ -76,15 +84,25 @@
     return document.querySelector('.item[data-id="' + CSS.escape(String(id)) + '"]');
   }
 
-  function addItem(id) {
+  // Keep the newest MAX_ITEMS cards and, separately, the newest MAX_ITEMS debug-only panels
+  // (no_card/error drafts), so --debug noise never pushes real cards out.
+  function trimItems() {
+    const kept = { card: 0, debugOnly: 0 };
+    $("cards").querySelectorAll(".item").forEach((node, i) => {
+      node.classList.toggle("older", i > 0);
+      const kind = node.classList.contains("debug-only") ? "debugOnly" : "card";
+      kept[kind] += 1;
+      if (kept[kind] > MAX_ITEMS) node.remove();
+    });
+  }
+
+  function addItem(id, debugOnly) {
     const list = $("cards");
     $("empty").hidden = true;
-    const item = el("article", "item");
+    const item = el("article", debugOnly ? "item debug-only" : "item");
     item.dataset.id = String(id);
     list.insertBefore(item, list.querySelector(".item"));
-    const items = list.querySelectorAll(".item");
-    items.forEach((node, i) => node.classList.toggle("older", i > 0));
-    for (let i = MAX_ITEMS; i < items.length; i++) items[i].remove();
+    trimItems();
     return item;
   }
 
@@ -96,7 +114,8 @@
 
   function renderCard(card) {
     if (itemFor(card.id) && itemFor(card.id).querySelector(".card")) return;
-    const item = itemFor(card.id) || addItem(card.id);
+    const item = itemFor(card.id) || addItem(card.id, false);
+    item.classList.remove("debug-only");
     const box = el("section", card.kind === "no_answer" ? "card no-answer" : "card");
     box.append(questionLine(card.question));
     const meta = el("div", "meta");
@@ -136,7 +155,11 @@
   }
 
   function renderDebug(event) {
-    const item = itemFor(event.id) || addItem(event.id);
+    const hasCard = event.outcome === "card" || event.outcome === "no_answer";
+    const existing = itemFor(event.id);
+    // A draft for a card that is no longer shown would be an orphan panel: skip it.
+    if (hasCard && !(existing && existing.querySelector(".card"))) return;
+    const item = existing || addItem(event.id, true);
     if (item.querySelector(".debug")) return;
     const box = el("section", "debug");
     box.append(el("h3", "label", "DEBUG — draft, not approved"));
@@ -220,6 +243,11 @@
     ws.addEventListener("message", (msg) => handle(msg.data));
     ws.addEventListener("close", () => {
       if (closedByUser) return;
+      if (attempts >= MAX_RECONNECTS) {
+        setStatus("app stopped — reopen from the terminal", "stopped");
+        document.body.classList.add("closed");
+        return;
+      }
       setStatus("disconnected", "stopped");
       const delay = RECONNECT_MS[Math.min(attempts, RECONNECT_MS.length - 1)];
       attempts += 1;
@@ -237,8 +265,22 @@
     try { return localStorage.getItem(key); } catch (e) { return null; }
   }
 
+  // Python keeps the window's last see-through choice across runs (each run is a new origin,
+  // so localStorage alone can't) and passes it back in the URL.
+  function sendPrefs() {
+    if (!inWindow) return;
+    const mode = document.body.classList.contains("see-through") ? "see-through" : "solid";
+    send({ type: "prefs", mode: mode, opacity: Number($("opacity").value) });
+  }
+
+  function initialMode() {
+    const stored = load(STORE_MODE);
+    if (MODES.includes(stored)) return stored;
+    return MODES.includes(params.get("mode")) ? params.get("mode") : "solid";
+  }
+
   function applyOpacity(percent) {
-    const value = Math.min(100, Math.max(20, Number(percent) || SEE_THROUGH_DEFAULT));
+    const value = Math.min(100, Math.max(20, Math.round(Number(percent)) || SEE_THROUGH_DEFAULT));
     $("opacity").value = String(value);
     if (document.body.classList.contains("see-through")) {
       document.documentElement.style.setProperty("--panel-alpha", String(value / 100));
@@ -250,9 +292,10 @@
     document.body.classList.toggle("see-through", on);
     $("btn-see-through").setAttribute("aria-pressed", String(on));
     $("opacity-wrap").hidden = !on;
-    if (on) applyOpacity(load(STORE_OPACITY) || SEE_THROUGH_DEFAULT);
+    if (on) applyOpacity(load(STORE_OPACITY) || params.get("opacity") || SEE_THROUGH_DEFAULT);
     else document.documentElement.style.setProperty("--panel-alpha", "1");
     store(STORE_MODE, on ? "see-through" : "solid");
+    sendPrefs();
   }
 
   function toggle(buttonId, apply) {
@@ -263,17 +306,20 @@
   }
 
   function init() {
-    if (new URLSearchParams(location.search).get("ui") === "window") {
-      document.documentElement.classList.add("window");
-    }
-    setSeeThrough(load(STORE_MODE) === "see-through");
+    if (inWindow) document.documentElement.classList.add("window");
+    $("btn-close").hidden = !inWindow; // closing a browser tab is enough there
+    setSeeThrough(initialMode() === "see-through");
     $("btn-see-through").addEventListener("click", () =>
       setSeeThrough(!document.body.classList.contains("see-through")));
     $("opacity").addEventListener("input", (e) => store(STORE_OPACITY, applyOpacity(e.target.value)));
+    $("opacity").addEventListener("change", sendPrefs);
     $("btn-transcript").addEventListener("click", () =>
       toggle("btn-transcript", (on) => { $("transcript").hidden = !on; }));
     $("btn-collapse").addEventListener("click", () =>
-      toggle("btn-collapse", (on) => document.body.classList.toggle("collapsed", on)));
+      toggle("btn-collapse", (on) => {
+        document.body.classList.toggle("collapsed", on);
+        if (inWindow) send({ type: "collapse", collapsed: on });
+      }));
     $("btn-close").addEventListener("click", () => {
       send({ type: "close" });
       closedByUser = true;

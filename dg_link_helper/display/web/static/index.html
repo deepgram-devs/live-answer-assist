@@ -12,7 +12,8 @@
 <body>
   <div id="panel" class="panel">
     <header class="bar">
-      <div class="state">
+      <!-- pywebview-drag-region: in the floating window, drag the window by its status area -->
+      <div class="state pywebview-drag-region">
         <span id="orb" class="orb" aria-hidden="true"></span>
         <span id="status" class="status" role="status" aria-live="polite">connecting…</span>
       </div>
@@ -43,7 +44,8 @@
             <path d="m6 15 6-6 6 6"/>
           </svg>
         </button>
-        <button id="btn-close" class="icon-btn" type="button" title="Close" aria-label="Close">
+        <button id="btn-close" class="icon-btn" type="button" title="Close (stops the app)"
+                aria-label="Close and stop" hidden>
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M18 6 6 18"/>
             <path d="m6 6 12 12"/>

@@ -203,8 +203,6 @@ def test_non_get_upgrade_on_ws_path_never_opens_a_socket(method) -> None:
     assert status != 101 and 400 <= status < 500
 
 
-@pytest.mark.xfail(strict=True, reason="FINDING: static files are served for any HTTP method "
-                   "(POST/PUT/DELETE/OPTIONS/HEAD get 200 + body); files are public, so low risk")
 @pytest.mark.parametrize("method", ["POST", "PUT", "DELETE", "OPTIONS"])
 def test_non_get_methods_on_pages_are_refused(method) -> None:
     async def test(server: EventServer) -> int:
@@ -412,9 +410,8 @@ def test_opener_error_does_not_take_down_the_server() -> None:
     assert _with(server, test) == "after"
 
 
-def test_open_burst_is_not_deduplicated_or_rate_limited() -> None:
-    """FINDING (documented, not enforced): every 'open' for an approved URL calls the opener;
-    a burst of N messages opens N browser tabs. The server stays responsive meanwhile."""
+def test_open_burst_is_deduplicated_and_server_stays_responsive() -> None:
+    """A burst of 'open' messages for one approved URL opens it once (T31 fold-in (b))."""
     opened: list[str] = []
     server = _open_server(opened)
     burst = 100
@@ -428,11 +425,12 @@ def test_open_burst_is_not_deduplicated_or_rate_limited() -> None:
                 await ws.send(json.dumps({"type": "open", "url": DIAR}))
             server.push(_card("after"))
             got = parse_event(await _recv(other)).id
-            await _wait_for(lambda: len(opened) == burst, timeout=5)
+            await _wait_for(lambda: len(opened) == 1, timeout=5)
+            await asyncio.sleep(0.1)
             return got
 
     assert _with(server, test) == "after"
-    assert 1 <= len(opened) <= burst
+    assert opened == [DIAR]
 
 
 # ---------- 3. replay buffer ----------
@@ -530,6 +528,10 @@ DEFANG_CASES = [
     "mailto:a@b.com", "evil.example.com/path", "https://a.com/?next=https://b.com",
     "javascript:alert(1)", "file:///etc/passwd", "data:text/html,x",
     "https://user:pw@evil.example.com:8443/x?a=http://b.c&d=HTTPS://e.f#g", "", "plain text",
+    # T31 fold-in (c): leading whitespace and protocol-relative / odd-slash forms
+    "  https://evil.example.com/x", "\t\nhttp://evil.example.com", "\u00a0\u2003https://e.f/g",
+    "\ufeffhttps://e.f", "//evil.example.com/x.y", "  //evil.example.com", "\\\\evil.example.com",
+    "https:///evil.example.com", "/\\evil.example.com", "/relative/path.html",
 ]
 DEFANG_TEXT_CASES = [
     f"link not allowlisted: {EVIL}", "see www.evil.com and v1.2",
