@@ -220,7 +220,7 @@ class Core:
                 )
             else:
                 result = await self._pipeline.run(job.conversation, job.utterance)
-            card, reason, timings = result.card, result.reason, dict(result.timings)
+            card, reason, timings = result.card, self._log_reason(result), dict(result.timings)
             if self.debug:
                 debug = getattr(result, "debug", None)
         except Exception as exc:  # the pipeline should never raise; be defensive anyway
@@ -249,6 +249,14 @@ class Core:
         if debug is not None:
             events.append(replace(debug, timings={**debug.timings, "latency_ms": latency_ms}))
         return events
+
+    def _log_reason(self, result: object) -> str:
+        """The pipeline's reason for logs: without debug (and below -vv), its codes-only
+        `log_reason` when it has one, so no draft text or rejected URL reaches INFO logs."""
+        reason = getattr(result, "reason", "")
+        if self.debug or log.isEnabledFor(logging.DEBUG):
+            return reason
+        return getattr(result, "log_reason", "") or reason
 
     def _shown(self, card: CardEvent, reason: str, latency_ms: float) -> CardEvent:
         """The card with its real latency; remembers answered questions."""

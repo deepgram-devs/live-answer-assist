@@ -193,6 +193,10 @@ dg-link-helper --replay call.wav | --live | --list-devices | --list-profiles
   --model NAME             Deepgram model (default: nova-3)
   --no-warmup              skip the startup writer + critic call that fills the prompt cache
   --cache-ttl 5m|1h        prompt cache lifetime (default: profile setting, else 5m)
+  --ui terminal|window|browser
+                           where cards appear (default: terminal); browser opens the card
+                           page in your default browser (see Card page); window is the
+                           floating card window (needs the ui extra)
   --debug                  testing only: also show each draft (not approved) with its score
   --min-score N            critic score a card needs, 1-10 (default: env MIN_CRITIC_SCORE,
                            else profile min_score, else 8)
@@ -234,6 +238,25 @@ The file is streamed to Deepgram at **real-time speed**, so it behaves like a li
 - **Stereo WAV:** channel 0 = rep, channel 1 = customer (the same layout as live capture).
 - **Mono WAV:** treated as customer-only (the rep channel is silent).
 - Format: **16-bit PCM** WAV. Any sample rate; it is passed to Deepgram as is.
+
+### Card page (`--ui browser`)
+
+```sh
+.venv/bin/dg-link-helper --live --ui browser
+```
+
+Instead of printing cards in the terminal, this starts a small local server and opens a card page
+in your default browser (status lines still print in the terminal, with the page URL once). The
+page shows the newest card on top, older ones dimmed, "No approved answer — ask: <team>" cards in
+amber, and with `--debug` a dashed "DEBUG — draft, not approved" panel under its card. A
+collapsible live transcript (You / Customer) is in the header, plus a Solid / See-through toggle
+(⌘T; the choice is remembered). Clicking a link opens it in your browser; only links that were on
+an approved card can be opened.
+
+The server listens on `127.0.0.1` only, on a random port, and the page URL carries a random
+per-run token: only that page can read the cards. Don't share the URL. When you share your screen
+in a meeting, share a single window or tab, not the entire screen, and check what the customer
+sees.
 
 ### Profiles
 

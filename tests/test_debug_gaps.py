@@ -84,7 +84,8 @@ def test_cli_with_debug_shows_rejected_draft_only_in_debug_block(fakes, capsys) 
     assert "No approved answer" in out[:debug_at]
     assert "SECRETDRAFT" not in out[:debug_at]
     assert "SECRETDRAFT" in out[debug_at:]
-    assert f"{EVIL}  REJECTED" in out[debug_at:]
+    assert "hxxps://evil[.]example[.]com/secret-pricing  REJECTED" in out[debug_at:]
+    assert EVIL not in out  # defanged, so a terminal can't auto-link it
     # draft links are plain text: no OSC 8 hyperlink escape anywhere
     assert "\x1b]8;" not in out
 

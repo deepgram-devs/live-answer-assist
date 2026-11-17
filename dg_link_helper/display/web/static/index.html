@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>dg-link-helper</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="app.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div id="panel" class="panel">
+    <header class="bar">
+      <div class="state">
+        <span id="orb" class="orb" aria-hidden="true"></span>
+        <span id="status" class="status" role="status" aria-live="polite">connecting…</span>
+      </div>
+      <div class="tools">
+        <label id="opacity-wrap" class="opacity" title="Panel opacity" hidden>
+          <span class="sr">Panel opacity</span>
+          <input id="opacity" type="range" min="20" max="100" step="5" value="35">
+        </label>
+        <button id="btn-see-through" class="icon-btn" type="button" aria-pressed="false"
+                title="See-through (⌘T)" aria-label="Toggle see-through">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 3.5 4 8l8 4.5L20 8z"/>
+            <path d="m4 12 8 4.5 8-4.5"/>
+            <path d="m4 16 8 4.5 8-4.5"/>
+          </svg>
+        </button>
+        <button id="btn-transcript" class="icon-btn" type="button" aria-pressed="false"
+                title="Live transcript" aria-label="Toggle live transcript">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M20 15a2 2 0 0 1-2 2H8l-4 4V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2z"/>
+            <path d="M8 8h8"/>
+            <path d="M8 12h5"/>
+          </svg>
+        </button>
+        <button id="btn-collapse" class="icon-btn" type="button" aria-pressed="false"
+                title="Collapse" aria-label="Collapse to a pill">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="m6 15 6-6 6 6"/>
+          </svg>
+        </button>
+        <button id="btn-close" class="icon-btn" type="button" title="Close" aria-label="Close">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M18 6 6 18"/>
+            <path d="m6 6 12 12"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <section id="transcript" class="transcript" aria-label="Live transcript" hidden>
+      <h2 class="label">Transcript</h2>
+      <ol id="transcript-lines" class="lines"></ol>
+    </section>
+
+    <main id="cards" class="cards" aria-live="polite">
+      <p id="empty" class="empty">Cards appear here when the customer asks something.</p>
+    </main>
+  </div>
+
+  <template id="icon-link">
+    <svg class="link-icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M15 3h6v6"/>
+      <path d="M10 14 21 3"/>
+      <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
+    </svg>
+  </template>
+</body>
+</html>

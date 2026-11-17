@@ -197,7 +197,9 @@ def test_guards_run_before_critic_whatever_the_threshold(checker) -> None:
     assert debug.draft_links == [DraftLink("Secret", EVIL, False),
                                  DraftLink("Diarization", DIAR, True)]
     out = render_debug(debug)
-    assert f"Secret — {EVIL}  REJECTED" in out
+    assert "Secret — hxxps://evil[.]example[.]com/secret-pricing  REJECTED" in out
+    assert EVIL not in out  # rejected URLs are defanged everywhere in the block
+    assert f"Diarization — {DIAR}" in out
     assert f"Diarization — {DIAR}  REJECTED" not in out
     # the real card never carries the draft
     assert promise not in json.dumps(result.card.to_dict())

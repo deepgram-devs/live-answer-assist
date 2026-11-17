@@ -9,15 +9,17 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import importlib.util
 import logging
 import os
 import sys
 import time
 import traceback
 import warnings
-from collections.abc import Mapping
+import webbrowser
+from collections.abc import AsyncIterator, Mapping
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Protocol
 
 # The Deepgram SDK imports websockets.legacy, which warns on import. Silence only that warning.
 warnings.filterwarnings(
@@ -27,6 +29,7 @@ warnings.filterwarnings(
 from dg_link_helper.capture.live import LiveCapture, list_input_devices  # noqa: E402
 from dg_link_helper.capture.replay import ReplayCapture  # noqa: E402
 from dg_link_helper.display.terminal import TerminalDisplay  # noqa: E402
+from dg_link_helper.display.web.server import EventServer, WebDisplay  # noqa: E402
 from dg_link_helper.engine.answer import (  # noqa: E402
     AUDIENCES,
     CACHE_TTLS,
@@ -64,6 +67,7 @@ from dg_link_helper.engine.sources import Allowlist, SourcesError, load_sources 
 from dg_link_helper.engine.stt import DEFAULT_MODEL as DEFAULT_STT_MODEL  # noqa: E402
 from dg_link_helper.engine.stt import DeepgramStt  # noqa: E402
 from dg_link_helper.engine.toc import build_toc, toc_page_count  # noqa: E402
+from dg_link_helper.events import CardEvent, DebugEvent, TranscriptEvent  # noqa: E402
 from dg_link_helper.profiles import (  # noqa: E402
     DEFAULT_PROFILE,
     EFFORT_LEVELS,
@@ -75,6 +79,8 @@ from dg_link_helper.profiles import (  # noqa: E402
 )
 
 PROG = "dg-link-helper"
+UI_CHOICES = ("terminal", "window", "browser")
+UI_INSTALL_HINT = "--ui window needs pywebview: .venv/bin/pip install -e '.[ui]'"
 KEY_VARS = ("DEEPGRAM_API_KEY", "ANTHROPIC_API_KEY")
 EXIT_OK, EXIT_ERROR, EXIT_USAGE = 0, 1, 2
 # Docs fetch progress: first line after this many seconds, then at most this often.
@@ -82,6 +88,14 @@ PROGRESS_FIRST_S = 2.0
 PROGRESS_EVERY_S = 5.0
 
 log = logging.getLogger("dg_link_helper.cli")
+
+
+class Display(Protocol):
+    """What `run` needs from a display (TerminalDisplay or WebDisplay)."""
+
+    def show(self, event: CardEvent | DebugEvent) -> None: ...
+
+    def status(self, msg: str, state: str = "info") -> None: ...
 
 
 class SettingError(ValueError):
@@ -176,6 +190,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="prompt cache lifetime; 1h costs more per cache write but survives "
                              "long gaps between questions "
                              f"(default: profile setting, else {DEFAULT_CACHE_TTL})")
+    parser.add_argument("--ui", choices=UI_CHOICES, default="terminal",
+                        help="where cards appear: terminal (default), window (floating card "
+                             "window, needs the ui extra) or browser (the same page in your "
+                             "default browser)")
     parser.add_argument("--debug", action="store_true",
                         help="testing only: also show each draft card (not approved) with its "
                              "critic score, threshold and outcome")
@@ -372,7 +390,7 @@ def progress_printer(
     return progress
 
 
-async def _warm_up(pipeline: CardPipeline, display: TerminalDisplay) -> None:
+async def _warm_up(pipeline: CardPipeline, display: Display) -> None:
     """Fill the prompt cache before listening; a failure only means a slower first card."""
     display.status("warming up the prompt cache…")
     try:
@@ -404,12 +422,33 @@ def check_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
         parser.error("--mic-as-customer cannot be combined with --system-device")
 
 
+async def tee_finals(
+    events: AsyncIterator[TranscriptEvent], sink: Callable[[TranscriptEvent], None]
+) -> AsyncIterator[TranscriptEvent]:
+    """Pass every event through; also hand each finished utterance (both speakers) to `sink`.
+
+    Only `utterance_end` events go to the sink: they are final and carry the whole utterance,
+    so a transcript pane shows each turn once. A failing sink never breaks the call.
+    """
+    async for event in events:
+        if event.utterance_end and event.text.strip():
+            try:
+                sink(event)
+            except Exception as exc:
+                log.warning("transcript display error: %s", type(exc).__name__)
+        yield event
+
+
 async def run(
     args: argparse.Namespace,
     keys: Mapping[str, str],
-    display: TerminalDisplay,
+    display: Display,
+    on_transcript: Callable[[TranscriptEvent], None] | None = None,
 ) -> None:
-    """Start up (sources, docs index, prompts) and stream capture -> engine -> display."""
+    """Start up (sources, docs index, prompts) and stream capture -> engine -> display.
+
+    `on_transcript`, if given, also receives each finished utterance (the core never sees it).
+    """
     sources = load_sources(args.sources)
     if not sources:
         raise SourcesError(f"no customer_safe=yes sources in {args.sources}")
@@ -478,17 +517,49 @@ async def run(
             keyterms=args.keyterms,
         )
         source = f"replaying {args.replay}" if args.replay is not None else "listening"
-        display.status(f"{source} (Ctrl-C to stop)")
+        display.status(f"{source} (Ctrl-C to stop)", state="listening")
         async with contextlib.aclosing(stt.stream(capture.chunks())) as transcripts:
-            async with contextlib.aclosing(core.run(transcripts)) as cards:
+            if on_transcript is not None:
+                transcripts = tee_finals(transcripts, on_transcript)
+            async with contextlib.aclosing(transcripts), \
+                    contextlib.aclosing(core.run(transcripts)) as cards:
                 async for event in cards:
                     display.show(event)  # a card, or a DebugEvent with --debug
     except asyncio.CancelledError:  # Ctrl-C: shutdown may still wait on network/threads
-        display.status("stopping…")
+        display.status("stopping…", state="stopping")
         raise
     finally:
         capture.close()
-    display.status("replay finished" if args.replay is not None else "capture ended")
+    display.status("replay finished" if args.replay is not None else "capture ended",
+                   state="stopped")
+
+
+async def run_web(args: argparse.Namespace, keys: Mapping[str, str], display: WebDisplay) -> None:
+    """--ui browser: start the local card page server, open the page, then `run`.
+
+    The server starts first so the page can connect while sources load; it is closed on exit,
+    Ctrl-C or error.
+    """
+    server = display.server
+    await server.start()
+    try:
+        print(f"card page: {server.url}", flush=True)  # local only; the token is per run
+        await asyncio.to_thread(webbrowser.open, server.url)
+        await run(args, keys, display, on_transcript=display.transcript)
+    except Exception as exc:
+        display.status(f"error: {type(exc).__name__}", state="error")  # details go to stderr
+        raise
+    finally:
+        await server.close()
+
+
+def check_ui(ui: str) -> str | None:
+    """A one-line usage error if the chosen UI can't run here, else None."""
+    if ui != "window":
+        return None
+    if importlib.util.find_spec("webview") is None:
+        return UI_INSTALL_HINT
+    return "--ui window is not available yet; use --ui browser"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -513,14 +584,23 @@ def main(argv: list[str] | None = None) -> int:
     if args.notes_dir is not None and not Path(args.notes_dir).is_dir():
         print(f"{PROG}: error: notes directory not found: {args.notes_dir}", file=sys.stderr)
         return EXIT_USAGE
+    ui_error = check_ui(args.ui)
+    if ui_error is not None:
+        print(f"{PROG}: error: {ui_error}", file=sys.stderr)
+        return EXIT_USAGE
     try:
         keys = read_keys(os.environ)
     except MissingKeysError as exc:
         print(f"{PROG}: error: {exc}", file=sys.stderr)
         return EXIT_USAGE
-    display = TerminalDisplay()
+    terminal = TerminalDisplay()
+    display: Display = terminal
     try:
-        asyncio.run(run(args, keys, display))
+        if args.ui == "browser":
+            display = WebDisplay(EventServer(), echo=terminal.status)
+            asyncio.run(run_web(args, keys, display))
+        else:
+            asyncio.run(run(args, keys, display))
     except KeyboardInterrupt:
         display.status("stopped")
         return EXIT_OK

@@ -383,6 +383,14 @@ def check_commitments(text: str) -> list[str]:
     return reasons
 
 
+def reason_code(reason: str) -> str:
+    """A guard reason without its quoted draft text or URL, e.g. ``link not allowlisted`` or
+    ``pricing: discount``; safe for INFO logs when debug is off."""
+    if " not allowlisted:" in reason:
+        return reason.split(":", 1)[0]
+    return reason.split(" (", 1)[0]
+
+
 def check_card(say: Any, links: Any, allowlist: Allowlist) -> CardCheck:
     """Run all deterministic checks. Any unapproved URL or commitment fails the whole card."""
     if not isinstance(say, str):

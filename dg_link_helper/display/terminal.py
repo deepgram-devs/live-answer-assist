@@ -33,6 +33,35 @@ REJECTED_MARK = "  REJECTED"
 
 _WHITESPACE_CONTROLS_RE = re.compile(r"[\t\n\r\v\f]+")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+# A rejected draft URL: optional scheme, then host, then the rest.
+_DEFANG_RE = re.compile(r"^(?:([a-z][a-z0-9+.-]*):(//)?)?([^/?#]*)(.*)$", re.IGNORECASE | re.DOTALL)
+
+
+def defang(url: str) -> str:
+    """Make a rejected URL non-clickable in terminals: ``https://a.b/x`` -> ``hxxps://a[.]b/x``
+    (``http`` -> ``hxxp``, any other scheme gets ``[:]``, dots in the host become ``[.]``)."""
+    match = _DEFANG_RE.match(url)
+    if match is None:  # unreachable (the pattern matches any string); stay safe anyway
+        return url.replace(":", "[:]").replace(".", "[.]")
+    scheme, slashes, host, rest = match.groups()
+    out = ""
+    if scheme is not None:
+        lower = scheme.lower()
+        if lower in ("http", "https"):
+            out = "hxxp" + lower[4:] + ":"
+        else:
+            out = scheme + "[:]"
+        out += slashes or ""
+    # A URL nested in the path/query (e.g. "?next=https://...") must not be linkable either.
+    return out + host.replace(".", "[.]") + rest.replace("://", "[:]//")
+
+
+_URL_IN_TEXT_RE = re.compile(r"\b(?:[a-z][a-z0-9+.-]*://|www\.|mailto:)\S+", re.IGNORECASE)
+
+
+def defang_text(text: str) -> str:
+    """Defang every URL-looking token in free text (draft answer, guard reasons)."""
+    return _URL_IN_TEXT_RE.sub(lambda m: defang(m.group(0)), text)
 
 
 def _clean(text: str) -> str:
@@ -104,18 +133,24 @@ def render_debug(event: DebugEvent, *, color: bool = False, width: int = 80) -> 
     width = max(width, MIN_WIDTH)
     lines = ["┄" * width, DEBUG_HEADER]
     lines += _wrap_labeled("Q: ", _clean(event.question), width, False, "")
-    lines += _wrap_labeled("Draft: ", _clean(event.draft_say).strip() or "(none)", width,
+    lines += _wrap_labeled("Draft: ", defang_text(_clean(event.draft_say)).strip() or "(none)",
+                           width,
                            False, "")
     for link in event.draft_links:
+        # Rejected URLs are defanged so the terminal can't turn them into clickable links.
+        title, url = _clean(link.title), _clean(link.url)
+        if not link.allowlisted:
+            title, url = defang_text(title), defang(url)
         mark = "" if link.allowlisted else REJECTED_MARK
-        lines.append(f"  • {_clean(link.title)} — {_clean(link.url)}{mark}")
+        lines.append(f"  • {title} — {url}{mark}")
     lines.append(_score_line(event))
     if event.failed_checks:
         lines += _wrap_labeled("Failed checks: ", ", ".join(map(_clean, event.failed_checks)),
                                width, False, "")
     for reason in event.guard_reasons:
-        lines += _wrap_labeled("Guard: ", _clean(reason), width, False, "")
-    outcome = event.outcome + (f" ({_clean(event.reason)})" if event.reason else "")
+        lines += _wrap_labeled("Guard: ", defang_text(_clean(reason)), width, False, "")
+    reason = defang_text(_clean(event.reason))
+    outcome = event.outcome + (f" ({reason})" if event.reason else "")
     lines += _wrap_labeled("Outcome: ", outcome, width, False, "")
     if event.outcome == CARD_NO_ANSWER:
         lines += _wrap_labeled(NO_ANSWER_LABEL, _clean(event.ask).strip(), width, False, "")
@@ -157,8 +192,8 @@ class TerminalDisplay:
         self.stream.write(render(card, color=self.color, width=self._width()) + "\n\n")
         self.stream.flush()
 
-    def status(self, msg: str) -> None:
-        """Write a dim one-line status message."""
+    def status(self, msg: str, state: str = "info") -> None:
+        """Write a dim one-line status message (``state`` is for richer displays; unused)."""
         self.stream.write(_style(_clean(msg), DIM, self.color) + "\n")
         self.stream.flush()
 

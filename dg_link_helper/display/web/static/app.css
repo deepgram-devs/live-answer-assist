@@ -1,0 +1,291 @@
+/* dg-link-helper card page. Dark, calm, Saga-inspired. No external fonts or assets. */
+
+:root {
+  --bg: #0B0B0C;
+  --card: #141416;
+  --border: #26262A;
+  --text: #EDEDEF;
+  --muted: #9A9AA2;
+  --faint: #6B6B73;
+  --accent: #13EF93;
+  --amber: #F5B841;
+  --amber-bg: rgba(245, 184, 65, 0.08);
+  --debug: #8E86B5;
+  --debug-bg: rgba(142, 134, 181, 0.07);
+  --danger: #F2777A;
+  --radius: 12px;
+  /* Panel opacity: 1 when solid; set by the see-through slider (0.2-1). */
+  --panel-alpha: 1;
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto,
+          "Helvetica Neue", Arial, sans-serif;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  color: var(--text);
+  font: 400 14px/1.5 var(--font);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* A browser tab has nothing behind the page, so it stays dark; only the floating window
+   (page URL with ui=window) is transparent, which is what makes See-through useful. */
+html { background: var(--bg); }
+html.window { background: transparent; }
+body { background: transparent; }
+
+body { min-width: 300px; }
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: rgba(11, 11, 12, var(--panel-alpha));
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  transition: background-color 200ms ease;
+}
+
+/* ---------- header ---------- */
+
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.state {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.status {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.orb {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--faint);
+}
+
+.orb.listening {
+  background: var(--accent);
+  box-shadow: 0 0 0 0 rgba(19, 239, 147, 0.5);
+  animation: pulse 2.4s ease-out infinite;
+}
+
+.orb.error { background: var(--danger); }
+
+@keyframes pulse {
+  0% { box-shadow: 0 0 0 0 rgba(19, 239, 147, 0.45); }
+  70% { box-shadow: 0 0 0 8px rgba(19, 239, 147, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(19, 239, 147, 0); }
+}
+
+.tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.icon-btn:hover { background: rgba(255, 255, 255, 0.06); color: var(--text); }
+.icon-btn:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+.icon-btn[aria-pressed="true"] { color: var(--accent); }
+
+svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.opacity input { width: 72px; accent-color: var(--accent); vertical-align: middle; }
+
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* ---------- transcript ---------- */
+
+.transcript {
+  max-height: 34%;
+  overflow-y: auto;
+  padding: 8px 12px 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.label {
+  margin: 0 0 6px;
+  color: var(--faint);
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.lines { margin: 0; padding: 0; list-style: none; }
+.lines li { margin: 4px 0; color: var(--muted); }
+.lines .who { margin-right: 6px; color: var(--faint); font-size: 12px; }
+.lines .customer .who { color: var(--accent); }
+
+/* ---------- cards ---------- */
+
+.cards {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.empty { margin: 24px 8px; color: var(--faint); text-align: center; }
+
+.item { display: flex; flex-direction: column; gap: 8px; animation: slide-in 260ms ease-out; }
+.item.older { opacity: 0.55; transition: opacity 200ms ease; }
+.item.older:hover { opacity: 0.9; }
+
+@keyframes slide-in {
+  from { opacity: 0; transform: translateY(-8px); }
+  to { opacity: 1; transform: none; }
+}
+
+.card {
+  padding: 12px 14px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.question { margin: 0 0 8px; color: var(--muted); font-weight: 400; }
+.question .q { margin-right: 6px; color: var(--faint); font-size: 12px; }
+.say { margin: 0 0 8px; font-size: 15px; font-weight: 400; }
+
+.links { display: flex; flex-direction: column; gap: 4px; margin: 0 0 8px; }
+
+.link {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: rgba(19, 239, 147, 0.06);
+  color: var(--accent);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.link:hover { border-color: rgba(19, 239, 147, 0.35); }
+.link:focus-visible { outline: 1px solid var(--accent); }
+.link .link-icon { flex: none; }
+.link .host { margin-left: auto; color: var(--faint); font-size: 12px; }
+
+.meta { display: flex; gap: 10px; color: var(--faint); font-size: 12px; }
+
+.card.no-answer { background: var(--amber-bg); border-color: rgba(245, 184, 65, 0.45); }
+.no-answer .redirect { margin: 0 0 8px; color: var(--amber); }
+
+.debug {
+  padding: 10px 12px;
+  background: var(--debug-bg);
+  border: 1px dashed var(--debug);
+  border-radius: var(--radius);
+  color: var(--muted);
+}
+
+.debug .label { color: var(--debug); }
+.debug p { margin: 0 0 6px; }
+.debug .k { margin-right: 6px; color: var(--faint); font-size: 12px; }
+.debug ul { margin: 0 0 6px; padding-left: 16px; }
+.debug li { word-break: break-all; }
+.debug .rejected { margin-left: 6px; color: var(--danger); font-size: 12px; }
+.debug .score { color: var(--text); }
+.debug .redirect { color: var(--amber); }
+.debug .timings { color: var(--faint); font-size: 12px; }
+
+/* ---------- see-through ---------- */
+
+body.see-through .card,
+body.see-through .debug {
+  background: rgba(20, 20, 22, calc(var(--panel-alpha) + 0.25));
+}
+
+/* Text stays fully opaque; a soft backing chip keeps it readable over any background. */
+body.see-through .say,
+body.see-through .question,
+body.see-through .redirect,
+body.see-through .status,
+body.see-through .lines li,
+body.see-through .debug p {
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+}
+
+body.see-through .chip {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(11, 11, 12, 0.6);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+/* ---------- collapsed pill ---------- */
+
+body.collapsed .panel { height: auto; border-radius: 999px; }
+body.collapsed .bar { border-bottom: 0; padding: 6px 10px; }
+body.collapsed .cards,
+body.collapsed .transcript,
+body.collapsed #btn-transcript,
+body.collapsed #btn-see-through,
+body.collapsed #opacity-wrap { display: none; }
+body.collapsed #btn-collapse svg { transform: rotate(180deg); }
+
+body.closed .cards,
+body.closed .transcript { opacity: 0.4; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

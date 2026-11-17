@@ -1,5 +1,5 @@
-"""Shared event interfaces (TranscriptEvent, CardEvent, DebugEvent). The only module all
-components share.
+"""Shared event interfaces (TranscriptEvent, CardEvent, DebugEvent, StatusEvent). The only
+module all components share.
 
 Stdlib only; must not import anything from the package. Every event round-trips through JSON so
 the in-process transport can later be replaced by a WebSocket without changing the engine.
@@ -22,6 +22,9 @@ CARD_KINDS = (CARD_ANSWER, CARD_NO_ANSWER)
 # error/timeout before a usable draft.
 DEBUG_OUTCOMES = ("card", "no_answer", "no_card", "error")
 MIN_SCORE, MAX_SCORE = 1, 10
+# StatusEvent states: a plain progress line, listening (capture running), stopping, stopped,
+# or an error line.
+STATUS_STATES = ("info", "listening", "stopping", "stopped", "error")
 
 
 class EventError(ValueError):
@@ -318,12 +321,49 @@ class DebugEvent:
         return cls.from_dict(_loads_object(json_str))
 
 
-Event = Union[TranscriptEvent, CardEvent, DebugEvent]
+@dataclass
+class StatusEvent:
+    """A one-line app status for displays (e.g. "loading sources…", "listening")."""
+
+    message: str
+    state: str = "info"
+    type: str = "status"
+    v: int = SCHEMA_VERSION
+
+    TYPE: ClassVar[str] = "status"
+
+    def __post_init__(self) -> None:
+        _check_header(self, self.TYPE)
+        if not isinstance(self.message, str):
+            raise EventError("message must be a string")
+        if self.state not in STATUS_STATES:
+            raise EventError(f"state must be one of {STATUS_STATES}, got {self.state!r}")
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    def to_json(self) -> str:
+        return json.dumps(self.to_dict())
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> StatusEvent:
+        try:
+            return cls(**_known_kwargs(cls, data))
+        except TypeError as exc:
+            raise EventError(f"invalid status event: {exc}") from exc
+
+    @classmethod
+    def from_json(cls, json_str: str) -> StatusEvent:
+        return cls.from_dict(_loads_object(json_str))
+
+
+Event = Union[TranscriptEvent, CardEvent, DebugEvent, StatusEvent]
 
 EVENT_TYPES: dict[str, type] = {
     TranscriptEvent.TYPE: TranscriptEvent,
     CardEvent.TYPE: CardEvent,
     DebugEvent.TYPE: DebugEvent,
+    StatusEvent.TYPE: StatusEvent,
 }
 
 

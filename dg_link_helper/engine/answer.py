@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence
 
 from dg_link_helper.engine.docs_index import Chunk, estimate_tokens, retrieval_context
+from dg_link_helper.engine.guards import reason_code
 from dg_link_helper.engine.llm import LlmClient, LlmResult, complete_with_meta
 from dg_link_helper.engine.notes import is_note_chunk
 from dg_link_helper.engine.routing import Routing
@@ -210,6 +211,9 @@ class PipelineResult:
     fallback: CardEvent | None = None
     # Debug mode only: what was drafted and why it was or wasn't shown (None otherwise).
     debug: DebugEvent | None = None
+    # `reason` with guard reason codes only (no quoted draft text or URLs), for INFO logs
+    # when debug is off; empty means `reason` itself carries no draft text.
+    log_reason: str = ""
 
 
 @dataclass
@@ -224,6 +228,9 @@ class _Trace:
     critic_passes: bool | None = None
     failed_checks: list[str] = field(default_factory=list)
     guard_reasons: list[str] = field(default_factory=list)
+    # The parsed draft had no real QUESTION: if it is then dropped (guard, critic, not
+    # covered), the writer did not judge it a question, so debug reports "no_card", not "error".
+    no_question: bool = False
 
 
 @dataclass
@@ -655,10 +662,16 @@ class CardPipeline:
             log.warning("card pipeline error: %s", type(exc).__name__)
             result.card, result.reason = result.fallback, "error"
         timings["total_ms"] = self._ms_since(started)
-        log.info("card pipeline: reason=%s timings=%s", result.reason, timings)
+        log.info("card pipeline: reason=%s timings=%s", self._loggable(result), timings)
         if self.debug:
             result.debug = self._debug_event(result, trace, utterance)
         return result
+
+    def _loggable(self, result: PipelineResult) -> str:
+        """The drop reason to log: full detail only with debug on or DEBUG logging (-vv)."""
+        if self.debug or log.isEnabledFor(logging.DEBUG):
+            return result.reason
+        return result.log_reason or result.reason
 
     def _debug_event(self, result: PipelineResult, trace: _Trace, utterance: str) -> DebugEvent:
         """The DebugEvent for this run (debug mode only); paired with the card by id."""
@@ -666,7 +679,9 @@ class CardPipeline:
         if card is not None:
             outcome = "no_answer" if card.kind == CARD_NO_ANSWER else "card"
         else:
-            outcome = "no_card" if result.reason == "no_card" else "error"
+            dropped = trace.no_question and result.reason not in ("error", "timeout")
+            no_card = result.reason == "no_card" or dropped
+            outcome = "no_card" if no_card else "error"
         return DebugEvent(
             id=card.id if card is not None else uuid.uuid4().hex,
             question=trace.question or redact_urls(utterance),
@@ -805,6 +820,8 @@ class CardPipeline:
         # small talk never gets a redirect.
         if real_question:
             result.fallback = self._no_answer_card(question, ask, utterance)
+        else:
+            trace.no_question = True
 
         t1 = self._clock()
         check = self._checker(draft.say, list(draft.links))
@@ -813,6 +830,7 @@ class CardPipeline:
         trace.guard_reasons = [sanitize_text(reason) for reason in check.reasons]
         if not check.ok:
             self._drop(result, "checks_failed: " + "; ".join(check.reasons))
+            result.log_reason = "checks_failed: " + "; ".join(map(reason_code, check.reasons))
             return
         links = [
             Link(title=sanitize_text(link.title) or link.url, url=link.url)
