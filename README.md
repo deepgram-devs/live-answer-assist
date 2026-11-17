@@ -278,9 +278,10 @@ meeting. The newest card is on top and older ones are dimmed below it (the last 
 not approved" panel sits under its card. The header has:
 
 - a pulsing **listening** dot and the current status;
-- a **Solid / See-through** toggle (also **⌘T**); in see-through mode an opacity slider
-  (20-100%) appears. See-through makes the panel background transparent so the meeting stays visible behind it; card text stays
-  readable. The choice is remembered for the next run;
+- a **Solid / See-through** toggle (also **⌘T**). See-through sets the panel background to
+  about 35% opacity so the meeting stays visible behind it; card text stays readable. An
+  opacity slider (20-100%) appears in see-through mode to adjust it. The choice is remembered
+  for the next run;
 - a **transcript** toggle: a collapsible live transcript (finals only, You / Customer), collapsed
   by default, for catching up;
 - **collapse**: shrink the window to a small pill (click again to expand);
@@ -288,8 +289,9 @@ not approved" panel sits under its card. The header has:
 
 Drag the window by its header (the status area). Clicking a link opens it in your default
 browser; only links that were on an approved card can be opened. Each card shows its latency and
-confidence as small labels. With `--replay`, the window stays open after the replay finishes
-("replay finished — close this window to exit") so you can read the cards; close it to exit.
+confidence as small labels. When the replay finishes or `--live` capture ends, the window stays
+open ("replay finished — close this window to exit", or "capture ended — …") so you can read the
+cards; close it to exit.
 
 > **Screen sharing: share a single window or tab, never the entire screen.** The window asks macOS
 > to keep it out of screen captures (`NSWindow.sharingType = none`), but newer capture paths
@@ -306,6 +308,8 @@ confidence as small labels. With `--replay`, the window stays open after the rep
 Instead of printing cards in the terminal, this opens the same card page in your default browser
 (the page URL is printed once). Use it when the window extra isn't installed. Everything above
 works except always-on-top, see-through over other apps and shrinking the window to a pill.
+The page has no close button: stop the app with Ctrl-C in the terminal (closing the tab doesn't
+stop it).
 
 Both modes use a small local server: it listens on `127.0.0.1` only, on a random port, and the
 page URL carries a random per-run token, so only that page can read the cards. Don't share the
