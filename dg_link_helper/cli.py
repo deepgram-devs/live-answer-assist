@@ -45,7 +45,7 @@ from dg_link_helper.engine.answer import (  # noqa: E402
     check_min_score,
     load_prompts,
 )
-from dg_link_helper.engine.core import Core  # noqa: E402
+from dg_link_helper.engine.core import DEFAULT_HOLD_S, DEFAULT_MERGE_GAP_S, Core  # noqa: E402
 from dg_link_helper.engine.docs_index import (  # noqa: E402
     DEFAULT_FETCH_DEADLINE_S,
     DOCS_CACHE_VERSION,
@@ -776,6 +776,12 @@ def semantic_swapper(
     return swap_when_embedded
 
 
+def core_options() -> dict[str, float]:
+    """Split-question settings for the Core (hold unpunctuated fragments, merge a customer's
+    consecutive fragments); shared with the scorecard so both build the Core the same way."""
+    return {"hold_s": DEFAULT_HOLD_S, "merge_gap_s": DEFAULT_MERGE_GAP_S}
+
+
 def make_retriever(
     index: DocsIndex,
     notes: bool,
@@ -869,7 +875,8 @@ async def run(
         )
         if not args.no_warmup:
             await _warm_up(pipeline, display)
-        core = Core(pipeline, observer=search.observe, debug=args.debug)
+        core = Core(pipeline, observer=search.observe, debug=args.debug,
+                    **core_options())
         if args.debug:
             display.status(
                 f"debug mode: drafts shown, not approved (min score {args.min_score})"

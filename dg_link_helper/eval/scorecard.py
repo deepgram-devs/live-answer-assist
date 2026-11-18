@@ -354,7 +354,8 @@ class Harness:
         capture = Capture()
         search, retriever = self.retriever()
         recording = _Recording(self.pipeline(MeteredLlm(self._llm, capture.usage), retriever))
-        core = Core(recording, observer=search.observe, debug=True)
+        core = Core(recording, observer=search.observe, debug=True,
+                    **cli.core_options())
 
         async def drain() -> None:
             async for event in core.run(aiter_events([customer_event(question)])):
