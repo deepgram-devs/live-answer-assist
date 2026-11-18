@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import asdict, dataclass, field, fields
 from typing import Any, ClassVar, Union
 
@@ -25,6 +26,8 @@ MIN_SCORE, MAX_SCORE = 1, 10
 # StatusEvent states: a plain progress line, listening (capture running), stopping, stopped,
 # or an error line.
 STATUS_STATES = ("info", "listening", "stopping", "stopped", "error")
+# CardEvent.reason: a short code (e.g. "critic_rejected", "timeout"), never draft text.
+REASON_CODE_RE = re.compile(r"[a-z0-9_]*")
 
 
 class EventError(ValueError):
@@ -158,6 +161,9 @@ class CardEvent:
     kind: str = CARD_ANSWER
     # Team to ask (validated against the profile's list); set on no_answer cards.
     ask: str = ""
+    # Why a no_answer card has no approved answer, as a short code only (e.g. "not_covered",
+    # "critic_rejected", "checks_failed", "timeout"); never draft text. "" on answer cards.
+    reason: str = ""
     type: str = "card"
     v: int = SCHEMA_VERSION
 
@@ -167,9 +173,11 @@ class CardEvent:
         _check_header(self, self.TYPE)
         if not isinstance(self.id, str) or not self.id:
             raise EventError("card id must be a non-empty string")
-        for name in ("question", "say", "utterance", "ask"):
+        for name in ("question", "say", "utterance", "ask", "reason"):
             if not isinstance(getattr(self, name), str):
                 raise EventError(f"{name} must be a string")
+        if not REASON_CODE_RE.fullmatch(self.reason):
+            raise EventError("reason must be a short code (a-z, 0-9, _)")
         if self.kind not in CARD_KINDS:
             raise EventError(f"kind must be one of {CARD_KINDS}, got {self.kind!r}")
         if not isinstance(self.links, list):

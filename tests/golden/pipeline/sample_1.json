@@ -15,6 +15,7 @@
       }
     ],
     "question": "Is keywords with boost numbers still right for Nova-3?",
+    "reason": "",
     "say": "On Nova-3, use keyterm prompting instead of keywords with boosts; just list your product names as keyterms.",
     "type": "card",
     "utterance": "Our product names keep getting butchered. We're on nova three. Someone told us to use key words with those boost numbers, is that still the right way?",

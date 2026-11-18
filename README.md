@@ -210,6 +210,8 @@ dg-link-helper --replay call.wav | --live | --list-devices | --list-profiles | -
   --debug                  testing only: also show each draft (not approved) with its score
   --min-score N            critic score a card needs, 1-10 (default: env MIN_CRITIC_SCORE,
                            else profile min_score, else 8)
+  --no-redirect-log        don't log unanswered questions to ./.cache/redirects/ (see
+                           Reviewing redirects)
   -v/--verbose             log per-card timings and pipeline decisions
   -vv                      also log raw writer/critic output (DEBUG)
 ```
@@ -337,6 +339,53 @@ timeouts (it isn't known that it was a question). The redirect costs no extra LL
 already adds one `ASK: <team>` line to every card, picked from the profile's `[routing]` list (see
 Profiles); an unknown or missing team becomes the profile's `default`. Pricing and discount asks
 still get the deflection card first when it passes.
+
+### Reviewing redirects
+
+Every redirect card ("No approved answer — ask: …") is a question a customer asked that the
+approved knowledge didn't answer. The app keeps a local list of them so you can find gaps in the
+docs or the FAQ.
+
+**What's logged.** One JSON line per redirect in `.cache/redirects/<YYYY-MM-DD>.jsonl` (local
+date): time, card id, the question exactly as shown on the card (already cleaned, URLs redacted),
+the reason code (see Event interfaces), the team to ask, the critic threshold, the package name and
+version, the FAQ version and the docs cache date. With `--debug` each record also has the critic
+score, failed checks, guard reason codes and the drafted answer (SAY) text, and questions the
+writer marked `NO_CARD` are logged too when they look like a question (a `?`, a leading
+question word such as "how" or "does", or a request such as "can you send me"), so you can spot
+questions the writer missed (for those the question is the customer's utterance with URLs
+redacted, since the writer drafted no question line). Without `--debug` the reason is the card's
+code, and the draft is never logged. **Never logged:** API keys, the transcript beyond that one
+question line, draft links, and any URL, web address or email inside the logged text (replaced
+by `[link]`).
+
+**Privacy.** The file holds customer questions, so it stays on your Mac: `.cache/` is gitignored,
+the folder is created `0700` and each file `0600`, and files older than 30 days are deleted at
+startup. The log is on by default because reviewing redirects is how the knowledge improves; a
+status line at startup says it's on. Turn it off with `--no-redirect-log` (for example on a call
+where the customer's questions themselves are sensitive). If a write fails (disk full,
+permissions), you see one status line and logging stops for that run; the call is not affected.
+
+**Report.** `scripts/redirects_report.py` (stdlib only) groups the records by reason and by topic
+and prints the questions in each group:
+
+```sh
+.venv/bin/python scripts/redirects_report.py                    # last 7 days
+.venv/bin/python scripts/redirects_report.py -s 2026-11-01 -u 2026-11-17   # since / until
+.venv/bin/python scripts/redirects_report.py -d 30 -j           # last 30 days, as JSON
+```
+
+`-h` lists every option (including the log folder and the sources CSV used for topics).
+
+The topic is a simple keyword match of the question against the titles and topics in
+`sources.csv` (`Other` if nothing matches); it's a rough sort, not a classification.
+
+**Feeding findings back.** Fix the knowledge, never the question: if the docs answer it, check
+why retrieval or the critic missed it (`--debug` on a replay shows the draft and score) and fix
+the general mechanism; if the docs don't cover it, add or update the FAQ entry (Notion, then the
+FAQ sync) or ask the docs team for a page. Never add question-specific synonyms, keyword hacks or
+prompt examples for a logged question, and judge every change on the scorecard's held-out and
+outside sets.
 
 ### Debug mode (`--debug`)
 
@@ -829,13 +878,17 @@ Every event is a dataclass with `to_json()` / `from_json()` and a schema version
 ```
 
 `CardEvent.kind` is `"answer"` (default) or `"no_answer"`; `CardEvent.ask` is the team to ask
-(set on `no_answer` cards, which always have `say=""` and `links=[]`). Readers that don't know
-these keys ignore them.
+(set on `no_answer` cards, which always have `say=""` and `links=[]`). `CardEvent.reason` is a
+short code saying why a `no_answer` card has no approved answer (`not_covered`, `checks_failed`,
+`critic_rejected`, `critic_error`, `critic_truncated`, `critic_stop`, `timeout`, `error`, or
+`unknown` for anything else; `""` on answer cards). It is
+only ever a code (`a-z`, `0-9`, `_`), never draft text. Readers that don't know these keys ignore
+them.
 
 ```json
 {"type": "card", "v": 1, "id": "c-4", "question": "Why is Nova-3 capped at 500 tokens for keyterms?",
  "say": "", "links": [], "confidence": 0.0, "latency_ms": 2100, "utterance": "...",
- "kind": "no_answer", "ask": "Product / Engineering"}
+ "kind": "no_answer", "ask": "Product / Engineering", "reason": "not_covered"}
 ```
 
 - `DebugEvent` (`type="debug"`, only with `--debug`): `id`, `question`, `utterance`, `draft_say`,

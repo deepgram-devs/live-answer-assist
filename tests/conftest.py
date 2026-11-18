@@ -44,6 +44,14 @@ def _no_real_package_data(monkeypatch: pytest.MonkeyPatch, committed_packages_di
         monkeypatch.setattr(module, "default_packages_dir", lambda: committed_packages_dir)
 
 
+@pytest.fixture(autouse=True)
+def _redirect_log_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) -> Path:
+    """Every test's redirect log goes to a fresh temp folder, never the repo's .cache/."""
+    folder = tmp_path_factory.mktemp("redirects") / "redirects"
+    monkeypatch.setattr(cli, "REDIRECTS_DIR", folder)
+    return folder
+
+
 # ---------- background docs refresh (T36) ----------
 
 @pytest.fixture(autouse=True)

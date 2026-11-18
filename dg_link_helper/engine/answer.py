@@ -26,7 +26,7 @@ import math
 import re
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence
 
@@ -41,6 +41,7 @@ from dg_link_helper.events import (
     MAX_LINKS,
     MAX_SCORE,
     MIN_SCORE,
+    REASON_CODE_RE,
     CardEvent,
     DebugEvent,
     DraftLink,
@@ -310,6 +311,15 @@ def _redact_token(match: re.Match[str]) -> str:
 def redact_urls(text: str) -> str:
     """Sanitize, then replace every token that looks like a URL/host/email with [link]."""
     return _TOKEN_RE.sub(_redact_token, sanitize_text(text))
+
+
+def redirect_reason(reason: str) -> str:
+    """The short code for a drop reason (its part before ':'), e.g. ``critic_rejected``.
+
+    Codes only, never draft text or URLs; anything that isn't a plain code is ``unknown``.
+    """
+    code = reason.split(":", 1)[0].strip()
+    return code if code and REASON_CODE_RE.fullmatch(code) else "unknown"
 
 
 def is_no_card(text: str) -> bool:
@@ -685,6 +695,8 @@ class CardPipeline:
             log.warning("card pipeline error: %s", type(exc).__name__)
             result.card, result.reason = result.fallback, "error"
         timings["total_ms"] = self._ms_since(started)
+        if result.card is not None and result.card.kind == CARD_NO_ANSWER:
+            result.card = replace(result.card, reason=redirect_reason(result.reason))
         log.info("card pipeline: reason=%s timings=%s", self._loggable(result), timings)
         if self.debug:
             result.debug = self._debug_event(result, trace, utterance)

@@ -48,6 +48,7 @@ from dg_link_helper.engine.answer import (  # noqa: E402
 from dg_link_helper.engine.core import Core  # noqa: E402
 from dg_link_helper.engine.docs_index import (  # noqa: E402
     DEFAULT_FETCH_DEADLINE_S,
+    DOCS_CACHE_VERSION,
     DOC_CACHED,
     DOC_FETCH_TIMEOUT,
     DOC_FETCHED,
@@ -101,6 +102,7 @@ from dg_link_helper.profiles import (  # noqa: E402
     default_profiles_dir,
     load_profile,
 )
+from dg_link_helper.redirect_log import LogContext, RedirectLog, docs_cache_date  # noqa: E402
 
 PROG = "dg-link-helper"
 UI_CHOICES = ("terminal", "window", "browser")
@@ -108,6 +110,8 @@ UI_INSTALL_HINT = "--ui window needs pywebview: .venv/bin/pip install -e '.[ui]'
 KEY_VARS = ("DEEPGRAM_API_KEY", "ANTHROPIC_API_KEY")
 # The floating window's see-through choice, kept across runs (each run is a new page origin).
 WINDOW_PREFS = Path(".cache") / "window.json"
+# Redirect log (questions with no approved answer), one JSONL file per local day.
+REDIRECTS_DIR = Path(".cache") / "redirects"
 EXIT_OK, EXIT_ERROR, EXIT_USAGE = 0, 1, 2
 # Docs fetch progress: first line after this many seconds, then at most this often.
 PROGRESS_FIRST_S = 2.0
@@ -231,6 +235,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--debug", action="store_true",
                         help="testing only: also show each draft card (not approved) with its "
                              "critic score, threshold and outcome")
+    parser.add_argument("--no-redirect-log", dest="redirect_log", action="store_false",
+                        help="don't log unanswered questions to ./.cache/redirects/ (local, "
+                             "kept 30 days; see README, Reviewing redirects)")
     parser.add_argument("--min-score", metavar="N", default=None,
                         help="critic score a card needs, 1-10 (default: env MIN_CRITIC_SCORE, "
                              f"else profile setting, else {DEFAULT_MIN_SCORE})")
@@ -478,6 +485,33 @@ async def _warm_up(pipeline: CardPipeline, display: Display) -> None:
         display.status("prompt cache warm-up failed; continuing (first card may be slower)")
 
 
+def make_redirect_log(
+    args: argparse.Namespace, status: Callable[[str], None]
+) -> RedirectLog | None:
+    """The redirect log for this run (None with --no-redirect-log); prunes old files now.
+
+    Records only the card's question line, reason codes, team, critic numbers and versions
+    (the draft SAY only with --debug); a write failure shows one status line and stops logging.
+    """
+    if not getattr(args, "redirect_log", True):
+        return None
+    package = getattr(args, "knowledge_package", None)
+    context = LogContext(
+        package=package.name if package is not None else "",
+        package_version=package.version if package is not None else "",
+        faq_version=getattr(args, "faq_version", ""),
+        docs_cache_date=docs_cache_date(Path(args.cache_dir) / f"docs-{DOCS_CACHE_VERSION}"),
+        threshold=args.min_score,
+    )
+    redirects = RedirectLog(REDIRECTS_DIR, context=context, debug=args.debug, warn=status)
+    redirects.start()
+    if not redirects.enabled:
+        return None
+    status(f"unanswered questions are logged locally to {REDIRECTS_DIR}/ (kept "
+           f"{redirects.keep_days} days; --no-redirect-log to turn off)")
+    return redirects
+
+
 def _make_capture(args: argparse.Namespace) -> Any:
     if args.replay is not None:
         return ReplayCapture(args.replay)
@@ -559,6 +593,7 @@ async def load_faq(
     docs page hints are kept in `args.faq_hints`.
     """
     args.faq_hints = {}
+    args.faq_version = ""
     package = getattr(args, "knowledge_package", None)
     if package is None:
         return []
@@ -569,6 +604,7 @@ async def load_faq(
         status(line)
     if faq is None or not faq.ok:
         return []
+    args.faq_version = faq.version
     args.faq_hints = faq_hints(faq.rows)  # docs pages each row is based on (see make_retriever)
     return faq_chunks(faq.rows)
 
@@ -686,8 +722,10 @@ async def run(
     if args.mic_as_customer:
         display.status("solo test mode: mic → customer channel (rep channel silent)")
     refresh_task: asyncio.Task[Any] | None = None
+    redirects: RedirectLog | None = None
     try:
         index = await load_index(args, sources, display.status)
+        redirects = make_redirect_log(args, display.status)
         search, retriever = make_retriever(
             index, has_internal(args, index), getattr(args, "faq_hints", None),
             allowlist.is_allowed,
@@ -726,11 +764,15 @@ async def run(
                     contextlib.aclosing(core.run(transcripts)) as cards:
                 async for event in cards:
                     display.show(event)  # a card, or a DebugEvent with --debug
+                    if redirects is not None:
+                        redirects.observe(event)  # never raises
     except asyncio.CancelledError:  # Ctrl-C: shutdown may still wait on network/threads
         display.status("stopping…", state="stopping")
         raise
     finally:
         capture.close()
+        if redirects is not None:
+            redirects.close()
         await stop_task(refresh_task)
     display.status(_finished_status(args), state="stopped")
 
