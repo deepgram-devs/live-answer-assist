@@ -212,10 +212,10 @@ def test_late_page_gets_the_last_status_lines_in_order() -> None:
     assert [e.id for e in got if isinstance(e, CardEvent)] == ["c1"]
 
 
-def test_latest_status_attribute_still_tracks_the_newest() -> None:
+def test_status_buffer_ends_with_the_newest() -> None:
     async def test(server: EventServer) -> str:
         server.push(StatusEvent("pre-call brief: 1 line(s), context only", "info"))
         server.push(StatusEvent("listening", "listening"))
-        return server._status[1]
+        return server._statuses[-1][1]
 
     assert '"listening"' in _serve(test)

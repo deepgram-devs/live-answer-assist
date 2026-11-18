@@ -57,7 +57,7 @@ def _ctrl_c_once_finished(monkeypatch, tmp_path, fakes):
         window.events.shown.fire()
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
-            status = servers[0]._status if servers else None
+            status = servers[0]._statuses[-1] if servers and servers[0]._statuses else None
             if status is not None and FINISHED_HINT in status[1]:
                 raise KeyboardInterrupt
             time.sleep(0.01)

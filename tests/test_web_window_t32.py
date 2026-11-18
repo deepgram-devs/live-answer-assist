@@ -249,7 +249,7 @@ def test_cli_window_live_capture_end_keeps_window_open_until_closed(
     def close_when_finished(window: FakeWindow) -> None:
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline and not window.gone.is_set():
-            status = servers[0]._status if servers else None
+            status = servers[0]._statuses[-1] if servers and servers[0]._statuses else None
             if status is not None and FINISHED_HINT in status[1]:
                 seen["status"] = status
                 seen["open_while_finished"] = not window.gone.is_set()

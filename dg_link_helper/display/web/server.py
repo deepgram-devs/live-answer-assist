@@ -160,7 +160,6 @@ class EventServer:
         # (seq, message, id of the card it belongs to or None if it has no card)
         self._debug: deque[tuple[int, str, str | None]] = deque(maxlen=DEBUG_BUFFER)
         self._transcript: deque[tuple[int, str]] = deque(maxlen=TRANSCRIPT_BUFFER)
-        self._status: tuple[int, str] | None = None  # the latest status
         self._statuses: deque[tuple[int, str]] = deque(maxlen=STATUS_BUFFER)
         self._clients: set[asyncio.Queue[str]] = set()
         # Every URL that was a link on an answer card pushed by this server.
@@ -238,7 +237,6 @@ class EventServer:
         elif isinstance(event, TranscriptEvent):
             self._transcript.append(entry)
         else:
-            self._status = entry
             self._statuses.append(entry)
         for queue in self._clients:
             self._enqueue(queue, message)

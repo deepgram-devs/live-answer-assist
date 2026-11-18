@@ -288,7 +288,10 @@ TXT
   code 2. `--brief` and `--brief-text` can't be combined.
 - **Pasted emails are safe to use:** header-like line starts (`#`/`##` headings, `>` quote marks,
   `[Customer]`/`[Deepgram - Rep]`-style tags, `<tag>`s) are removed, and each line is passed as a
-  plain list item, so nothing in the brief can pose as part of the conversation. The startup
+  plain list item, so nothing in the brief can pose as part of the conversation. This removes the
+  text too, not just the marker: a line that is entirely in `<…>` (e.g. `<call notes>`) is dropped,
+  and a leading `[…]` is dropped with its contents (`[Note] uses Nova-3` keeps only
+  `uses Nova-3`), so write notes as plain text. The startup
   status line counts what changed, e.g. `pre-call brief: 5 line(s), 1 shortened, 2 header-like
   line(s) neutralized, context only`.
 - **Never logged or shown:** it doesn't appear in cards, the DEBUG panel, the redirect log, status
