@@ -2,8 +2,8 @@
 snapshot (no network), recorded as a golden with a floor. The fixture hit rate is optimistic by
 construction (see tests/retrieval_eval.py); it guards against regressions only.
 
-Real-docs-cache reports (tuned set and the two T24d held-out sets) are OPT-IN, so local cache state
-never fails the default suite:
+Real-docs-cache reports (tuned set, the two T24d held-out sets and the T43c multiturn cases) are
+OPT-IN, so local cache state never fails the default suite:
 
     DG_RETRIEVAL_REAL=1 .venv/bin/python -m pytest -q tests/test_retrieval_eval.py
 
@@ -28,6 +28,7 @@ from tests.retrieval_eval import (
     SOURCES_FILE,
     hit_rate,
     load_eval,
+    load_multiturn,
     real_cache_index,
     real_cache_pages,
     run_eval,
@@ -41,6 +42,9 @@ REAL_CACHE_FLOOR = 0.85
 # Honest held-out hits on the real cache (T24d: same before and after its search changes).
 HELDOUT_REAL_MIN_HITS = 6  # of 11
 HELDOUT2_REAL_MIN_HITS = 6  # of 11
+# Multiturn (T43c): the scorecard's multiturn set as retrieval cases (setting stated earlier in
+# the call). BM25 hit@6 on the real cache was 9/16 before setting carryover, 11/16 after.
+MULTITURN_REAL_MIN_HITS = 11  # of 16
 REAL_ENV = "DG_RETRIEVAL_REAL"
 # The two live-call misses that motivated T24c must stay fixed.
 MUST_HIT = ("python-sdk-async", "python-sdk-a-sync-mistranscribed",
@@ -156,3 +160,14 @@ def test_real_cache_heldout_report(real_index, capsys, name, path, min_hits) -> 
         print(f"\nreal-cache {name} hit@{data['k']}: {hits}/{len(results)}; "
               f"misses: {misses or 'none'}")
     assert hits >= min_hits, misses
+
+
+def test_real_cache_multiturn_report(real_index, capsys) -> None:
+    data = load_multiturn()
+    results = run_eval(real_index, data)
+    misses = [r.id for r in results if not r.hit]
+    hits = sum(r.hit for r in results)
+    with capsys.disabled():
+        print(f"\nreal-cache MULTITURN hit@{data['k']}: {hits}/{len(results)}; "
+              f"misses: {misses or 'none'}")
+    assert hits >= MULTITURN_REAL_MIN_HITS, misses

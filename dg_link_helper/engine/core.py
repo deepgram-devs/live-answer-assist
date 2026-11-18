@@ -278,6 +278,7 @@ class Core:
         self._wake: asyncio.Event | None = None
         self._seq = 0
         self._carded: set[int] = set()  # seqs of jobs that showed a card
+        self._running = False  # a pipeline job is in flight
 
     # ---------- context ----------
 
@@ -310,7 +311,10 @@ class Core:
         Returns the open turn's line index after the pop."""
         line = self._turns.popleft()
         if own == 0:
-            self._turn.in_window = False  # type: ignore[union-attr]
+            turn = self._turn
+            # `own` is an index only while a turn is open (see `_own_line_index`).
+            assert turn is not None, "own line index without an open turn"
+            turn.in_window = False  # retired when the turn closes (`_close_turn`)
             return None
         self._retire(line)
         return own - 1 if own is not None else None
@@ -339,6 +343,13 @@ class Core:
     def earlier(self) -> list[str]:
         """Customer statements kept from before the recent-turns window (oldest first)."""
         return list(self._earlier)
+
+    def idle(self) -> bool:
+        """True when nothing is waiting: no held customer fragment, no queued job and no
+        pipeline run in flight (a held fragment's hold timer has fired and its job is done)."""
+        turn = self._turn
+        held = turn is not None and turn.held
+        return not held and not self._pending and not self._running
 
     def answered(self) -> list[str]:
         """Questions already shown on cards in this call (oldest first, bounded)."""
@@ -423,7 +434,9 @@ class Core:
 
     def _close_turn(self) -> bool:
         """End the open turn; a held fragment is sent as a kept job (which the T42c cap may
-        still drop later, see `_cap_kept`). True if the turn is closed.
+        still drop later, see `_cap_kept`). True if the turn is closed. A closed turn whose
+        line already left the recent-turns window is kept as earlier context now (its joined
+        text, once), so the statement is never lost from the conversation.
 
         If sending fails (logged, error type only), the turn stays open and held, so a later
         close, the hold timer or the end of input sends it: the fragment is never lost here.
@@ -438,6 +451,8 @@ class Core:
                 log.warning("closing turn: could not send the held fragment: %s",
                             type(exc).__name__)
                 return False
+        if turn is not None and not turn.in_window:
+            self._retire(f"{LABELS['customer']} " + " ".join(turn.fragments))
         self._turn = None
         return True
 
@@ -605,13 +620,17 @@ class Core:
             await wake.wait()
             wake.clear()
             while self._pending:
-                job = self._unanswered_part(self._pending.pop(0))
-                events = await self._process(job)
-                if any(isinstance(event, CardEvent) for event in events):
-                    self._carded.add(job.seq)
-                self._prune_carded()
-                for event in events:
-                    await out.put(event)
+                self._running = True
+                try:
+                    job = self._unanswered_part(self._pending.pop(0))
+                    events = await self._process(job)
+                    if any(isinstance(event, CardEvent) for event in events):
+                        self._carded.add(job.seq)
+                    self._prune_carded()
+                    for event in events:
+                        await out.put(event)
+                finally:
+                    self._running = False
             if self._input_done:
                 return
 
@@ -627,6 +646,7 @@ class Core:
         self._pending, self._input_done = [], False
         self._answered.clear()
         self._turn, self._timer, self._carded = None, None, set()
+        self._running = False
         wake = asyncio.Event()
         self._wake = wake
         out: asyncio.Queue = asyncio.Queue()

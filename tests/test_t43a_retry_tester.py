@@ -1,7 +1,8 @@
 """T43a retry tester: adversarial checks of `_Turn.in_window` (the open customer turn's own
 line is never retired into the earlier block, and `_drop_turn_line` never deletes another
 line) and of the scorecard's position-based context skip (`_Recording.armed`,
-`_settle_context`). No network, fake LLM, fake clock for the core tests."""
+`_settle_context`, armed once `Core.idle`). No network, fake LLM, fake clock for the core
+tests."""
 
 from __future__ import annotations
 
@@ -10,8 +11,8 @@ import random
 
 import pytest
 
+from dg_link_helper import cli
 from dg_link_helper.engine.core import LABELS, Core, is_backchannel
-from dg_link_helper.eval import scorecard as sc
 from tests.test_split_questions import (
     Advance,
     Check,
@@ -169,12 +170,9 @@ def test_merged_line_retires_once_after_the_turn_closes():
     assert core.conversation().count("Nova-3 on prem") == 1
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "T43a gap: an open (already sent, not held) customer turn whose own line is pushed out of "
-    "the window by rep backchannels gets in_window=False and is never retired; when the turn "
-    "then closes without a merge its statement is in neither the earlier block nor the "
-    "window. Needs >= max_turns (default 12) rep backchannels before the next customer turn."))
 def test_open_turn_pushed_out_then_closed_without_merge_is_not_lost():
+    """T43c fold-in: an open (sent, not held) turn whose own line is pushed out of the window
+    by rep backchannels is retired into the earlier block when it closes without a merge."""
     pipe = RecordingPipe(card_if=lambda u: True)
     ft = FakeTime()
     core = make_core(pipe, ft, max_turns=3)
@@ -184,6 +182,8 @@ def test_open_turn_pushed_out_then_closed_without_merge_is_not_lost():
     steps += [Advance(5.0), customer("Does it support diarization?", 30.0, 31.0)]
     run(core, steps, ft)
     assert "We self-host the hum model for Esperanto audio." in core.conversation()
+    assert core.earlier() == ["We self-host the hum model for Esperanto audio."]
+    assert core.conversation().count("hum model") == 1
 
 
 @pytest.mark.parametrize("seed", range(40))
@@ -295,14 +295,15 @@ def test_context_card_never_becomes_the_capture(short_hold):
     assert capture.card is None
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "T43a robustness: the context skip depends on timing, not position. _settle_context waits "
-    "hold_s + 0.1 s of wall time; if a held context fragment is not flushed by then (slow event "
-    "loop, e.g. high --concurrency), the question's arrival flushes it as a kept job after "
-    "`armed` is set and the context fragment runs the real pipeline (extra LLM call, and its "
-    "card can become the capture)."))
-def test_late_hold_timer_still_skips_context(short_hold, monkeypatch):
-    monkeypatch.setattr(sc, "CONTEXT_SETTLE_MARGIN_S", -0.049)  # simulate a late hold timer
+def test_late_hold_timer_still_skips_context(monkeypatch):
+    """T43c fold-in: the context skip waits for `Core.idle`, not wall time, so a hold timer
+    that fires late (slow event loop) still never lets a context fragment reach the
+    pipeline."""
+    async def late_sleep(delay: float) -> None:
+        await asyncio.sleep(delay + 0.2)  # every hold timer wakes 0.2 s late
+
+    options = {**cli.core_options(), "hold_s": 0.05, "sleep": late_sleep}
+    monkeypatch.setattr(cli, "core_options", lambda: dict(options))
     pipe = RecordingPipe(card_if=lambda u: True)
     context = [{"speaker": "customer", "text": "we run the hum model on prem"}]
     asyncio.run(_harness(pipe).ask("Does it support diarization?", context=context))

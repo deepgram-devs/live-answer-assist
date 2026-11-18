@@ -13,6 +13,9 @@ Case sets:
   tuning and never used to tune search or to build the snapshot. Their hit rates are the honest
   generalization numbers. They are scored only against the real docs cache: the trimmed
   snapshot lacks most real competitors, so a held-out score on it would be meaningless.
+- MULTITURN (`tests/eval/multiturn.jsonl`, the scorecard's multiturn set; T43c): the customer
+  states their setting (model, deployment, language, ...) before the question. Measures the
+  retrieval effect of setting carryover without LLM calls. Real cache only, like held-out.
 
 Two corpora:
 - the committed fixture snapshot (`tests/fixtures/retrieval_docs.json`: trimmed pages) plus
@@ -52,6 +55,8 @@ REPO = Path(__file__).resolve().parent.parent
 EVAL_FILE = REPO / "tests" / "fixtures" / "retrieval_eval.json"
 HELDOUT_FILE = REPO / "tests" / "fixtures" / "retrieval_heldout.json"
 HELDOUT2_FILE = REPO / "tests" / "fixtures" / "retrieval_heldout2.json"
+MULTITURN_FILE = REPO / "tests" / "eval" / "multiturn.jsonl"
+MULTITURN_K = 6
 SNAPSHOT_FILE = REPO / "tests" / "fixtures" / "retrieval_docs.json"
 REAL_CACHE_DIR = REPO / ".cache" / "sources"
 SOURCES_FILE = REPO / "sources.csv"
@@ -81,6 +86,19 @@ class _Clock:
 
 def load_eval(path: Path = EVAL_FILE) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def load_multiturn(path: Path = MULTITURN_FILE) -> dict[str, Any]:
+    """The scorecard's multiturn set as retrieval cases: context turns -> `prior`, expected
+    pages -> `acceptable` (the setting is stated before the question)."""
+    cases = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        record = json.loads(line)
+        cases.append({"id": record["id"], "prior": record["context"],
+                      "question": record["question"], "acceptable": record["expected_pages"]})
+    return {"k": MULTITURN_K, "cases": cases}
 
 
 def build_index(sources: Sequence[Source], pages: Mapping[str, str]) -> DocsIndex:
@@ -274,9 +292,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         if semantic is None:
             return 1
     sets = [("tuned", EVAL_FILE)] + ([] if args.fixture else [
-        ("held-out", HELDOUT_FILE), ("held-out-2", HELDOUT2_FILE)])
+        ("held-out", HELDOUT_FILE), ("held-out-2", HELDOUT2_FILE),
+        ("multiturn", MULTITURN_FILE)])
     for name, path in sets:
-        data = load_eval(path)
+        data = load_multiturn(path) if path == MULTITURN_FILE else load_eval(path)
         results = run_eval(index, data, semantic)
         print(f"== {name} ({path.name}){' [hybrid]' if semantic else ''}")
         for r in results:

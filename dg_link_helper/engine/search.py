@@ -15,6 +15,19 @@
   chunks that are already lexically close to its best match, so a clearly different question
   ("how do I get word timestamps?" after an SDK question) is not pulled back to the old topic.
 
+- Setting carryover (T43c): finished customer utterances are remembered (the last
+  `SETTING_TURNS`). A final search adds the BM25 scores of the customer's earlier statements
+  (their model, deployment, language, ...) with a low weight that decays with recency: each
+  statement is scored as a secondary query, weighted `SETTING_CONTEXT_RATIO` x the query's
+  context weight x `topic_decay` per newer customer statement. The question's own fragments,
+  anything said after them and statements already in the recent-turns `context` are skipped.
+  Only chunks the query (or its context) already matches get these scores, so the setting
+  reorders them and never brings in a page the question doesn't touch. In hybrid mode, the
+  semantic ranking of the last `SETTING_EMBED_TURNS` statements + the query is fused in as a
+  third RRF list with weight `SETTING_SEMANTIC_WEIGHT` (below the question's own two lists);
+  its vector is prefetched on the question's segment final. A search with no earlier customer
+  statement (a single question) is exactly what it was without it.
+
 - Hybrid ranking (optional `semantic`, see `engine/semantic.py`): the final search also ranks
   chunks by embedding similarity and fuses both rankings by reciprocal rank fusion. The query
   is embedded on interim transcripts too (debounced like the BM25 narrowing, plus every
@@ -34,11 +47,13 @@ from __future__ import annotations
 
 import logging
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from typing import Callable, Sequence
 
 from dg_link_helper.engine.docs_index import (
+    CONTEXT_WEIGHT,
     DEFAULT_K,
+    SHORT_QUERY_CONTEXT_WEIGHT,
     SHORT_QUERY_TERMS,
     TOPIC_BOOST,
     Chunk,
@@ -73,6 +88,15 @@ CANDIDATE_K = 12
 # Interim searches use only the last this-many words of a long, still-growing utterance.
 MAX_INTERIM_WORDS = 60
 MAX_PREPARED = 4
+# Setting carryover: earlier customer statements remembered, and the newest one's term weight
+# as a fraction of the query's context weight (1.0: like the recent turns, below the question's
+# own terms); each older statement weighs `topic_decay` times less.
+SETTING_TURNS = 6
+SETTING_CONTEXT_RATIO = 1.0
+# Hybrid: the semantic ranking of "earlier statements + query" (the newest this-many
+# statements) is fused with this weight (the question's own two rankings weigh 1 each).
+SETTING_EMBED_TURNS = 3
+SETTING_SEMANTIC_WEIGHT = 0.5
 _DROP_TOPIC_SCORE = 0.01
 
 
@@ -92,6 +116,9 @@ class CallSearch:
         candidate_weight: float = CANDIDATE_WEIGHT,
         max_interim_words: int = MAX_INTERIM_WORDS,
         semantic: SemanticSearch | None = None,
+        setting_turns: int = SETTING_TURNS,
+        setting_ratio: float = SETTING_CONTEXT_RATIO,
+        setting_semantic_weight: float = SETTING_SEMANTIC_WEIGHT,
     ) -> None:
         self.index = index
         self.semantic = semantic
@@ -103,7 +130,11 @@ class CallSearch:
         self.long_topic_min_ratio = long_topic_min_ratio
         self.candidate_weight = candidate_weight
         self.max_interim_words = max_interim_words
+        self.setting_ratio = setting_ratio
+        self.setting_semantic_weight = setting_semantic_weight
         self._topic_scores: dict[str, float] = {}
+        # Finished customer utterances (single-spaced, oldest first): the call's stated setting.
+        self._said: deque[str] = deque(maxlen=max(setting_turns, 0))
         # Current (unfinished) customer utterance.
         self._segments: list[str] = []
         self._interim = ""
@@ -136,6 +167,42 @@ class CallSearch:
             return []
         return [chunk for chunk, _ in index.top(candidates, CANDIDATE_K)]
 
+    def earlier(self, query: str) -> list[str]:
+        """Customer statements remembered before `query` (oldest first).
+
+        The query's own fragments (the newest remembered utterances contained in it) and
+        anything remembered after them are not earlier.
+        """
+        said = list(self._said)
+        padded = f" {_normalize(query)} "
+        for n in range(len(said) - 1, -1, -1):
+            if f" {_normalize(said[n])} " in padded:  # the query's last fragment ends here
+                while n > 0 and f" {_normalize(said[n - 1])} " in padded:
+                    n -= 1
+                return said[:n]
+        return said
+
+    def setting(self, query: str, context: str = "") -> list[tuple[str, float]]:
+        """Earlier customer statements for a search of `query` with their recency weights
+        (newest first: 1, topic_decay, topic_decay^2, ...). Statements already in `context`
+        are skipped: they are searched with the context weight already."""
+        known = f" {_normalize(context)} "
+        out: list[tuple[str, float]] = []
+        weight = 1.0
+        for text in reversed(self.earlier(query)):
+            if f" {_normalize(text)} " not in known:
+                out.append((text, weight))
+            weight *= self.topic_decay
+        return out
+
+    def setting_query(self, query: str, earlier: Sequence[str] | None = None) -> str:
+        """The secondary semantic query: the last `SETTING_EMBED_TURNS` earlier customer
+        statements, then `query`; '' if there are none."""
+        earlier = self.earlier(query) if earlier is None else earlier
+        if not earlier or SETTING_EMBED_TURNS <= 0:
+            return ""
+        return " ".join([*earlier[-SETTING_EMBED_TURNS:], query])
+
     def topic_scores(self) -> dict[str, float]:
         """Current decayed topic scores."""
         return dict(self._topic_scores)
@@ -159,6 +226,7 @@ class CallSearch:
         if event.utterance_end:
             if event.speaker == "customer":
                 self._finish_customer(text)
+                self._remember(text)
             elif text:
                 index = self.index
                 self._note_turn(index.top(index.score(text), TOPIC_TURN_CHUNKS),
@@ -173,7 +241,10 @@ class CallSearch:
             self._interim = text
         self._maybe_narrow()
         if event.is_final:
-            self._prefetch(self._growing_text())  # cached for the final search
+            growing = self._growing_text()
+            self._prefetch(growing)  # cached for the final search
+            if self._said:  # and its setting query (no newer statement is remembered yet)
+                self._prefetch(self.setting_query(growing, list(self._said)))
 
     def _growing_text(self) -> str:
         """The current utterance so far, capped to its last `max_interim_words` words."""
@@ -204,7 +275,7 @@ class CallSearch:
     def _prefetch(self, text: str) -> None:
         """Embed interim `text` for the final search, once the current index is embedded."""
         semantic = self.semantic
-        if semantic is not None and semantic.ready_for(self.index) is not None:
+        if text and semantic is not None and semantic.ready_for(self.index) is not None:
             semantic.prefetch(text)
 
     def _finish_customer(self, text: str) -> None:
@@ -217,6 +288,11 @@ class CallSearch:
         self._segments, self._interim = [], ""
         self._last_run, self._last_text = None, ""
         self._candidates = {}
+
+    def _remember(self, text: str) -> None:
+        """Keep a finished customer utterance with search terms as setting (bounded)."""
+        if self._said.maxlen and tokenize(text):
+            self._said.append(" ".join(text.split()))
 
     # ---------- topics ----------
 
@@ -269,12 +345,36 @@ class CallSearch:
             best = max(scores.values())
             for i, value in candidates.items():
                 scores[i] = scores.get(i, 0.0) + self.candidate_weight * best * value
+        setting = self.setting(query, context) if scores else []
+        if setting:
+            self._add_setting(index, scores, query, setting)
         fused = self._fuse(index, scores, query, context)
         ranked = index.top(scores if fused is None else fused, k)
         self._note_turn(ranked, CUSTOMER_TURN_WEIGHT)
-        log.debug("search: topics=%s candidates=%d hybrid=%s results=%d",
-                  hints, len(candidates or ()), fused is not None, len(ranked))
+        log.debug("search: topics=%s candidates=%d setting=%d hybrid=%s results=%d",
+                  hints, len(candidates or ()), len(setting), fused is not None, len(ranked))
         return [chunk for chunk, _ in ranked]
+
+    def _add_setting(
+        self,
+        index: DocsIndex,
+        scores: dict[int, float],
+        query: str,
+        setting: Sequence[tuple[str, float]],
+    ) -> None:
+        """Add the earlier statements' BM25 scores to the chunks `scores` already holds (in
+        place), each weighted `setting_ratio` x the query's context weight x its recency
+        weight. Only chunks the query (or its context) matches get it: the setting reorders
+        them, it never brings in a page the question doesn't touch."""
+        short = len(set(tokenize(query))) <= SHORT_QUERY_TERMS
+        base = self.setting_ratio * (SHORT_QUERY_CONTEXT_WEIGHT if short else CONTEXT_WEIGHT)
+        extra: dict[int, float] = {}
+        for text, weight in setting:
+            for i, value in index.score(text).items():
+                if i in scores:
+                    extra[i] = extra.get(i, 0.0) + base * weight * value
+        for i, value in extra.items():
+            scores[i] += value
 
     def _fuse(
         self, index: DocsIndex, scores: dict[int, float], query: str, context: str
@@ -282,7 +382,9 @@ class CallSearch:
         """BM25 scores fused with the semantic ranking (RRF); None if semantic isn't ready.
 
         A short follow-up ("what's the limit on that?") is embedded with its context, as BM25
-        weighs context more for short queries.
+        weighs context more for short queries. With earlier customer statements, the semantic
+        ranking of `setting_query` (statements + query) is fused in too, with weight
+        `SETTING_SEMANTIC_WEIGHT` (its vector is usually prefetched on the segment final).
         """
         if self.semantic is None:
             return None
@@ -294,9 +396,20 @@ class CallSearch:
             return None
         depth = self.semantic.depth
         lexical = [i for i, _ in sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))[:depth]]
+        rankings, weights = [lexical, semantic], [1.0, 1.0]
+        setting_text = self.setting_query(query)
+        setting = self.semantic.rank(index, setting_text) if setting_text else None
+        if setting is not None:
+            rankings.append(setting)
+            weights.append(self.setting_semantic_weight)
         self.hybrid_searches += 1
-        return rrf_merge([lexical, semantic], self.semantic.rrf_k)
+        return rrf_merge(rankings, self.semantic.rrf_k, weights)
 
     def neighbours(self, chunk: Chunk) -> list[Chunk]:
         """Same-page neighbours of a retrieved chunk (see `DocsIndex.neighbours`)."""
         return self.index.neighbours(chunk)
+
+
+def _normalize(text: str) -> str:
+    """Lowercase, single-spaced text (for matching remembered utterances)."""
+    return " ".join(text.lower().split())

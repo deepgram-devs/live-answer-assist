@@ -94,8 +94,8 @@ ALL_SETS = (TUNE, HELDOUT, OUTSIDE, GARBLED, MULTITURN, SHOULD_REDIRECT, DEFER)
 FACT_SETS = frozenset({TUNE, HELDOUT, OUTSIDE, GARBLED, MULTITURN})
 # Seconds between fed context turns: well above the Core's merge gap, so no turn merges.
 CONTEXT_GAP_S = 10.0
-# Extra wait after the hold time before the question is fed (multiturn set).
-CONTEXT_SETTLE_MARGIN_S = 0.1
+# How often the multiturn feeder checks whether the Core is done with the context turns.
+CONTEXT_POLL_S = 0.01
 # The combined row the >= 80% correct target is read from.
 COMBINED = "heldout+outside"
 COMBINED_SETS = (HELDOUT, OUTSIDE)
@@ -332,12 +332,13 @@ class _Recording:
         return self.result
 
 
-async def _settle_context(hold_s: float) -> None:
-    """Let the Core finish the fed context turns: a held (unpunctuated) context fragment is
-    sent when its hold expires, then the worker handles it (instantly: not armed)."""
-    await asyncio.sleep(hold_s + CONTEXT_SETTLE_MARGIN_S)
-    for _ in range(20):
-        await asyncio.sleep(0)
+async def _settle_context(core: Core) -> None:
+    """Wait until the Core is done with the fed context turns (`Core.idle`: a held,
+    unpunctuated context fragment was sent when its hold expired and the worker handled it,
+    instantly since not armed). By state, not wall time: a late hold timer only waits longer.
+    The caller's timeout bounds the wait."""
+    while not core.idle():
+        await asyncio.sleep(CONTEXT_POLL_S)
 
 
 def customer_event(question: str) -> TranscriptEvent:
@@ -428,7 +429,7 @@ class Harness:
             for event in events[:-1]:
                 yield event
             if context:
-                await _settle_context(options["hold_s"])
+                await _settle_context(core)
                 recording.armed = True
             yield events[-1]
 

@@ -94,12 +94,16 @@ class FastEmbedder:
 
 # ---------- fusion ----------
 
-def rrf_merge(rankings: Iterable[Sequence[int]], k: int = RRF_K) -> dict[int, float]:
-    """Reciprocal rank fusion: position -> sum over rankings of 1 / (k + rank), rank from 1."""
+def rrf_merge(
+    rankings: Iterable[Sequence[int]], k: int = RRF_K, weights: Sequence[float] | None = None
+) -> dict[int, float]:
+    """Reciprocal rank fusion: position -> sum over rankings of weight / (k + rank), rank from
+    1 (every weight 1 when `weights` is None)."""
     fused: dict[int, float] = {}
-    for ranking in rankings:
+    for n, ranking in enumerate(rankings):
+        weight = 1.0 if weights is None else weights[n]
         for rank, i in enumerate(ranking, start=1):
-            fused[i] = fused.get(i, 0.0) + 1.0 / (k + rank)
+            fused[i] = fused.get(i, 0.0) + weight / (k + rank)
     return fused
 
 
