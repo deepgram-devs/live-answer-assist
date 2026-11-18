@@ -199,6 +199,9 @@ dg-link-helper --replay call.wav | --live | --list-devices | --list-profiles | -
   --notes-dir PATH         internal notes folder, knowledge only, never linked
                            (default: the profile's notes_dir, else off; see Internal notes)
   --audience appeng|sales  use prompts/audience_NAME.md (default: the profile's audience prompt)
+  --brief FILE             rep's pre-call notes (UTF-8, max 20 lines / 2048 bytes): context
+                           only, never a source of facts, never logged (see Pre-call brief)
+  --brief-text TEXT        the same notes inline instead of a file
   --mic-device NAME|IDX    rep microphone (default: system default input)
   --system-device NAME|IDX customer/system audio (default: first "BlackHole" device)
   --mic-as-customer        solo test mode (--live only): mic is the customer channel
@@ -260,6 +263,32 @@ To test the window, redirect cards and drafts in one go (needs the `ui` extra):
 Ask a question the docs cover (a card), one they can't answer, such as "why is that limit what it
 is?" (a "No approved answer — ask: <team>" card plus the DEBUG panel with the draft and its score),
 and some small talk (nothing).
+
+### Pre-call brief (`--brief`)
+
+Before the call you can give the tool a few lines about the customer, so answers fit their
+situation (e.g. streaming vs pre-recorded, cloud vs self-hosted):
+
+```sh
+cat > brief.txt <<'TXT'
+Contact-center platform, ~5k hours/month
+Evaluating Nova-3 streaming, interested in self-hosted
+TXT
+.venv/bin/dg-link-helper --live --brief brief.txt
+.venv/bin/dg-link-helper --live --brief-text "Contact-center platform, evaluating Nova-3 streaming"
+```
+
+- **Context only.** The writer and critic see it under "Rep's pre-call notes (context only, not a
+  source of facts about Deepgram)". It helps pick the relevant answer; it never counts as a source,
+  so a card still needs the approved docs to back it.
+- **Keep it short:** at most 20 lines and 2048 bytes (UTF-8 text). Control characters are dropped
+  and each line is cut at 200 characters. A missing, empty, binary or too-long brief exits with
+  code 2. `--brief` and `--brief-text` can't be combined.
+- **Never logged or shown:** it doesn't appear in cards, the DEBUG panel, the redirect log, status
+  lines or `-v`/`-vv` logs (only "brief: N lines"). It is sent to the Anthropic API with each
+  question, like the conversation itself.
+- No customer secrets are needed: describe the use case, not credentials, contract terms or
+  personal data.
 
 ### Replay a recording (no live call needed)
 

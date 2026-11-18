@@ -495,9 +495,21 @@ def _draft_links(drafted: Sequence[Link], approved: Sequence[Link]) -> list[Draf
     ]
 
 
-def writer_message(conversation: str, utterance: str, answered: Sequence[str] = ()) -> str:
-    """Writer user message: context, questions already on cards, then the utterance to answer."""
-    parts = [f"# Recent conversation\n{conversation}"]
+BRIEF_HEADER = "# Rep's pre-call notes (context only, not a source of facts about Deepgram)"
+
+
+def brief_section(brief: str | None) -> str:
+    """The framed pre-call notes section for a writer/critic message, or '' if none."""
+    brief = (brief or "").strip()
+    return f"{BRIEF_HEADER}\n{brief}\n\n" if brief else ""
+
+
+def writer_message(
+    conversation: str, utterance: str, answered: Sequence[str] = (), brief: str | None = None
+) -> str:
+    """Writer user message: the rep's pre-call notes (if any), context, questions already on
+    cards, then the utterance to answer. Without a brief it is exactly as before T43b."""
+    parts = [f"{brief_section(brief)}# Recent conversation\n{conversation}"]
     done = [q.strip() for q in answered if q and q.strip()]
     if done:
         parts.append(
@@ -755,11 +767,17 @@ class CardPipeline:
         self.deadline_s = deadline_s
 
     async def run(
-        self, conversation: str, utterance: str, answered: Sequence[str] | None = None
+        self,
+        conversation: str,
+        utterance: str,
+        answered: Sequence[str] | None = None,
+        brief: str | None = None,
     ) -> PipelineResult:
         """Run the pipeline once. Never raises: any failure yields card=None.
 
         `answered` lists questions already shown on cards in this call, so they aren't repeated.
+        `brief` (the rep's pre-call notes) goes into the uncached writer and critic messages as
+        context only; it is never retrieved against, logged or put on a card or DebugEvent.
         """
         timings: dict[str, float] = {}
         started = self._clock()
@@ -767,7 +785,8 @@ class CardPipeline:
         trace = _Trace()
         try:
             await asyncio.wait_for(
-                self._run(conversation, utterance, list(answered or ()), result, trace),
+                self._run(conversation, utterance, list(answered or ()), result, trace,
+                          brief or ""),
                 timeout=self.deadline_s,
             )
         except asyncio.TimeoutError:
@@ -881,6 +900,7 @@ class CardPipeline:
         answered: list[str],
         result: PipelineResult,
         trace: _Trace,
+        brief: str = "",
     ) -> None:
         timings = result.timings
         writer_system, critic_system = self._writer_system, self._critic_system
@@ -899,7 +919,7 @@ class CardPipeline:
             self._llm,
             model=self.writer_model,
             system=writer_system,
-            user=writer_message(conversation, utterance, answered),
+            user=writer_message(conversation, utterance, answered, brief),
             max_tokens=self.writer_max_tokens,
             thinking=self.writer_thinking,
             effort=self.writer_effort,
@@ -968,7 +988,7 @@ class CardPipeline:
         t2 = self._clock()
         draft.question = question
         reason = await self._critic_reason(
-            critic_system, conversation, utterance, render_card(draft, links), trace
+            critic_system, conversation, utterance, render_card(draft, links), trace, brief
         )
         timings["critic_ms"] = self._ms_since(t2)
         if reason is not None:
@@ -1033,6 +1053,7 @@ class CardPipeline:
         utterance: str,
         card_text: str,
         trace: _Trace,
+        brief: str = "",
     ) -> str | None:
         """One critic call. None if the card passes, else the drop reason.
 
@@ -1045,6 +1066,7 @@ class CardPipeline:
                 model=self.critic_model,
                 system=system,
                 user=(
+                    f"{brief_section(brief)}"
                     f"# Recent conversation\n{conversation}\n\n"
                     f"# Latest customer utterance\n{utterance}\n\n"
                     f"# Card to review\n{card_text}"

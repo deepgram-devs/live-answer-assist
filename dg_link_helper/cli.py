@@ -45,7 +45,14 @@ from dg_link_helper.engine.answer import (  # noqa: E402
     check_min_score,
     load_prompts,
 )
-from dg_link_helper.engine.core import DEFAULT_HOLD_S, DEFAULT_MERGE_GAP_S, Core  # noqa: E402
+from dg_link_helper.engine.core import (  # noqa: E402
+    BRIEF_MAX_LINES,
+    DEFAULT_HOLD_S,
+    DEFAULT_MERGE_GAP_S,
+    CallContext,
+    Core,
+    clean_brief,
+)
 from dg_link_helper.engine.docs_index import (  # noqa: E402
     DEFAULT_FETCH_DEADLINE_S,
     DOCS_CACHE_VERSION,
@@ -134,6 +141,8 @@ EXIT_OK, EXIT_ERROR, EXIT_USAGE = 0, 1, 2
 # Docs fetch progress: first line after this many seconds, then at most this often.
 PROGRESS_FIRST_S = 2.0
 PROGRESS_EVERY_S = 5.0
+# Pre-call brief (--brief FILE / --brief-text): a few short lines, context only (T43b).
+BRIEF_MAX_BYTES = 2048
 
 log = logging.getLogger("dg_link_helper.cli")
 
@@ -148,6 +157,10 @@ class Display(Protocol):
 
 class SettingError(ValueError):
     """A flag or env var value is invalid (exit 2 with a one-line message naming the source)."""
+
+
+class BriefError(ValueError):
+    """The pre-call brief can't be used (exit 2 with a one-line message; never its content)."""
 
 
 class MissingKeysError(RuntimeError):
@@ -212,6 +225,13 @@ def build_parser() -> argparse.ArgumentParser:
                         help="internal notes folder (e.g. a Notion Markdown export) used as "
                              "knowledge for answers, never linked (default: the profile's "
                              "notes_dir, else off)")
+    brief = parser.add_mutually_exclusive_group()
+    brief.add_argument("--brief", metavar="FILE", type=Path, default=None,
+                       help="rep's pre-call notes, UTF-8 text, a few short lines (max "
+                            f"{BRIEF_MAX_LINES} lines, {BRIEF_MAX_BYTES} bytes): context for "
+                            "answers only, never a source of facts, never logged")
+    brief.add_argument("--brief-text", metavar="TEXT", default=None,
+                       help="the same notes given inline instead of a file")
     parser.add_argument("--audience", choices=AUDIENCES, default=None,
                         help="reader of the card; uses prompts/audience_<NAME>.md instead of "
                              "the profile's audience prompt (default: from the profile)")
@@ -547,6 +567,53 @@ def _make_capture(args: argparse.Namespace) -> Any:
     )
 
 
+def _brief_bytes(path: Path) -> bytes:
+    """The brief file's bytes; BriefError if missing, not a file or over the size cap."""
+    if not path.is_file():
+        raise BriefError(f"brief file not found: {path}")
+    try:
+        with path.open("rb") as handle:
+            data = handle.read(BRIEF_MAX_BYTES + 1)
+    except OSError as exc:
+        raise BriefError(f"can't read brief file {path}: {type(exc).__name__}") from None
+    if len(data) > BRIEF_MAX_BYTES:
+        raise BriefError(
+            f"brief file is too large: {path} (max {BRIEF_MAX_BYTES} bytes; keep it to a few "
+            "short lines)"
+        )
+    return data
+
+
+def load_brief(args: argparse.Namespace) -> str:
+    """The pre-call brief from --brief FILE or --brief-text, cleaned ('' if neither is given).
+
+    Control characters are dropped and lines collapsed (see engine.core.clean_brief).
+    BriefError (exit 2) for a missing, oversized, binary or empty brief or too many lines.
+    Error messages name the file, never the brief's content.
+    """
+    path, text = getattr(args, "brief", None), getattr(args, "brief_text", None)
+    if path is None and text is None:
+        return ""
+    source = f"brief file {path}" if path is not None else "--brief-text"
+    if path is not None:
+        data = _brief_bytes(Path(path))
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            raise BriefError(f"{source} is not UTF-8 text") from None
+        if "\x00" in text:
+            raise BriefError(f"{source} is not UTF-8 text (binary data)")
+    elif len(text.encode("utf-8")) > BRIEF_MAX_BYTES:
+        raise BriefError(f"--brief-text is too long (max {BRIEF_MAX_BYTES} bytes)")
+    lines = [line for line in text.splitlines() if line.strip()]
+    if len(lines) > BRIEF_MAX_LINES:
+        raise BriefError(f"{source} has {len(lines)} lines (max {BRIEF_MAX_LINES}); keep it short")
+    brief = clean_brief(text)
+    if not brief:
+        raise BriefError(f"{source} is empty")
+    return brief
+
+
 def check_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     """Reject flag combinations argparse can't express (exits 2 via parser.error)."""
     if args.mic_as_customer and not args.live:
@@ -875,8 +942,13 @@ async def run(
         )
         if not args.no_warmup:
             await _warm_up(pipeline, display)
+        brief = getattr(args, "brief_notes", "")
         core = Core(pipeline, observer=search.observe, debug=args.debug,
-                    **core_options())
+                    context=CallContext(brief=brief) if brief else None, **core_options())
+        if brief:  # only the line count: the brief itself is never logged or displayed
+            lines = brief.count("\n") + 1
+            log.info("brief: %d lines", lines)
+            display.status(f"pre-call brief: {lines} line(s), context only")
         if args.debug:
             display.status(
                 f"debug mode: drafts shown, not approved (min score {args.min_score})"
@@ -1011,6 +1083,11 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_USAGE
     if args.notes_dir is not None and not Path(args.notes_dir).is_dir():
         print(f"{PROG}: error: notes directory not found: {args.notes_dir}", file=sys.stderr)
+        return EXIT_USAGE
+    try:
+        args.brief_notes = load_brief(args)
+    except BriefError as exc:
+        print(f"{PROG}: error: {exc}", file=sys.stderr)
         return EXIT_USAGE
     ui_error = check_ui(args.ui)
     if ui_error is not None:

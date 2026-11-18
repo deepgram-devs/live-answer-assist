@@ -16,6 +16,7 @@ from collections import deque
 from dataclasses import dataclass, field, replace
 from typing import AsyncIterator, Awaitable, Callable, Iterable, Protocol, Sequence
 
+from dg_link_helper.engine.text import sanitize_text
 from dg_link_helper.events import CARD_ANSWER, CardEvent, DebugEvent, TranscriptEvent
 
 log = logging.getLogger("dg_link_helper.core")
@@ -54,6 +55,10 @@ _ACK_PHRASES = frozenset({
     "that makes sense",
 })
 _TOKEN_PUNCT = ".,!;:\u2026\"'\u201c\u201d\u2018\u2019()-"
+
+# Rep's pre-call brief (T43b): context only, kept short. Longer input is cut to these bounds.
+BRIEF_MAX_LINES = 20
+BRIEF_MAX_LINE_CHARS = 200
 
 
 def ends_sentence(text: str) -> bool:
@@ -99,20 +104,39 @@ class Pipeline(Protocol):
 
     `answered` (questions already shown on cards) is passed only when non-empty, so simple
     pipelines that take just (conversation, utterance) keep working until a card is shown.
+    Likewise `brief` (the rep's pre-call notes, `CallContext.brief`) is passed only when set.
     """
 
     async def run(
-        self, conversation: str, utterance: str, answered: Sequence[str] | None = None
+        self,
+        conversation: str,
+        utterance: str,
+        answered: Sequence[str] | None = None,
+        brief: str | None = None,
     ) -> PipelineResultLike: ...
+
+
+def clean_brief(text: str | None) -> str:
+    """The brief as at most BRIEF_MAX_LINES non-blank lines of at most BRIEF_MAX_LINE_CHARS
+    each: control/format chars dropped, whitespace collapsed (see `sanitize_text`)."""
+    lines = (sanitize_text(line) for line in (text or "").splitlines())
+    kept = [line[:BRIEF_MAX_LINE_CHARS].rstrip() for line in lines if line]
+    return "\n".join(kept[:BRIEF_MAX_LINES])
 
 
 @dataclass(frozen=True)
 class CallContext:
-    """Optional call context supplied at startup (Phase 2 hook; Phase 1 passes none)."""
+    """Optional call context supplied at startup (Phase 2 hook).
+
+    `brief`: the rep's short pre-call notes (e.g. the customer's use case). Context only, never
+    a source of facts: the pipeline gets it as a separate, clearly framed part of the writer
+    and critic messages, not in `header()`. The core never logs it.
+    """
 
     customer_name: str | None = None
     customer_domain: str | None = None
     notes: str | None = None
+    brief: str | None = None
 
     def header(self) -> str:
         """A short header for the conversation text, or '' if nothing is set."""
@@ -238,6 +262,7 @@ class Core:
             raise ValueError("hold_s needs merge_gap_s (a held fragment is merged)")
         self._pipeline = pipeline
         self._context = context
+        self._brief = clean_brief(context.brief) if context is not None else ""
         self.max_context_chars = max_context_chars
         self.min_question_chars = min_question_chars
         self._clock = clock
@@ -512,13 +537,13 @@ class Core:
         """
         debug: DebugEvent | None = None
         try:
+            extra: dict[str, object] = {}
             answered = self.answered()
             if answered:
-                result = await self._pipeline.run(
-                    job.conversation, job.utterance, answered=answered
-                )
-            else:
-                result = await self._pipeline.run(job.conversation, job.utterance)
+                extra["answered"] = answered
+            if self._brief:
+                extra["brief"] = self._brief
+            result = await self._pipeline.run(job.conversation, job.utterance, **extra)
             card, reason, timings = result.card, self._log_reason(result), dict(result.timings)
             if self.debug:
                 debug = getattr(result, "debug", None)
