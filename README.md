@@ -76,6 +76,7 @@ card within about 3 seconds of the customer finishing a question.
 python3.12 -m venv .venv
 .venv/bin/pip install -e '.[test]'
 .venv/bin/pip install -e '.[ui]'    # optional: the floating card window (--ui window, pywebview)
+.venv/bin/pip install -e '.[semantic]'  # optional: semantic docs search (--semantic, fastembed)
 ```
 
 Always run the tool and tests through `.venv/bin/...` (for example `.venv/bin/dg-link-helper`,
@@ -200,6 +201,9 @@ dg-link-helper --replay call.wav | --live | --list-devices | --list-profiles | -
   --fetch-deadline SECONDS stop fetching docs pages after this long at startup
                            (default: profile setting, else 60)
   --prompts-dir PATH       prompt files (default: the repo's prompts/)
+  --semantic/--no-semantic hybrid docs search: keywords + a local embedding model (needs the
+                           semantic extra; default: profile semantic, else off; see
+                           Semantic search)
   --model NAME             Deepgram model (default: nova-3)
   --no-warmup              skip the startup writer + critic call that fills the prompt cache
   --cache-ttl 5m|1h        prompt cache lifetime (default: profile setting, else 5m)
@@ -655,6 +659,26 @@ progress. Fetching stops after `--fetch-deadline` seconds (default 60): pages no
 their title and `notes` for this run (or their cached copy, if any) and are fetched again on the
 next start. A page that redirects to another host is rejected. Leftover temporary cache files from
 an interrupted earlier run are deleted at startup.
+
+### Semantic search (`--semantic`)
+
+Keyword search misses rewordings ("bleep out swear words" vs "profanity filter"). With
+`--semantic` (or `semantic = true` in the profile's `[settings]`), each search also ranks docs
+chunks with a small local embedding model (`BAAI/bge-small-en-v1.5` via fastembed, no key, no
+network after the first download) and merges both rankings with reciprocal rank fusion. Install
+it with `.venv/bin/pip install -e '.[semantic]'` (about 170 MB with onnxruntime and numpy).
+
+- The model (~65 MB) is downloaded once into `./.cache/models/`. Chunk vectors are cached per
+  package in `./.cache/embeddings/` (hashes and vectors only, no text; this includes internal
+  FAQ/notes chunks, so it stays local and gitignored), and only changed chunks are re-embedded
+  after a docs refresh.
+- Loading and embedding run in the background while the prompt cache warms up; until they are
+  done, searches use keywords only (`semantic search ready in Xs` when done). The first start
+  embeds every chunk, which takes a few minutes of CPU; later starts take about a second.
+- Embedding a question takes a few milliseconds and starts on interim transcripts, so cards
+  are not slower.
+- If fastembed is missing or the model can't load, the app says so in one line and uses
+  keyword search only.
 
 ### Prompt caching and warm-up
 

@@ -59,6 +59,7 @@ from dg_link_helper.engine.docs_index import (  # noqa: E402
     LoadedDocs,
     estimate_tokens,
     load_docs_index,
+    run_in_daemon_thread,
 )
 from dg_link_helper.engine.docs_refresh import REFRESH_DEADLINE_S, refresh_docs  # noqa: E402
 from dg_link_helper.engine.faq import FaqHintRetriever, faq_chunks, faq_hints  # noqa: E402
@@ -72,6 +73,11 @@ from dg_link_helper.engine.notes import (  # noqa: E402
     with_notes,
 )
 from dg_link_helper.engine.search import CallSearch  # noqa: E402
+from dg_link_helper.engine.semantic import (  # noqa: E402
+    EmbeddingStore,
+    FastEmbedder,
+    SemanticSearch,
+)
 from dg_link_helper.engine.sources import (  # noqa: E402
     Allowlist,
     Source,
@@ -112,6 +118,13 @@ KEY_VARS = ("DEEPGRAM_API_KEY", "ANTHROPIC_API_KEY")
 WINDOW_PREFS = Path(".cache") / "window.json"
 # Redirect log (questions with no approved answer), one JSONL file per local day.
 REDIRECTS_DIR = Path(".cache") / "redirects"
+# Semantic search: embedding model files (downloaded once) and per-package chunk vectors.
+MODELS_DIR = Path(".cache") / "models"
+EMBEDDINGS_DIR = Path(".cache") / "embeddings"
+# Hybrid BM25 + embedding search by default? (--semantic/--no-semantic and the profile setting
+# `semantic` win.) Off until the scorecard shows held-out + outside improve (T39).
+DEFAULT_SEMANTIC = False
+SEMANTIC_INSTALL_HINT = "pip install -e '.[semantic]'"
 EXIT_OK, EXIT_ERROR, EXIT_USAGE = 0, 1, 2
 # Docs fetch progress: first line after this many seconds, then at most this often.
 PROGRESS_FIRST_S = 2.0
@@ -238,6 +251,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-redirect-log", dest="redirect_log", action="store_false",
                         help="don't log unanswered questions to ./.cache/redirects/ (local, "
                              "kept 30 days; see README, Reviewing redirects)")
+    parser.add_argument("--semantic", action=argparse.BooleanOptionalAction, default=None,
+                        help="hybrid docs search: keywords + a local embedding model (needs "
+                             f"the semantic extra: {SEMANTIC_INSTALL_HINT}); default: profile "
+                             f"setting semantic, else {'on' if DEFAULT_SEMANTIC else 'off'}")
     parser.add_argument("--min-score", metavar="N", default=None,
                         help="critic score a card needs, 1-10 (default: env MIN_CRITIC_SCORE, "
                              f"else profile setting, else {DEFAULT_MIN_SCORE})")
@@ -308,6 +325,8 @@ def apply_profile(
         args.fetch_deadline = settings.get("fetch_deadline", DEFAULT_FETCH_DEADLINE_S)
     if getattr(args, "auto_refresh", None) is None:
         args.auto_refresh = settings.get("auto_refresh", True)
+    if getattr(args, "semantic", None) is None:
+        args.semantic = settings.get("semantic", DEFAULT_SEMANTIC)
     args.keyterms = list(settings.get("keyterms", ()))
     args.routing = profile.routing  # team list for no_answer cards (engine gets it as an arg)
     args.writer_model = _env_model(
@@ -657,19 +676,95 @@ async def stop_task(task: asyncio.Task[Any] | None) -> None:
         await task
 
 
+def make_semantic(
+    args: argparse.Namespace, status: Callable[[str], None]
+) -> SemanticSearch | None:
+    """The run's semantic search (model not loaded yet), or None if off or not installed.
+
+    Model files go to MODELS_DIR only; chunk vectors are cached per package in EMBEDDINGS_DIR.
+    """
+    if not getattr(args, "semantic", False):
+        return None
+    if importlib.util.find_spec("fastembed") is None:
+        status(f"semantic search unavailable (fastembed not installed: {SEMANTIC_INSTALL_HINT}"
+               "); keyword search only")
+        return None
+    models_dir = Path(getattr(args, "models_dir", MODELS_DIR))
+    package = getattr(args, "knowledge_package", None)
+    store = EmbeddingStore(Path(getattr(args, "embeddings_dir", EMBEDDINGS_DIR)),
+                           package.name if package is not None else "default")
+    return SemanticSearch(lambda: FastEmbedder(models_dir), store=store)
+
+
+async def prepare_semantic(
+    semantic: SemanticSearch | None, index: DocsIndex, status: Callable[[str], None]
+) -> bool:
+    """Load the model and embed `index` in a daemon thread; one status line when done.
+
+    Runs alongside the prompt-cache warm-up; until it finishes, searches are BM25 only. A
+    failure leaves semantic search off (one status line), never stops the app.
+    """
+    if semantic is None:
+        return False
+    started = time.monotonic()
+    ready = await run_in_daemon_thread(semantic.load) and (
+        await run_in_daemon_thread(semantic.build, index) is not None
+    )
+    if not ready:
+        if semantic.error:
+            status(f"semantic search off: {semantic.error}; keyword search only")
+        return False
+    built = semantic.last_build
+    status(f"semantic search ready in {time.monotonic() - started:.1f}s "
+           f"({int(built.get('chunks', 0))} chunks, {int(built.get('embedded', 0))} embedded)")
+    return True
+
+
+def semantic_swapper(
+    semantic: SemanticSearch | None,
+    prepared: asyncio.Task[Any] | None,
+    swap: Callable[[DocsIndex], None],
+    pending: set[asyncio.Task[Any]],
+) -> Callable[[DocsIndex], None]:
+    """A `swap(index)` that embeds the refreshed index first (only changed chunks), then swaps.
+
+    So searches never fall back to BM25 only after a docs refresh. Waits for the startup
+    embedding if it is still running. The swap itself is still one call on the event loop.
+    Without semantic search, `swap` is returned unchanged.
+    """
+    if semantic is None:
+        return swap
+
+    async def embed_then_swap(index: DocsIndex) -> None:
+        if prepared is not None and not prepared.done():
+            await asyncio.wait([prepared])  # never cancels the startup task
+        if semantic.embedder is not None:
+            await run_in_daemon_thread(semantic.build, index)  # never raises
+        swap(index)
+
+    def swap_when_embedded(index: DocsIndex) -> None:
+        task = asyncio.get_running_loop().create_task(embed_then_swap(index))
+        pending.add(task)
+        task.add_done_callback(pending.discard)
+
+    return swap_when_embedded
+
+
 def make_retriever(
     index: DocsIndex,
     notes: bool,
     hints: Mapping[str, Any] | None = None,
     allowed: Callable[[str], bool] | None = None,
+    semantic: SemanticSearch | None = None,
 ) -> tuple[CallSearch, Retriever]:
     """A per-call search over `index` and the retriever the pipeline uses.
 
     With notes or an FAQ on, at most 2 retrieved chunks are internal (notes + FAQ together),
     so docs are never crowded out. With FAQ `hints` (chunk key -> docs pages), a retrieved FAQ
-    row also brings its best-matching hinted docs chunk (pages passing `allowed` only).
+    row also brings its best-matching hinted docs chunk (pages passing `allowed` only). With
+    `semantic`, the search is hybrid (BM25 + embeddings) once its vectors are ready.
     """
-    search = CallSearch(index)
+    search = CallSearch(index, semantic=semantic)
     retriever: Retriever = NoteCappedRetriever(search) if notes else search
     if hints:
         retriever = FaqHintRetriever(retriever, index, hints, allowed=allowed)
@@ -723,12 +818,20 @@ async def run(
         display.status("solo test mode: mic → customer channel (rep channel silent)")
     refresh_task: asyncio.Task[Any] | None = None
     redirects: RedirectLog | None = None
+    semantic: SemanticSearch | None = None
+    semantic_task: asyncio.Task[Any] | None = None
+    pending_swaps: set[asyncio.Task[Any]] = set()
     try:
         index = await load_index(args, sources, display.status)
         redirects = make_redirect_log(args, display.status)
+        semantic = make_semantic(args, display.status)
+        if semantic is not None:  # model load + embedding run alongside the warm-up
+            semantic_task = asyncio.create_task(
+                prepare_semantic(semantic, index, display.status)
+            )
         search, retriever = make_retriever(
             index, has_internal(args, index), getattr(args, "faq_hints", None),
-            allowlist.is_allowed,
+            allowlist.is_allowed, semantic,
         )
         toc = build_toc(sources)  # every approved page, in the prompt-cached block
         log.info(
@@ -754,9 +857,10 @@ async def run(
         )
         source = f"replaying {args.replay}" if args.replay is not None else "listening"
         display.status(f"{source} (Ctrl-C to stop)", state="listening")
-        refresh_task = start_docs_refresh(
-            args, sources, index, index_swapper(search, retriever), display.status
+        swap = semantic_swapper(
+            semantic, semantic_task, index_swapper(search, retriever), pending_swaps
         )
+        refresh_task = start_docs_refresh(args, sources, index, swap, display.status)
         async with contextlib.aclosing(stt.stream(capture.chunks())) as transcripts:
             if on_transcript is not None:
                 transcripts = tee_finals(transcripts, on_transcript)
@@ -774,6 +878,10 @@ async def run(
         if redirects is not None:
             redirects.close()
         await stop_task(refresh_task)
+        if semantic is not None:
+            semantic.close()  # a running chunk embedding stops at its next batch
+        for task in [semantic_task, *pending_swaps]:
+            await stop_task(task)
     display.status(_finished_status(args), state="stopped")
 
 

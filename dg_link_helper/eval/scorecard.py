@@ -310,8 +310,10 @@ class Harness:
         prompts: Any,
         allowlist: Allowlist,
         timeout_s: float = DEFAULT_TIMEOUT_S,
+        semantic: Any = None,
     ) -> None:
         self.args = argparse.Namespace(**{**vars(args), "debug": True})
+        self._semantic = semantic  # a built SemanticSearch (hybrid search), or None (BM25)
         self._llm = llm
         self._index = index
         self._toc = toc
@@ -329,7 +331,8 @@ class Harness:
         cap, FAQ docs hints limited to allowlisted pages)."""
         return cli.make_retriever(self._index, self._capped,
                                   getattr(self.args, "faq_hints", None),
-                                  getattr(self, "_allowlist", None) and self._allowlist.is_allowed)
+                                  getattr(self, "_allowlist", None) and self._allowlist.is_allowed,
+                                  getattr(self, "_semantic", None))
 
     def pipeline(self, llm: LlmClient, retriever: Any) -> Any:
         return cli.build_pipeline(self.args, llm, toc=self._toc, prompts=self._prompts,
@@ -772,6 +775,9 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--baseline-out", type=Path, default=None,
                      help="also write the summary-only baseline here (no question text)")
     run.add_argument("--no-warmup", action="store_true", help="skip the prompt-cache warm-up")
+    run.add_argument("--semantic", action=argparse.BooleanOptionalAction, default=None,
+                     help="hybrid BM25 + embedding search (default: profile/app default, like "
+                          "the app); the model and chunk vectors are ready before any question")
     return parser
 
 
@@ -870,9 +876,13 @@ async def _run_async(
     settings.cache_dir = args.cache_dir
     prompts = cli.build_prompts(settings)
     index = await cli.load_index(settings, sources, lambda msg: print(msg, file=sys.stderr))
+    semantic = cli.make_semantic(settings, lambda msg: print(msg, file=sys.stderr))
+    ready = await cli.prepare_semantic(semantic, index, lambda msg: print(msg, file=sys.stderr))
+    meta["retrieval"] = "hybrid" if ready else "bm25"
     llm = AnthropicLlm(api_key)
     harness = Harness(settings, llm, index=index, toc=build_toc(sources), prompts=prompts,
-                      allowlist=allowlist, timeout_s=args.timeout)
+                      allowlist=allowlist, timeout_s=args.timeout,
+                      semantic=semantic if ready else None)
     judge = Judge(MeteredLlm(llm, state.usage), model=meta["models"]["judge"])
     if not args.no_warmup:
         ok = await harness.warm_up(state.usage)
@@ -901,6 +911,10 @@ def cmd_run(args: argparse.Namespace, environ: Mapping[str, str] = os.environ) -
     try:
         names = _parse_sets(args.sets)
         settings = _load_profile_args(args.package, args.min_score)
+        if getattr(args, "semantic", None) is not None:
+            settings.semantic = args.semantic
+        settings.models_dir = repo_root() / ".cache" / "models"
+        settings.embeddings_dir = repo_root() / ".cache" / "embeddings"
         allowlist = Allowlist(load_sources(settings.sources))
         committed = args.committed_dir or repo_root() / "tests" / "eval"
         sets, manifest, notes = evalsets.load_sets(_eval_dir(args), committed, allowlist, names)
@@ -926,6 +940,7 @@ def cmd_run(args: argparse.Namespace, environ: Mapping[str, str] = os.environ) -
         "models": {"writer": settings.writer_model, "critic": settings.critic_model,
                    "judge": environ.get("JUDGE_MODEL", "").strip() or DEFAULT_MODEL},
         "min_score": settings.min_score,
+        "semantic": bool(getattr(settings, "semantic", False)),
         "runs": args.runs,
         "concurrency": args.concurrency,
         "limit": args.limit,

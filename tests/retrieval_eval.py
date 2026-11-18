@@ -44,6 +44,7 @@ from dg_link_helper.engine.docs_index import (
     retrieval_context,
 )
 from dg_link_helper.engine.search import CallSearch
+from dg_link_helper.engine.semantic import EmbeddingStore, FastEmbedder, SemanticSearch
 from dg_link_helper.engine.sources import Source, load_sources
 from dg_link_helper.events import TranscriptEvent
 
@@ -125,9 +126,11 @@ def _customer_turn(search: CallSearch, clock: _Clock, text: str) -> None:
                                    utterance_end=True))
 
 
-def run_case(index: DocsIndex, case: Mapping[str, Any], k: int) -> CaseResult:
+def run_case(
+    index: DocsIndex, case: Mapping[str, Any], k: int, semantic: SemanticSearch | None = None
+) -> CaseResult:
     clock = _Clock()
-    search = CallSearch(index, clock=clock)
+    search = CallSearch(index, clock=clock, semantic=semantic)
     lines: list[str] = []
     for turn in case.get("prior", []):
         text = turn["text"]
@@ -147,9 +150,25 @@ def run_case(index: DocsIndex, case: Mapping[str, Any], k: int) -> CaseResult:
     return CaseResult(case["id"], bool(set(pages) & set(case["acceptable"])), pages)
 
 
-def run_eval(index: DocsIndex, data: Mapping[str, Any] | None = None) -> list[CaseResult]:
+def run_eval(
+    index: DocsIndex, data: Mapping[str, Any] | None = None,
+    semantic: SemanticSearch | None = None,
+) -> list[CaseResult]:
+    """hit@k per case; with a built `semantic`, the search is hybrid (BM25 + embeddings)."""
     data = data if data is not None else load_eval()
-    return [run_case(index, case, int(data["k"])) for case in data["cases"]]
+    return [run_case(index, case, int(data["k"]), semantic) for case in data["cases"]]
+
+
+def real_semantic(
+    index: DocsIndex, models_dir: Path, embeddings_dir: Path
+) -> SemanticSearch | None:
+    """The real fastembed model over `index` (built now); None if it can't load."""
+    semantic = SemanticSearch(lambda: FastEmbedder(models_dir),
+                              store=EmbeddingStore(embeddings_dir, "retrieval-eval"))
+    if not semantic.load() or semantic.build(index) is None:
+        print(f"semantic search unavailable: {semantic.error}")
+        return None
+    return semantic
 
 
 def hit_rate(results: Sequence[CaseResult]) -> float:
@@ -227,6 +246,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help="use the committed snapshot instead of the real .cache docs")
     parser.add_argument("--write-snapshot", action="store_true",
                         help="rebuild the committed snapshot from the real .cache docs")
+    parser.add_argument("--semantic", action="store_true",
+                        help="hybrid search: BM25 + the real embedding model (fastembed)")
+    parser.add_argument("--cache-dir", type=Path, default=REAL_CACHE_DIR,
+                        help="docs page cache to read (read-only)")
+    parser.add_argument("--models-dir", type=Path, default=REPO / ".cache" / "models",
+                        help="embedding model files (--semantic)")
+    parser.add_argument("--embeddings-dir", type=Path, default=REPO / ".cache" / "embeddings",
+                        help="chunk embedding cache (--semantic)")
     args = parser.parse_args(argv)
     if args.write_snapshot:
         if not real_cache_pages():
@@ -237,22 +264,31 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.fixture:
         index = snapshot_index()
     else:
-        if not real_cache_pages():
-            print(f"no cached docs under {REAL_CACHE_DIR}; run the app once to fill the cache")
+        if not real_cache_pages(args.cache_dir):
+            print(f"no cached docs under {args.cache_dir}; run the app once to fill the cache")
             return 1
-        index = real_cache_index()
+        index = real_cache_index(args.cache_dir)
+    semantic = None
+    if args.semantic:
+        semantic = real_semantic(index, args.models_dir, args.embeddings_dir)
+        if semantic is None:
+            return 1
     sets = [("tuned", EVAL_FILE)] + ([] if args.fixture else [
         ("held-out", HELDOUT_FILE), ("held-out-2", HELDOUT2_FILE)])
     for name, path in sets:
         data = load_eval(path)
-        results = run_eval(index, data)
-        print(f"== {name} ({path.name})")
+        results = run_eval(index, data, semantic)
+        print(f"== {name} ({path.name}){' [hybrid]' if semantic else ''}")
         for r in results:
             print(f"{'HIT ' if r.hit else 'MISS'} {r.id}: {', '.join(r.pages)}")
         print(f"{name} hit@{data['k']}: {sum(r.hit for r in results)}/{len(results)} "
               f"= {hit_rate(results):.3f} ({index.page_count} pages, {len(index)} chunks)")
     if args.fixture:
         print("held-out: not scored on the snapshot (real cache only)")
+    if semantic is not None and semantic.query_ms:
+        times = sorted(semantic.query_ms)
+        print(f"query embedding: {len(times)} queries, p50 {times[len(times) // 2]:.1f} ms, "
+              f"p95 {times[int(len(times) * 0.95)]:.1f} ms")
     return 0
 
 

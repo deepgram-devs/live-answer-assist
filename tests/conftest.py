@@ -69,6 +69,26 @@ def allow_auto_refresh() -> None:
     """Opt in to the real `cli.start_docs_refresh` (use with a fake loader/fetcher)."""
 
 
+# ---------- semantic search (T39) ----------
+
+class _NoRealEmbedder:
+    """Stands in for `cli.FastEmbedder`: tests never load or download the real model."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("the real embedding model is not used in tests")
+
+
+@pytest.fixture(autouse=True)
+def _no_real_semantic(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) -> None:
+    """Semantic search is off by default in tests, never loads the real model, and its caches
+    go to a temp folder. Tests opt in with --semantic and a fake `cli.FastEmbedder`."""
+    folder = tmp_path_factory.mktemp("semantic")
+    monkeypatch.setattr(cli, "DEFAULT_SEMANTIC", False)
+    monkeypatch.setattr(cli, "FastEmbedder", _NoRealEmbedder)
+    monkeypatch.setattr(cli, "MODELS_DIR", folder / "models")
+    monkeypatch.setattr(cli, "EMBEDDINGS_DIR", folder / "embeddings")
+
+
 class ScriptedStt:
     """Stands in for DeepgramStt: drains the audio, awaits `action` (if set), yields `events`."""
 

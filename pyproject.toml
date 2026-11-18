@@ -25,6 +25,10 @@ test = ["pytest>=9.2.0"]
 # On macOS it pulls in pyobjc-core and pyobjc-framework-{Cocoa,WebKit,Quartz,Security,
 # UniformTypeIdentifiers}, plus bottle and proxy_tools.
 ui = ["pywebview>=6.2.1"]
+# Semantic docs search (hybrid BM25 + BAAI/bge-small-en-v1.5 embeddings, local, no key).
+# Pulls in onnxruntime, numpy, tokenizers, huggingface-hub (+ hf-xet, fsspec, filelock, tqdm,
+# pyyaml), pillow, py-rust-stemmers, mmh3, loguru, protobuf, flatbuffers, click: ~170 MB.
+semantic = ["fastembed>=0.9.1"]
 
 [project.scripts]
 dg-link-helper = "dg_link_helper.cli:main"

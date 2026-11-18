@@ -15,6 +15,13 @@
   chunks that are already lexically close to its best match, so a clearly different question
   ("how do I get word timestamps?" after an SDK question) is not pulled back to the old topic.
 
+- Hybrid ranking (optional `semantic`, see `engine/semantic.py`): the final search also ranks
+  chunks by embedding similarity and fuses both rankings by reciprocal rank fusion. The query
+  is embedded on interim transcripts too (debounced like the BM25 narrowing, plus every
+  segment final), so the final search usually reuses a cached vector. If the semantic index for
+  the current docs index isn't ready (model still loading) or semantic search failed, the
+  search is BM25 only.
+
 - Index swap: `swap_index` replaces the index mid-call (background docs refresh). Every method
   reads `self.index` once and uses that object throughout, so a search sees the old or the new
   index, never a mix. Interim candidates are chunk positions, so they are kept with the index
@@ -38,6 +45,7 @@ from dg_link_helper.engine.docs_index import (
     DocsIndex,
     tokenize,
 )
+from dg_link_helper.engine.semantic import SemanticSearch, rrf_merge
 from dg_link_helper.events import TranscriptEvent
 
 log = logging.getLogger(__name__)
@@ -83,8 +91,10 @@ class CallSearch:
         long_topic_min_ratio: float = LONG_QUERY_TOPIC_MIN_RATIO,
         candidate_weight: float = CANDIDATE_WEIGHT,
         max_interim_words: int = MAX_INTERIM_WORDS,
+        semantic: SemanticSearch | None = None,
     ) -> None:
         self.index = index
+        self.semantic = semantic
         self._clock = clock
         self.debounce_s = debounce_s
         self.topic_decay = topic_decay
@@ -104,6 +114,7 @@ class CallSearch:
         # Finished customer utterance text -> (its index, its interim candidates), until searched.
         self._prepared: OrderedDict[str, tuple[DocsIndex, dict[int, float]]] = OrderedDict()
         self.interim_searches = 0
+        self.hybrid_searches = 0
         self.swaps = 0
 
     def swap_index(self, index: DocsIndex) -> None:
@@ -161,6 +172,8 @@ class CallSearch:
         else:
             self._interim = text
         self._maybe_narrow()
+        if event.is_final and self.semantic is not None:
+            self.semantic.prefetch(self._growing_text())  # cached for the final search
 
     def _growing_text(self) -> str:
         """The current utterance so far, capped to its last `max_interim_words` words."""
@@ -186,6 +199,8 @@ class CallSearch:
         self._candidates = {i: value / best for i, value in ranked} if best > 0 else {}
         self._candidates_index = index
         self.interim_searches += 1
+        if self.semantic is not None:
+            self.semantic.prefetch(text)
 
     def _finish_customer(self, text: str) -> None:
         """Freeze the utterance's candidates for its final search; reset interim state."""
@@ -249,11 +264,33 @@ class CallSearch:
             best = max(scores.values())
             for i, value in candidates.items():
                 scores[i] = scores.get(i, 0.0) + self.candidate_weight * best * value
-        ranked = index.top(scores, k)
+        fused = self._fuse(index, scores, query, context)
+        ranked = index.top(scores if fused is None else fused, k)
         self._note_turn(ranked, CUSTOMER_TURN_WEIGHT)
-        log.debug("search: topics=%s candidates=%d results=%d",
-                  hints, len(candidates or ()), len(ranked))
+        log.debug("search: topics=%s candidates=%d hybrid=%s results=%d",
+                  hints, len(candidates or ()), fused is not None, len(ranked))
         return [chunk for chunk, _ in ranked]
+
+    def _fuse(
+        self, index: DocsIndex, scores: dict[int, float], query: str, context: str
+    ) -> dict[int, float] | None:
+        """BM25 scores fused with the semantic ranking (RRF); None if semantic isn't ready.
+
+        A short follow-up ("what's the limit on that?") is embedded with its context, as BM25
+        weighs context more for short queries.
+        """
+        if self.semantic is None:
+            return None
+        text = query
+        if context.strip() and len(set(tokenize(query))) <= SHORT_QUERY_TERMS:
+            text = f"{context} {query}"
+        semantic = self.semantic.rank(index, text)
+        if semantic is None:
+            return None
+        depth = self.semantic.depth
+        lexical = [i for i, _ in sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))[:depth]]
+        self.hybrid_searches += 1
+        return rrf_merge([lexical, semantic], self.semantic.rrf_k)
 
     def neighbours(self, chunk: Chunk) -> list[Chunk]:
         """Same-page neighbours of a retrieved chunk (see `DocsIndex.neighbours`)."""
