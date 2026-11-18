@@ -27,17 +27,27 @@ _LINE_RE = re.compile(r"^\[\s*(Deepgram|Customer)\b[^\]]*\]\s*(.*)$", re.IGNOREC
 # Split questions (T42): what the app uses. The core's own defaults keep both off.
 DEFAULT_HOLD_S = 1.0
 DEFAULT_MERGE_GAP_S = 2.0
+# A flushed held fragment older than this is dropped once a newer job is queued (T42c).
+DEFAULT_MAX_KEPT_AGE_S = 5.0
 _SENTENCE_END = ".?!\u3002\uff1f\uff01"  # . ? ! and their full-width forms
 _TRAILING = "\"'\u201d\u2019\u00bb)]}"  # closing quotes/brackets after the punctuation
 
 # Rep backchannels: a short acknowledgement while the customer pauses doesn't end their turn.
+# General acknowledgement vocabulary only. "yes" is in: said mid-turn it just signals "go on".
+# "no" is out: a bare "no" usually answers the customer, who then changes what they say next,
+# so it ends their turn like any other rep reply.
 BACKCHANNEL_MAX_WORDS = 2
 _ACK_WORDS = frozenset({
-    "mm", "mmm", "mhm", "mhmm", "mm-hm", "mm-hmm", "hm", "hmm", "uh-huh", "uh", "um", "er", "ah",
-    "oh", "yeah", "yes", "yep", "yup", "ok", "okay", "sure", "right", "alright", "cool", "gotcha",
-    "nice", "great", "perfect", "exactly", "totally", "absolutely", "interesting", "true",
+    "mm", "mmm", "mhm", "mhmm", "mmhm", "mmhmm", "mm-hm", "mm-hmm", "hm", "hmm", "uh-huh",
+    "uhhuh", "huh", "uh", "um", "er", "ah", "oh", "yeah", "yes", "yep", "yup", "ok", "okay",
+    "sure", "right", "alright", "cool", "gotcha", "nice", "great", "perfect", "exactly",
+    "totally", "absolutely", "interesting", "true", "thanks",
 })
-_ACK_PHRASES = frozenset({"got it", "i see"})
+# Fixed acknowledgement phrases, matched whole; the only backchannels allowed 3 words.
+_ACK_PHRASES = frozenset({
+    "got it", "i see", "thank you", "makes sense", "no worries", "of course", "sounds good",
+    "that makes sense",
+})
 _TOKEN_PUNCT = ".,!;:\u2026\"'\u201c\u201d\u2018\u2019()-"
 
 
@@ -54,14 +64,17 @@ def ends_sentence(text: str) -> bool:
 
 def is_backchannel(text: str) -> bool:
     """True if `text` is only a short acknowledgement or filler ("mm-hm", "sure", "okay, yeah"):
-    at most BACKCHANNEL_MAX_WORDS words, no question mark."""
+    at most BACKCHANNEL_MAX_WORDS acknowledgement words or one fixed phrase ("makes sense"),
+    never with a question mark."""
     if "?" in text or "\uff1f" in text:
         return False
     words = [w.strip(_TOKEN_PUNCT) for w in text.lower().split()]
     words = [w for w in words if w]
-    if not words or len(words) > BACKCHANNEL_MAX_WORDS:
+    if not words:
         return False
-    return all(w in _ACK_WORDS for w in words) or " ".join(words) in _ACK_PHRASES
+    if " ".join(words) in _ACK_PHRASES:
+        return True
+    return len(words) <= BACKCHANNEL_MAX_WORDS and all(w in _ACK_WORDS for w in words)
 
 
 class PipelineResultLike(Protocol):
@@ -148,8 +161,8 @@ class Core:
     """Detects customer questions on utterance end and runs the card pipeline.
 
     One pipeline run at a time. Customer utterances that arrive while a run is in flight are
-    coalesced: only the newest is kept and run next (a flushed held fragment, see below, is
-    kept too and runs first). Use one Core per call.
+    coalesced: only the newest is kept and run next (a flushed held fragment, see below, may
+    be kept too and runs first). Use one Core per call.
 
     `observer` (optional) sees every transcript event, interim ones included, right after the
     core has handled it (e.g. `engine.search.CallSearch.observe` narrows the docs search while
@@ -167,10 +180,16 @@ class Core:
     sent; punctuated utterances are never held. If an earlier part of the turn was already
     sent: its continuation is sent as the joined text, unless that earlier part already got a
     card (answer or redirect), in which case only the new part is sent (no duplicate card).
-    A held fragment is never dropped: a rep turn, a too-long gap or the end of input sends it,
-    and it is not coalesced away by a newer utterance. A short rep acknowledgement
-    (`is_backchannel`, e.g. "mm-hm", "sure") doesn't end the customer's turn; it still goes into
-    the context, and the merged customer line moves after it (lines in order of when they ended).
+    A held fragment is not dropped by its own turn closing: a rep turn, a too-long gap or the
+    end of input sends it (a "kept" job). Each kept job ahead of the newest question adds a
+    full pipeline run to that question's latency, so when a newer job is queued, at most one
+    kept job stays ahead of it (the newest), and only if it was received at most
+    `max_kept_age_s` seconds ago; the rest are dropped (logged, no text). A kept job that is the
+    newest pending work is never dropped. A short rep acknowledgement (`is_backchannel`, e.g.
+    "mm-hm", "sure") doesn't end the customer's turn; it still goes into the context, and the
+    merged customer line moves after it. Context lines are ordered by when each entered the
+    context: a rep line at its utterance end, the merged customer line at the utterance end of
+    its latest fragment. That is roughly, not exactly, the order in which they were spoken.
     """
 
     def __init__(
@@ -188,6 +207,7 @@ class Core:
         hold_s: float = 0.0,
         merge_gap_s: float | None = None,
         sleep: Callable[[float], Awaitable[object]] = asyncio.sleep,
+        max_kept_age_s: float = DEFAULT_MAX_KEPT_AGE_S,
     ) -> None:
         if max_turns < 1 or max_context_chars < 1:
             raise ValueError("max_turns and max_context_chars must be >= 1")
@@ -195,6 +215,8 @@ class Core:
             raise ValueError("max_answered must be >= 0")
         if hold_s < 0 or (merge_gap_s is not None and merge_gap_s < 0):
             raise ValueError("hold_s and merge_gap_s must be >= 0")
+        if max_kept_age_s < 0:
+            raise ValueError("max_kept_age_s must be >= 0")
         if hold_s > 0 and merge_gap_s is None:
             raise ValueError("hold_s needs merge_gap_s (a held fragment is merged)")
         self._pipeline = pipeline
@@ -212,6 +234,7 @@ class Core:
         self.hold_s = hold_s
         self.merge_gap_s = merge_gap_s
         self._sleep = sleep
+        self.max_kept_age_s = max_kept_age_s
         self._turn: _Turn | None = None
         self._deadline = 0.0
         self._timer: asyncio.Task | None = None
@@ -317,17 +340,17 @@ class Core:
 
     def _submit(self, turn: _Turn, keep: bool = False) -> None:
         """Queue the turn's joined text as a pipeline job. Newest job wins: queued jobs are
-        dropped, except flushed held fragments (`keep`), which run first in order."""
-        turn.held = False
+        dropped, except the newest recent flushed held fragment (`keep`), which runs first.
+
+        The turn stays held until the job is queued, so a failure here loses nothing."""
         text = " ".join(turn.fragments)
         if len(text) < self.min_question_chars:
+            turn.held = False
             log.info("no card: reason=too_short utterance=%r", _short(text))
             return
-        self._seq += 1
         job = _Job(utterance=text, conversation=self.conversation(), received=turn.received,
-                   seq=self._seq, fragments=tuple(turn.fragments), chain=tuple(turn.sent),
+                   seq=self._seq + 1, fragments=tuple(turn.fragments), chain=tuple(turn.sent),
                    keep=keep)
-        turn.sent.append((job.seq, len(turn.fragments)))
         kept: list[_Job] = []
         for old in self._pending:
             if any(seq == old.seq for seq, _ in job.chain):
@@ -337,9 +360,23 @@ class Core:
             else:
                 log.info("coalesced: dropping pending utterance=%r for newer one",
                          _short(old.utterance))
-        self._pending = [*kept, job]
+        self._pending = [*self._cap_kept(kept), job]
+        self._seq = job.seq
+        turn.sent.append((job.seq, len(turn.fragments)))
+        turn.held = False
         if self._wake is not None:
             self._wake.set()
+
+    def _cap_kept(self, kept: list[_Job]) -> list[_Job]:
+        """Of the kept jobs ahead of a newer job: only the newest, and only if recent."""
+        now = self._clock()
+        for old in kept[:-1]:
+            log.info("dropped kept fragment: reason=newer_kept")
+        newest = kept[-1:]
+        if newest and now - newest[0].received > self.max_kept_age_s:
+            log.info("dropped kept fragment: reason=too_old")
+            return []
+        return newest
 
     def _start_timer(self) -> None:
         if self._timer is None or self._timer.done():

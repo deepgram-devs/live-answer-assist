@@ -218,16 +218,17 @@ def _burst_scenario(n_turns: int, close_with_rep: bool):
 
 
 @pytest.mark.parametrize("close_with_rep", [True, False])
-def test_burst_of_closes_runs_every_flushed_fragment_once_in_order(close_with_rep):
+def test_burst_of_closes_keeps_only_newest_flushed_fragment(close_with_rep):
+    """T42c: kept jobs are capped, so only the newest flushed fragment runs before the newest
+    question (each one ahead would add a full pipeline run to its latency)."""
     n = 5
     pipe, events, pending = _burst_scenario(n, close_with_rep)
-    expected = ["Hi there."] + [f"fragment number {i} about streaming" for i in range(n)]
-    expected.append("Final question?")
-    assert pipe.utterances == expected  # FIFO, none starved, none duplicated
+    expected = ["Hi there.", f"fragment number {n - 1} about streaming", "Final question?"]
+    assert pipe.utterances == expected  # none duplicated, newest question not starved
     assert len(cards(events)) == len(expected)
     assert len({c.utterance for c in cards(events)}) == len(expected)
-    # queue holds exactly the flushed fragments + one newest ordinary job, nothing extra
-    assert pending == n + 1
+    # queue holds the newest flushed fragment + one newest ordinary job, nothing extra
+    assert pending == 2
 
 
 def test_ordinary_jobs_still_coalesce_around_keep_jobs():
