@@ -86,7 +86,8 @@ def test_modes_are_required_and_exclusive(capsys):
 def test_defaults():
     args = cli.build_parser().parse_args(["--live"])
     assert args.live and args.replay is None and not args.list_devices
-    assert args.profile == "appeng"
+    assert args.profile is None and args.package is None
+    assert cli.package_name(args) == "appeng"  # default package (--profile is an alias)
     assert args.sources is None and args.audience is None  # resolved from the profile
     assert args.mic_device is None and args.system_device is None
     assert args.cache_dir == Path(".cache/sources")

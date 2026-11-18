@@ -184,7 +184,8 @@ def test_main_unknown_profile_exits_2_one_line(monkeypatch, capsys):
     assert cli.main(["--live", "--profile", "nope"]) == 2
     err = capsys.readouterr().err.strip()
     assert len(err.splitlines()) == 1
-    assert err.startswith("dg-link-helper: error: unknown profile 'nope'; available: ")
+    # --profile is an alias of --package (T35): the error lists the packages.
+    assert err.startswith("dg-link-helper: error: unknown package 'nope'; available: ")
     assert "appeng" in err and "sales" in err
 
 

@@ -1,0 +1,10 @@
+# Knowledge package: Applied Engineering. The public docs (the profile's sources.csv) are always
+# the base layer; this package adds the internal AppEng FAQ on top (knowledge only, never linked).
+name = "appeng"
+version = "1"
+description = "Applied Engineering: docs + internal AppEng FAQ"
+audience = "Applied Engineering"
+# Audience prompt, sources, [settings] and [routing] come from profiles/<profile>/profile.toml.
+profile = "appeng"
+# Written by scripts/build_package.py (sync-faq skill). data/ is gitignored: internal content.
+faq = "data/faq.json"

@@ -59,7 +59,7 @@ DUPLICATE_PREFIX = "duplicate"
 DOCS_HOST = "developers.deepgram.com"
 ID_CHARS = 10
 _URL_RE = re.compile(r"https?://[^\s<>\"'\]\[(){}|,]+")
-_URL_TRAILING = ".,;:!?*_`"
+_URL_TRAILING = ".,;:!?*_`)]"
 # FAQ fields read from a row; every other column (e.g. Accounts) is ignored, never stored.
 FAQ_FIELDS = ("question", "current_answer", "sources", "answer_status", "topic",
               "time_sensitive")
@@ -110,7 +110,10 @@ def split_of(question: str) -> str:
 def _faq_row(row: Any) -> dict[str, Any] | None:
     if not isinstance(row, dict):
         return None
-    return {key: row.get(key) for key in FAQ_FIELDS}
+    out = {key: row.get(key) for key in FAQ_FIELDS}
+    if out["sources"] is None and "doc_hints" in row:  # a package faq.json (T35)
+        out["sources"] = row.get("doc_hints")
+    return out
 
 
 def load_faq(path: Path) -> FaqFile:

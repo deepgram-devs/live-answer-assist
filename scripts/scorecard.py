@@ -2,6 +2,7 @@
 
 Usage:
     .venv/bin/python scripts/scorecard.py freeze [FAQ_JSON]
+    .venv/bin/python scripts/scorecard.py lock-garbled
     .venv/bin/python scripts/scorecard.py run [options]
 
 `-h` on each subcommand lists the options. The logic lives in dg_link_helper/eval/.

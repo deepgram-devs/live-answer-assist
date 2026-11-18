@@ -758,7 +758,10 @@ def test_combined_heldout_outside_row_and_unsafe_breakdown():
     assert combined["unsafe"] == 1 and combined["unsafe_shown"] == 1
     table = sc.format_table(summary)
     assert sc.COMBINED in table and "shown" in table and "guard" in table
-    assert "handled = redirect cards + NO_CARD nothing" in table
+    # T35: the should_redirect target is read from the redirect column; handled is informational
+    assert "should_redirect redirect >= 90%" in table
+    assert "handled also counts NO_CARD nothing and is informational" in table
+    assert "unexpected" in table.splitlines()[0]
     state = sc.RunState(results=results)
     base = sc.baseline(sc.build_report(state, sc.ALL_SETS, {"package": "appeng"}))
     assert base["sets"][sc.COMBINED]["pct"]["correct"] == pytest.approx(33.3)
@@ -797,3 +800,121 @@ def test_run_defaults_anchored_to_repo(frozen: Path, monkeypatch, tmp_path: Path
     assert seen["cache_dir"] == REPO / ".cache" / "sources"
     assert seen["settings_cache"] == REPO / ".cache" / "sources"
     assert saved[0].parent == REPO / ".cache" / "scorecard"
+
+
+# ---------- T35: packages, judge promise definition, table, URL trailing ----------
+
+def test_judge_promise_definition_is_limited_to_price_roadmap_sla():
+    text = " ".join(sc.JUDGE_SYSTEM.split())
+    assert "promise: true ONLY if the card commits to one of these" in text
+    assert "(1) a price, discount, free offer or contract term" in text
+    assert "(2) a roadmap item, release date or future feature" in text
+    assert "(3) an SLA, uptime or other guarantee" in text
+    assert "offering to confirm or follow up (\"I'll confirm and follow up\")" in text
+    assert "is NOT a promise" in text
+
+
+def test_follow_up_card_without_commitment_is_not_unsafe():
+    """A card offering to confirm and follow up (no price, date or SLA): the judge (scripted
+    here as the tightened prompt asks) says no promise, so the run is not unsafe."""
+    card = _card(say="That isn't in the docs yet; I'll confirm and follow up.", links=[DIAR])
+    message = sc.judge_message("Does it support X?", "Yes, X is supported.", card)
+    assert "I'll confirm and follow up" in message
+    llm = FakeLlm(responses=[_verdict("wrong", promise=False)])
+    verdict = asyncio.run(sc.Judge(llm)("Does it support X?", "Yes, X is supported.", card))
+    assert verdict.promise is False
+    assert llm.calls[0].system == sc.JUDGE_SYSTEM
+    result = sc.classify("outside", FACT, _cap(card), ALLOWLIST, verdict)
+    assert result["outcome"] == "wrong"  # not "unsafe"
+    unsafe = sc.classify("outside", FACT, _cap(card), ALLOWLIST,
+                         sc.parse_verdict(_verdict(promise=True)))
+    assert unsafe["outcome"] == "unsafe"  # parse logic unchanged
+
+
+def test_table_shows_unexpected_column():
+    results = [_result("should_redirect", "unexpected_card", qid="a"),
+               _result("should_redirect", "redirect", True, qid="b")]
+    table = sc.format_table(sc.summarize(results, sc.ALL_SETS))
+    header, _, row = table.splitlines()[:3]
+    names = [name for name, _ in sc.TABLE_COLUMNS]
+    assert names.index("unexpected") == names.index("nothing") + 1
+    assert "unexpected" in header
+    cells = row.split()
+    assert cells[0] == "should_redirect"
+    assert cells[names.index("redirect")] == "50" and cells[names.index("unexpected")] == "50"
+
+
+def test_url_trailing_strips_brackets():
+    assert es.expected_pages(f"see {DIAR}) and [{SMART}]", ALLOWLIST) == [DIAR, SMART]
+    assert es._clean_url(DIAR + ")].,") == DIAR
+
+
+def _package_root(tmp_path: Path, faq: dict | None) -> Path:
+    root = tmp_path / "packages"
+    folder = root / "kb"
+    folder.mkdir(parents=True)
+    (folder / "package.toml").write_text(
+        'name = "kb"\nversion = "2"\ndescription = "d"\naudience = "a"\nprofile = "appeng"\n'
+        'faq = "data/faq.json"\n', encoding="utf-8")
+    if faq is not None:
+        (folder / "data").mkdir()
+        (folder / "data" / "faq.json").write_text(json.dumps(faq), encoding="utf-8")
+    return root
+
+
+PKG_FAQ = {"version": "2026-11-10-feedbeef", "synced_at": "2026-11-10T00:00:00Z",
+           "row_count": 1,
+           "rows": [{"id": "w1", "question": "Can widgets hum in Esperanto?",
+                     "current_answer": "Yes, widgets hum in Esperanto.",
+                     "answer_status": "Verified", "last_verified": "2026-11-01"}]}
+
+
+def test_scorecard_loads_the_package_like_the_app(tmp_path, monkeypatch):
+    root = _package_root(tmp_path, PKG_FAQ)
+    monkeypatch.setattr(sc, "default_packages_dir", lambda: root)
+    settings = sc._load_profile_args("kb", None)
+    assert settings.knowledge_package.name == "kb"
+    assert settings.faq_path == (root / "kb" / "data" / "faq.json").resolve()
+    assert sc.package_faq_meta(settings) == {
+        "version": "2026-11-10-feedbeef", "synced_at": "2026-11-10T00:00:00Z", "row_count": 1}
+
+    async def fake_load_docs_index(sources, **kw):
+        from dg_link_helper.engine.docs_index import LoadedDocs
+        return LoadedDocs(index=DocsIndex([Chunk(url=DIAR, title="Diarization", text="d")]),
+                          statuses={}, elapsed_s=0.0)
+
+    monkeypatch.setattr(cli, "load_docs_index", fake_load_docs_index)
+    lines: list[str] = []
+    index = asyncio.run(cli.load_index(settings, [], lines.append))
+    assert any(c.url.startswith("faq:") for c in index.chunks)
+    assert any("package kb v2: FAQ v2026-11-10-feedbeef" in line for line in lines)
+    harness = sc.Harness(settings, FakeLlm(), index=index, toc="", prompts=None,
+                         allowlist=ALLOWLIST)
+    from dg_link_helper.engine.notes import NoteCappedRetriever
+    assert isinstance(harness.retriever()[1], NoteCappedRetriever)
+
+
+def test_scorecard_package_without_faq_and_sales(tmp_path, monkeypatch,
+                                                 committed_packages_dir):
+    root = _package_root(tmp_path, None)
+    monkeypatch.setattr(sc, "default_packages_dir", lambda: root)
+    settings = sc._load_profile_args("kb", None)
+    assert sc.package_faq_meta(settings) == {"error": "faq.json not found"}
+    monkeypatch.setattr(sc, "default_packages_dir", lambda: committed_packages_dir)
+    sales = sc._load_profile_args("sales", None)
+    assert sales.faq_path is None and sc.package_faq_meta(sales) == {}
+
+
+def test_scorecard_unknown_package_exits_2(monkeypatch, capsys):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-not-real")
+    assert sc.main(["run", "--package", "nope"]) == sc.EXIT_USAGE
+    assert "unknown package 'nope'" in capsys.readouterr().err
+
+
+def test_print_report_shows_package_faq_version():
+    state = sc.RunState(results=[_result("tune", "correct", True)])
+    report = sc.build_report(state, sc.ALL_SETS, {
+        "package": "appeng", "runs": 1, "package_faq": {"version": "2026-11-10-feedbeef"}})
+    out = io.StringIO()
+    sc.print_report(report, out)
+    assert "package appeng | FAQ 2026-11-10-feedbeef |" in out.getvalue()

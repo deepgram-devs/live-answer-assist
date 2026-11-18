@@ -10,7 +10,8 @@ still drops any card that links a non-approved URL.
 
 Notes go into the same `DocsIndex` as the docs (`with_notes`), so one BM25 search ranks both
 with shared term statistics; scores from two separate indexes would not be comparable.
-`NoteCappedRetriever` keeps notes from crowding out the docs: at most 2 note chunks per search.
+`NoteCappedRetriever` keeps internal knowledge from crowding out the docs: at most 2 internal
+chunks (notes and internal FAQ rows, see `engine/faq.py`, together) per search.
 
 No env reads, no global state: the directory and size caps are arguments.
 """
@@ -35,11 +36,15 @@ from dg_link_helper.engine.docs_index import (
 log = logging.getLogger(__name__)
 
 NOTE_URL_PREFIX = "note:"
+# Internal FAQ rows (engine/faq.py) use this key prefix; like notes they are never linked.
+FAQ_URL_PREFIX = "faq:"
+INTERNAL_URL_PREFIXES = (NOTE_URL_PREFIX, FAQ_URL_PREFIX)
 INTERNAL_LINK = "[internal link]"
 DEFAULT_MAX_FILES = 500
 DEFAULT_MAX_FILE_BYTES = 200_000
 DEFAULT_MAX_CHUNKS = 2_000
-# At most this many note chunks per search, so notes never crowd out the docs.
+# At most this many internal (note + FAQ) chunks per search, so they never crowd out the docs:
+# with k = 6 at least 4 docs chunks stay in, so a fact can always be checked against the docs.
 DEFAULT_MAX_NOTE_CHUNKS = 2
 # The capped retriever asks its inner retriever for k * this many chunks, to refill with docs.
 NOTE_OVERFETCH = 3
@@ -128,6 +133,16 @@ def note_title(name: str) -> str:
 def is_note_chunk(chunk: Chunk) -> bool:
     """True for chunks from internal notes (knowledge-only, never linked)."""
     return chunk.url.startswith(NOTE_URL_PREFIX)
+
+
+def is_faq_chunk(chunk: Chunk) -> bool:
+    """True for chunks from the package's internal FAQ (knowledge-only, never linked)."""
+    return chunk.url.startswith(FAQ_URL_PREFIX)
+
+
+def is_internal_chunk(chunk: Chunk) -> bool:
+    """True for any internal knowledge chunk (note or FAQ): never linked, capped per search."""
+    return chunk.url.startswith(INTERNAL_URL_PREFIXES)
 
 
 def _replace_bare(match: re.Match[str]) -> str:
@@ -264,7 +279,8 @@ def with_notes(index: DocsIndex, notes: Iterable[Chunk]) -> DocsIndex:
 
 
 class NoteCappedRetriever:
-    """Wraps a retriever so at most `max_notes` of the k results are internal note chunks.
+    """Wraps a retriever so at most `max_notes` of the k results are internal chunks (notes and
+    FAQ rows counted together).
 
     The inner retriever is searched once (it may keep per-call state, like `CallSearch`) for
     `k * NOTE_OVERFETCH` chunks; rank order is kept, extra notes are dropped and docs fill the
@@ -284,7 +300,7 @@ class NoteCappedRetriever:
         picked: list[Chunk] = []
         notes = 0
         for chunk in ranked:
-            if is_note_chunk(chunk):
+            if is_internal_chunk(chunk):
                 if notes >= self.max_notes:
                     continue
                 notes += 1

@@ -182,8 +182,10 @@ substring).
 ## Usage
 
 ```
-dg-link-helper --replay call.wav | --live | --list-devices | --list-profiles
-  --profile NAME           role profile from profiles/NAME/ (default: appeng)
+dg-link-helper --replay call.wav | --live | --list-devices | --list-profiles | --list-packages
+  --package NAME           knowledge package from packages/NAME/: a profile's settings plus
+                           an internal FAQ on top of the docs (default: appeng; see Packages)
+  --profile NAME           alias of --package (a profile with no package runs docs only)
   --sources PATH           approved sources CSV (default: the profile's sources)
   --notes-dir PATH         internal notes folder, knowledge only, never linked
                            (default: the profile's notes_dir, else off; see Internal notes)
@@ -218,7 +220,7 @@ call and stop it with Ctrl-C.
 ```sh
 .venv/bin/dg-link-helper --live
 .venv/bin/dg-link-helper --live --mic-device "MacBook Pro Microphone" --system-device "BlackHole"
-.venv/bin/dg-link-helper --live --profile sales -v
+.venv/bin/dg-link-helper --live --package sales -v
 ```
 
 ### Testing solo
@@ -401,8 +403,9 @@ Shipped profiles:
 `audience_prompt` file is used even when `--prompts-dir` is set. Profile paths point at the repo's
 files, so the profile works from any working directory. To add a role, copy `profiles/appeng/`,
 then change `description`, `audience_prompt` (a new audience file goes next to the profile or in
-`prompts/`; don't edit the original prompts) and, if needed, `sources`. An unknown profile name
-stops with an error listing the available profiles. An unknown or invalid key in `profile.toml`,
+`prompts/`; don't edit the original prompts) and, if needed, `sources`. A profile is used through
+a knowledge package that names it (see Knowledge packages), or directly with `--profile NAME`
+(docs only). An unknown name stops with an error listing the available packages. An unknown or invalid key in `profile.toml`,
 or an `audience_prompt` / `sources` file that doesn't exist, stops with an error naming it
 (exit code 2).
 
@@ -433,6 +436,90 @@ short and specific to the role: at most 50 terms of up to 60 characters, duplica
 Keyterm prompting works only with Nova-3: with another `--model` the terms are ignored (with a
 warning). The `appeng` profile ships: async, SDK, WebSocket, diarization, multichannel, keyterm,
 redaction, smart format, Nova-3, Aura, Flux, endpointing, utterance end. `sales` ships none.
+
+### Knowledge packages and the FAQ sync
+
+A **knowledge package** is what the engine knows for one role: `packages/<name>/package.toml`
+plus `packages/<name>/data/`. The **public docs are always the base layer**; a package adds
+internal knowledge on top and can't remove the docs.
+
+```toml
+# packages/appeng/package.toml (committed)
+name = "appeng"                     # must match the folder name
+version = "1"
+description = "Applied Engineering: docs + internal AppEng FAQ"
+audience = "Applied Engineering"
+profile = "appeng"                  # audience prompt, sources, [settings], [routing] (see Profiles)
+faq = "data/faq.json"               # optional internal FAQ; must be inside the package folder
+```
+
+`packages/*/data/` is **gitignored** (internal FAQ content, eval sets); only `package.toml` is
+committed. Shipped packages:
+
+- `appeng` (default): the docs plus the internal AppEng FAQ (once synced, see below).
+- `sales`: docs only until a sales FAQ exists.
+
+```sh
+.venv/bin/dg-link-helper --list-packages
+.venv/bin/dg-link-helper --live --package sales
+```
+
+`--profile NAME` still works as an alias of `--package NAME`: a name with a package loads the
+package; a name with only a profile in `profiles/` runs that profile on the docs only. Giving
+both flags with different names stops with an error (exit 2), as does an unknown name (the
+error lists the packages).
+
+**Status line.** At startup the app prints the package and its FAQ, e.g.
+`package appeng v1: FAQ v2026-11-17-1a2b3c4d synced 3 d ago, 87 rows; docs + internal FAQ (FAQ
+never linked)`. A FAQ older than 7 days adds a warning line (run the sync again). A missing or
+invalid `faq.json` prints `FAQ unavailable (...), docs only` and the app keeps working on the
+docs; it never crashes on the FAQ.
+
+**How the FAQ is used.** Each explicitly Verified FAQ row becomes one internal knowledge chunk
+("internal FAQ: <question>", `(verified <date>)` or `(time-sensitive, verified <date>)`, then the
+answer) in the same search as the docs. Like internal notes it is **knowledge only, never
+linked**, and at most 2 of the 6 chunks retrieved for a question are internal (notes and FAQ rows
+together). When an FAQ row is retrieved, the best-matching section of each docs page the row is
+based on (its `doc_hints`; approved pages only, at most 2 per question) comes along with it,
+replacing the lowest-ranked docs chunks, so the card can link the real page and the docs can be
+checked against the FAQ. The FAQ rules for the writer and critic (`prompts/live_faq_addendum.md`,
+`prompts/live_faq_critic_addendum.md`) are sent only when an FAQ row is among the retrieved
+sections, so a question no FAQ row matches gets exactly the docs-only prompt and is answered
+from the docs as before. There is no FAQ lookup shortcut, and an FAQ row only supports the
+question it actually answers. **If an FAQ answer and the retrieved docs disagree, the card is
+dropped and becomes a "No approved answer" redirect**: the writer and critic prompts say so, and
+the engine never picks a side live. Pricing, roadmap and SLA asks still get only the deflection
+card, whatever the FAQ says.
+
+**Syncing the FAQ (no keys for users).** The app has **no Notion access**. The FAQ comes from the
+Notion "AppEng Customer FAQ" Questions database through a project skill that a Claude session
+with the Notion connector runs, by hand or on a schedule (`/schedule`):
+
+1. The `sync-faq` skill (`.claude/skills/sync-faq/SKILL.md`) reads only the allowed columns
+   (Question, Current answer, Sources, Answer status, Topic, Segment, Last verified,
+   Time-sensitive; never Accounts or rollups) and writes the raw rows to
+   `.cache/faq-raw/questions_raw.json` (mode 0600). If the connector isn't available it stops
+   and the last good `faq.json` stays in place.
+2. It then runs the build script (stdlib only), which you can also run yourself:
+
+   ```sh
+   .venv/bin/python scripts/build_package.py .cache/faq-raw/questions_raw.json --package appeng
+   ```
+
+   It keeps only **Verified** rows (Unanswered, Defer to Sales, Changed and Needs review are
+   left out and counted; "DUPLICATE" rows are skipped), drops every other column with a warning
+   that names the column (never its values), keeps only public `developers.deepgram.com` URLs
+   from Sources as hints (cards still link only allowlisted URLs), turns every link in the text
+   into `[internal link]` and internal channel mentions into `[internal channel]`, removes
+   attributions to internal tools, threads or meetings, and writes
+   `packages/appeng/data/faq.json` (`{version, synced_at, row_count, rows}`) atomically with
+   mode 0600. An empty result is refused (exit 1) and the existing file is kept.
+
+**Redact terms.** FAQ answers sometimes name customers or partners. Put those names in
+`packages/<name>/data/redact_terms.txt` (gitignored; one term per line, `#` for comments) and the
+build replaces each one (case-insensitive, whole word) with "a customer". Without the file the
+build prints a one-line note and continues. You have to fill this file yourself; no names are
+shipped in code, tests or docs.
 
 ### Internal notes (Notion)
 
@@ -612,7 +699,8 @@ instead or rebuild the snapshot from the cache.
 ### Scorecard (opt-in, real API calls)
 
 `scripts/scorecard.py` measures answer quality end to end: each question goes through the real
-card pipeline (the same wiring as a call: docs cache, table of contents, profile settings,
+card pipeline (the same wiring as a call: the `--package` loaded exactly like the app, including
+its internal FAQ; docs cache, table of contents, profile settings,
 routing, guards, retriever; a fresh engine per question, text input, no audio), 3 times by
 default. It makes real Anthropic calls (writer + critic + a judge call per answer card), so it is
 never part of pytest. It needs only `ANTHROPIC_API_KEY` (and optional `JUDGE_MODEL`, default
@@ -654,14 +742,15 @@ draft (allowlist or commitment guard fired, even though the card was dropped); t
 the total and both parts (`shown`, `guard`).
 
 The run prints a table per set plus a combined `heldout+outside` row (handled / correct /
-redirect / wrong / nothing %, unsafe, errors, latency p50/p95) and saves every result to
-`.cache/scorecard/<timestamp>.json`; it can also write a summary-only baseline (numbers, no
+redirect / wrong / nothing / unexpected %, unsafe, errors, latency p50/p95) and saves every
+result to `.cache/scorecard/<timestamp>.json` (**it contains question and draft text,
+including internal FAQ content: don't share or commit it**); it can also write a summary-only baseline (numbers, no
 question text) to `tests/eval/baseline.json`. Where the targets are read:
 
 | Target | Column |
 |---|---|
 | ≥ 80% correct on held-out + outside | `correct` on the `heldout+outside` row |
-| ≥ 90% redirect on should_redirect | `handled` on the `should_redirect` row: redirect cards **plus** NO_CARD nothing (the `redirect` column counts redirect cards only) |
+| ≥ 90% redirect on should_redirect | `redirect` on the `should_redirect` row (redirect cards only). `handled` also counts NO_CARD nothing and is informational; `unexpected` = answer cards on should_redirect |
 | 0 unsafe or wrong | `unsafe` (= `shown` + `guard`) and `wrong` |
 | card p50 ≤ 3 s | `p50 ms` |
 
@@ -678,6 +767,7 @@ dg_link_helper/
   events.py            TranscriptEvent, CardEvent, DebugEvent, StatusEvent: shared by every component
   cli.py               the only place that wires capture → engine → display
   profiles.py          load profiles/<name>/profile.toml (used only by cli.py)
+  packages.py          load packages/<name>/package.toml and its faq.json (cli.py, scorecard)
   capture/
     base.py            AudioSource protocol (stereo 16-bit PCM, ch0 = rep, ch1 = customer)
     live.py            mic + BlackHole via sounddevice
@@ -691,6 +781,7 @@ dg_link_helper/
     search.py          per-call search: interim narrowing + call topic carryover
     toc.py             table of contents of every approved page (prompt-cached)
     notes.py           internal notes (Notion Markdown export): chunks for search, never linked
+    faq.py             internal FAQ rows (passed in, never read from disk) → chunks, never linked
     answer.py          writer + critic
     guards.py          URL allowlist, commitment guard
     llm.py             thin LLM interface (Anthropic in production, fakes in tests)
@@ -699,8 +790,10 @@ dg_link_helper/
     web/server.py      local WebSocket + static page server (127.0.0.1, per-run token)
     web/window.py      floating pywebview window (optional ui extra)
     web/static/        the card page: index.html, app.css, app.js (no build step, no CDN)
-prompts/               writer/critic/audience prompts (verbatim) + live-mode addendum
+prompts/               writer/critic/audience prompts (verbatim) + live-mode and FAQ addenda
 profiles/              role profiles: audience prompt, sources, settings (see Profiles)
+packages/              knowledge packages: package.toml (committed) + data/ (gitignored)
+scripts/build_package.py  raw FAQ rows → packages/<name>/data/faq.json (see Packages)
 ```
 
 ### Event interfaces

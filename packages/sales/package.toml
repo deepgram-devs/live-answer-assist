@@ -1,0 +1,7 @@
+# Knowledge package: Sales. Docs only until a sales FAQ exists (then add `faq = "data/faq.json"`).
+name = "sales"
+version = "1"
+description = "Sales: plain-language answers from the public docs"
+audience = "Sales and account management"
+# Audience prompt, sources, [settings] and [routing] come from profiles/<profile>/profile.toml.
+profile = "sales"

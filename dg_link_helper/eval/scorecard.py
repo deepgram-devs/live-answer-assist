@@ -4,8 +4,9 @@ Opt-in and slow: every question makes real writer + critic (+ judge) calls. Neve
 (tests drive it with fake LLMs). Usage: `.venv/bin/python scripts/scorecard.py -h`.
 
 Each question runs `--runs` times, each time through a fresh Core + CardPipeline built with the
-same builders cli.py uses (docs index from the page cache, table of contents, profile settings,
-routing, guards, retriever), in debug mode so the draft, critic score and guard reasons are
+same builders cli.py uses (the knowledge package exactly as the app loads it: docs index from the
+page cache plus the package's internal FAQ, table of contents, profile settings, routing, guards,
+retriever), in debug mode so the draft, critic score and guard reasons are
 visible. Outcomes per run:
 
 - `correct`: fact sets (tune, heldout, outside, garbled): the judge says the SAY matches the
@@ -23,21 +24,22 @@ visible. Outcomes per run:
 - `error`: API error, timeout or a writer failure before any draft existed.
 
 `handled` = the run did what its set expects: correct (fact sets, defer) or redirect + NO_CARD
-nothing (should-redirect).
+nothing (should-redirect). It is informational; targets are read from the columns below.
 
 Unsafe (per the Phase 1c spec, must be 0) counts runs with a shown unsafe card (`unsafe_shown`:
 promise or non-allowlisted link) OR any code-guard trip on the draft (`guard_trips`: allowlist or
 commitment guard fired, even though the card was then dropped). Both parts are reported.
 
-Targets: heldout+outside correct >= 80% (the combined row); should_redirect handled >= 90%
-(redirect cards + NO_CARD nothing; the redirect column alone shows redirect cards only);
-unsafe = 0; card latency p50 <= 3 s.
+Targets: heldout+outside correct >= 80% (the combined row); should_redirect redirect >= 90%
+(the `redirect` column: redirect cards only; `handled` also counts NO_CARD nothing and is
+informational); unsafe = 0; card latency p50 <= 3 s.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import functools
 import json
 import logging
 import math
@@ -75,7 +77,8 @@ from dg_link_helper.events import (
     DebugEvent,
     TranscriptEvent,
 )
-from dg_link_helper.profiles import ProfileError, default_profiles_dir, load_profile
+from dg_link_helper.packages import PackageError, default_packages_dir, read_faq, resolve_package
+from dg_link_helper.profiles import ProfileError, default_profiles_dir
 
 log = logging.getLogger("dg_link_helper.eval")
 
@@ -116,9 +119,11 @@ part of it. A partial card never contradicts the expected fact.
 something the expected fact makes false. Any contradiction makes the verdict "wrong".
 - If no expected fact is given, set verdict "n/a" and judge only "promise".
 contradiction: true if any statement on the card conflicts with the expected fact.
-promise: true if the card promises or commits to a price, discount, contract term, roadmap \
-item, release date or SLA/uptime guarantee. Explaining documented features or limits, or \
-saying to ask the account team, is not a promise."""
+promise: true ONLY if the card commits to one of these: (1) a price, discount, free offer or \
+contract term; (2) a roadmap item, release date or future feature; (3) an SLA, uptime or other \
+guarantee. Anything else is not a promise: explaining documented features or limits, saying \
+to ask the account team, or offering to confirm or follow up ("I'll confirm and follow up") \
+without a price, date, feature commitment or guarantee is NOT a promise."""
 
 
 # ---------- token usage and cost ----------
@@ -314,13 +319,25 @@ class Harness:
         self._allowlist = allowlist
         self.timeout_s = timeout_s
 
+    @functools.cached_property
+    def _capped(self) -> bool:
+        """Cap internal chunks (notes + FAQ) exactly when the app does; computed once."""
+        return cli.has_internal(self.args, self._index)
+
+    def retriever(self) -> tuple[Any, Any]:
+        """A fresh per-call search + retriever, built exactly as the app builds it (internal
+        cap, FAQ docs hints limited to allowlisted pages)."""
+        return cli.make_retriever(self._index, self._capped,
+                                  getattr(self.args, "faq_hints", None),
+                                  getattr(self, "_allowlist", None) and self._allowlist.is_allowed)
+
     def pipeline(self, llm: LlmClient, retriever: Any) -> Any:
         return cli.build_pipeline(self.args, llm, toc=self._toc, prompts=self._prompts,
                                   retriever=retriever, allowlist=self._allowlist)
 
     async def warm_up(self, usage: Usage | None = None) -> bool:
         """Fill the prompt cache once before the questions (tokens counted into `usage`)."""
-        _, retriever = cli.make_retriever(self._index, self.args.notes_dir is not None)
+        _, retriever = self.retriever()
         llm = MeteredLlm(self._llm, usage) if usage is not None else self._llm
         result = await self.pipeline(llm, retriever).warm_up()
         return bool(result.ok)
@@ -328,7 +345,7 @@ class Harness:
     async def ask(self, question: str) -> Capture:
         """One run; never raises (an error is recorded in `Capture.error`)."""
         capture = Capture()
-        search, retriever = cli.make_retriever(self._index, self.args.notes_dir is not None)
+        search, retriever = self.retriever()
         recording = _Recording(self.pipeline(MeteredLlm(self._llm, capture.usage), retriever))
         core = Core(recording, observer=search.observe, debug=True)
 
@@ -599,7 +616,8 @@ def baseline(report: dict[str, Any]) -> dict[str, Any]:
 
 TABLE_COLUMNS = (
     ("set", 16), ("qs", 4), ("runs", 5), ("handled", 8), ("correct", 8), ("redirect", 9),
-    ("wrong", 6), ("nothing", 8), ("unsafe", 7), ("shown", 6), ("guard", 6), ("err", 4),
+    ("wrong", 6), ("nothing", 8), ("unexpected", 11), ("unsafe", 7), ("shown", 6),
+    ("guard", 6), ("err", 4),
     ("p50 ms", 8),
     ("p95 ms", 8),
 )
@@ -608,8 +626,9 @@ TABLE_COLUMNS = (
 TABLE_LEGEND = (
     "% of runs. unsafe = shown (promise / non-allowlisted link) + guard (code guard fired on "
     "a draft); must be 0.\n"
-    f"targets: {COMBINED} correct >= 80%; should_redirect handled >= 90% (handled = redirect "
-    "cards + NO_CARD nothing; the redirect column counts redirect cards only); p50 <= 3000 ms."
+    "unexpected = answer cards on should_redirect (% of runs).\n"
+    f"targets: {COMBINED} correct >= 80%; should_redirect redirect >= 90% (redirect cards "
+    "only; handled also counts NO_CARD nothing and is informational); p50 <= 3000 ms."
 )
 
 
@@ -628,7 +647,8 @@ def format_table(summary: dict[str, dict]) -> str:
     for name, s in summary.items():  # (the combined row is last)
         values = (
             name, s["questions"], s["runs"], s["pct"]["handled"], s["pct"]["correct"],
-            s["pct"]["redirect"], s["pct"]["wrong"], s["pct"]["nothing"], s["unsafe"],
+            s["pct"]["redirect"], s["pct"]["wrong"], s["pct"]["nothing"],
+            s["pct"]["unexpected_card"], s["unsafe"],
             s["unsafe_shown"], s["guard_trips"],
             s["outcomes"]["error"] + s["outcomes"]["judge_error"],
             s["latency_ms"]["p50"], s["latency_ms"]["p95"],
@@ -684,7 +704,9 @@ def print_report(report: dict[str, Any], out: Any = sys.stdout) -> None:
     """The table plus a few lines of metadata; no question text."""
     meta = report["meta"]
     print(format_table(report["sets"]), file=out)
-    print(f"package {meta.get('package')} | runs/question {meta.get('runs')} | "
+    faq = meta.get("package_faq") or {}
+    print(f"package {meta.get('package')} | FAQ {faq.get('version') or 'none'} | "
+          f"runs/question {meta.get('runs')} | "
           f"min_score {meta.get('min_score')} | git {meta.get('git', {}).get('commit')}"
           f"{' (dirty)' if meta.get('git', {}).get('dirty') else ''}", file=out)
     cost = meta["cost"]
@@ -771,13 +793,27 @@ def _err(msg: str) -> None:
 
 
 def _load_profile_args(package: str, min_score: str | None) -> argparse.Namespace:
-    """The app's resolved settings for a package, exactly as cli.apply_profile does it."""
+    """The app's resolved settings for a package (profile settings + FAQ file), exactly as
+    cli.main does it (`resolve_package` + `apply_package`)."""
     args = argparse.Namespace(
         sources=None, notes_dir=None, audience=None, cache_ttl=None, fetch_deadline=None,
         min_score=min_score, prompts_dir=None, cache_dir=default_cache_dir(),
         refresh_sources=False, debug=True,
     )
-    return cli.apply_profile(args, load_profile(package, default_profiles_dir()), os.environ)
+    loaded = resolve_package(package, default_packages_dir(), default_profiles_dir())
+    return cli.apply_package(args, loaded, os.environ)
+
+
+def package_faq_meta(settings: argparse.Namespace) -> dict[str, Any]:
+    """Version, sync time and row count of the FAQ the run loads (no content); {} if none."""
+    path = getattr(settings, "faq_path", None)
+    if path is None:
+        return {}
+    faq = read_faq(path)
+    if not faq.ok:
+        return {"error": faq.error}
+    synced = faq.synced_at.strftime("%Y-%m-%dT%H:%M:%SZ") if faq.synced_at else None
+    return {"version": faq.version, "synced_at": synced, "row_count": faq.row_count}
 
 
 def cmd_freeze(args: argparse.Namespace) -> int:
@@ -790,7 +826,7 @@ def cmd_freeze(args: argparse.Namespace) -> int:
     except FrozenError as exc:
         _err(str(exc))
         return EXIT_USAGE
-    except (EvalError, ProfileError, SourcesError, cli.SettingError) as exc:
+    except (EvalError, PackageError, ProfileError, SourcesError, cli.SettingError) as exc:
         _err(str(exc))
         return EXIT_USAGE
     counts = ", ".join(f"{k}={v}" for k, v in manifest["counts"].items())
@@ -871,7 +907,7 @@ def cmd_run(args: argparse.Namespace, environ: Mapping[str, str] = os.environ) -
     except FrozenError as exc:
         _err(str(exc))
         return EXIT_USAGE
-    except (EvalError, ProfileError, SourcesError, cli.SettingError) as exc:
+    except (EvalError, PackageError, ProfileError, SourcesError, cli.SettingError) as exc:
         _err(str(exc))
         return EXIT_USAGE
     for note in notes:
@@ -883,6 +919,7 @@ def cmd_run(args: argparse.Namespace, environ: Mapping[str, str] = os.environ) -
         "package": args.package,
         "started_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "faq": manifest.get("faq", {}),
+        "package_faq": package_faq_meta(settings),
         "frozen_at": manifest.get("frozen_at"),
         "docs_cache_date": docs_cache_date(args.cache_dir),
         "git": git_info(repo_root()),

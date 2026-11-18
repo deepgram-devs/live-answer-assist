@@ -1,0 +1,278 @@
+"""Knowledge packages: `packages/<name>/package.toml` + `packages/<name>/data/` (gitignored).
+
+A package names a role profile (`profile = "<name>"` -> `profiles/<name>/profile.toml`: audience
+prompt, sources, settings, routing) and adds internal knowledge on top of the public docs, which
+are always the base layer (a package can't remove them). Today that is an optional internal FAQ,
+`data/faq.json`, written by `scripts/build_package.py` from the central FAQ sync.
+
+`--profile NAME` is an alias: a name with a package loads the package; a name with only a
+profile loads that profile as a docs-only package.
+
+Only cli.py (and the scorecard, which wires the app the same way) use this module. FAQ rows reach
+the engine as plain data (`engine.faq.faq_chunks`); the engine never reads package files.
+`read_faq` never raises: a missing or invalid file means "FAQ unavailable, docs only".
+"""
+
+from __future__ import annotations
+
+import json
+import tomllib
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from dg_link_helper.profiles import Profile, ProfileError, available_profiles, load_profile
+
+PACKAGE_FILE = "package.toml"
+DATA_DIR = "data"
+FAQ_FILE = "faq.json"
+DEFAULT_PACKAGE = "appeng"
+STALE_AFTER = timedelta(days=7)
+TOP_LEVEL_KEYS = frozenset({"name", "version", "description", "audience", "profile", "faq"})
+REQUIRED_KEYS = ("name", "version", "description", "audience", "profile")
+# Fields of one faq.json row (written by scripts/build_package.py).
+FAQ_ROW_KEYS = ("id", "question", "current_answer", "doc_hints", "answer_status", "topic",
+                "segment", "last_verified", "time_sensitive")
+# A faq.json bigger than this is not loaded (the FAQ is a few hundred rows at most).
+MAX_FAQ_BYTES = 5_000_000
+
+
+class PackageError(ValueError):
+    """A package is unknown, unreadable or invalid."""
+
+
+@dataclass(frozen=True)
+class Package:
+    """A loaded package: its profile plus where its internal FAQ lives (None = docs only)."""
+
+    name: str
+    version: str
+    description: str
+    audience: str
+    profile: Profile
+    faq_path: Path | None = None
+    # True when `--profile NAME` named a profile with no package (docs only).
+    from_profile: bool = False
+
+
+@dataclass
+class LoadedFaq:
+    """The FAQ file's rows and metadata; `error` is set (and rows empty) if it isn't usable."""
+
+    rows: list[dict[str, Any]] = field(default_factory=list)
+    version: str = ""
+    synced_at: datetime | None = None
+    row_count: int = 0
+    skipped: int = 0
+    error: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return not self.error
+
+
+def default_packages_dir() -> Path:
+    """The repo's packages/ next to the package, falling back to ./packages."""
+    repo_packages = Path(__file__).resolve().parent.parent / "packages"
+    return repo_packages if repo_packages.is_dir() else Path("packages")
+
+
+def available_packages(packages_dir: Path) -> list[str]:
+    """Names of subdirectories that contain a package.toml, sorted."""
+    if not packages_dir.is_dir():
+        return []
+    return sorted(p.name for p in packages_dir.iterdir() if (p / PACKAGE_FILE).is_file())
+
+
+def _read_toml(path: Path) -> dict[str, Any]:
+    try:
+        with path.open("rb") as handle:
+            return tomllib.load(handle)
+    except OSError as exc:
+        raise PackageError(f"cannot read {path}: {exc.strerror}") from exc
+    except tomllib.TOMLDecodeError as exc:
+        raise PackageError(f"invalid TOML in {path}: {exc}") from exc
+
+
+def resolve_faq_path(package_dir: Path, value: Any, where: str) -> Path | None:
+    """The optional FAQ file; it must stay inside the package directory."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise PackageError(f"{where}: faq must be a non-empty string")
+    root = package_dir.resolve()
+    path = (root / value.strip()).resolve()
+    if not path.is_relative_to(root):
+        raise PackageError(f"{where}: faq must be inside the package directory")
+    return path
+
+
+def parse_package(
+    name: str, package_dir: Path, data: dict[str, Any], profiles_dir: Path
+) -> Package:
+    """Validate a package.toml mapping and load the profile it names."""
+    where = str(package_dir / PACKAGE_FILE)
+    extra = sorted(set(data) - TOP_LEVEL_KEYS)
+    if extra:
+        raise PackageError(f"unknown key(s) in {where}: {', '.join(extra)}; "
+                           f"allowed: {', '.join(sorted(TOP_LEVEL_KEYS))}")
+    for key in REQUIRED_KEYS:
+        if not isinstance(data.get(key), str) or not data[key].strip():
+            raise PackageError(f"{where}: {key} must be a non-empty string")
+    if data["name"].strip() != name:
+        raise PackageError(f"{where}: name {data['name']!r} must match the folder name {name!r}")
+    try:
+        profile = load_profile(data["profile"].strip(), profiles_dir)
+    except ProfileError as exc:
+        raise PackageError(f"{where}: profile: {exc}") from None
+    return Package(
+        name=name,
+        version=data["version"].strip(),
+        description=data["description"].strip(),
+        audience=data["audience"].strip(),
+        profile=profile,
+        faq_path=resolve_faq_path(package_dir, data.get("faq"), where),
+    )
+
+
+def load_package(name: str, packages_dir: Path, profiles_dir: Path) -> Package:
+    """Load `packages_dir/<name>/package.toml`; unknown names list the available packages.
+
+    Only names of existing package folders are accepted, so "..", "/etc" or "a/../b" never
+    reach the file system.
+    """
+    names = available_packages(packages_dir)
+    if name not in names:
+        raise PackageError(f"unknown package {name!r}; available: {', '.join(names) or 'none'}")
+    package_dir = packages_dir / name
+    return parse_package(name, package_dir, _read_toml(package_dir / PACKAGE_FILE),
+                         profiles_dir)
+
+
+def package_from_profile(profile: Profile) -> Package:
+    """A docs-only package for a profile that has no package of its own."""
+    return Package(name=profile.name, version="profile", description=profile.description,
+                   audience="", profile=profile, from_profile=True)
+
+
+def resolve_package(name: str, packages_dir: Path, profiles_dir: Path) -> Package:
+    """The package called `name`, else the profile called `name` (docs only), else an error
+    listing both."""
+    if name in available_packages(packages_dir):
+        return load_package(name, packages_dir, profiles_dir)
+    if name in available_profiles(profiles_dir):
+        try:
+            return package_from_profile(load_profile(name, profiles_dir))
+        except ProfileError as exc:
+            raise PackageError(str(exc)) from None
+    packages = ", ".join(available_packages(packages_dir)) or "none"
+    raise PackageError(f"unknown package {name!r}; available: {packages}")
+
+
+# ---------- the FAQ file ----------
+
+def parse_time(value: Any) -> datetime | None:
+    """An ISO date or date-time (`2026-11-17`, `2026-11-17T10:00:00Z`) as aware UTC."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        try:
+            parsed = datetime.combine(date.fromisoformat(text), datetime.min.time())
+        except ValueError:
+            return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _row(raw: Any) -> dict[str, Any] | None:
+    """A usable row (only the known keys), or None."""
+    if not isinstance(raw, dict):
+        return None
+    question, answer = raw.get("question"), raw.get("current_answer")
+    if not isinstance(question, str) or not question.strip():
+        return None
+    if not isinstance(answer, str) or not answer.strip():
+        return None
+    status = raw.get("answer_status")
+    if not isinstance(status, str) or " ".join(status.split()).lower() != "verified":
+        return None  # only explicitly Verified rows are knowledge
+    return {key: raw.get(key) for key in FAQ_ROW_KEYS}
+
+
+def read_faq(path: Path) -> LoadedFaq:
+    """Load and validate a package faq.json; never raises (see `LoadedFaq.error`).
+
+    Shape: `{version, synced_at, row_count, rows}`, `row_count == len(rows)`. Rows without a
+    question or answer, or not explicitly `answer_status: Verified`, are skipped and counted.
+    """
+    try:
+        if Path(path).stat().st_size > MAX_FAQ_BYTES:
+            return LoadedFaq(error=f"{FAQ_FILE} is over {MAX_FAQ_BYTES} bytes")
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return LoadedFaq(error=f"{FAQ_FILE} not found")
+    except (OSError, UnicodeDecodeError) as exc:
+        return LoadedFaq(error=f"cannot read {FAQ_FILE}: {type(exc).__name__}")
+    except json.JSONDecodeError:
+        return LoadedFaq(error=f"{FAQ_FILE} is not valid JSON")
+    if not isinstance(data, dict):
+        return LoadedFaq(error=f"{FAQ_FILE} is not a JSON object")
+    version, rows = data.get("version"), data.get("rows")
+    synced_at = parse_time(data.get("synced_at"))
+    if not isinstance(version, str) or not version.strip():
+        return LoadedFaq(error=f"{FAQ_FILE} has no version")
+    if synced_at is None:
+        return LoadedFaq(error=f"{FAQ_FILE} has no valid synced_at")
+    if not isinstance(rows, list) or data.get("row_count") != len(rows):
+        return LoadedFaq(error=f"{FAQ_FILE} rows do not match row_count")
+    usable = [r for r in (_row(raw) for raw in rows) if r is not None]
+    if not usable:
+        return LoadedFaq(error=f"{FAQ_FILE} has no usable rows")
+    return LoadedFaq(rows=usable, version=version.strip(), synced_at=synced_at,
+                     row_count=len(usable), skipped=len(rows) - len(usable))
+
+
+def format_age(age: timedelta) -> str:
+    """`just now`, `12 min ago`, `5 h ago`, `3 d ago`."""
+    seconds = age.total_seconds()
+    if seconds < 60:
+        return "just now"
+    if seconds < 3600:
+        return f"{int(seconds // 60)} min ago"
+    if seconds < 48 * 3600:
+        return f"{int(seconds // 3600)} h ago"
+    return f"{int(seconds // 86400)} d ago"
+
+
+def faq_status(
+    package: Package, faq: LoadedFaq | None, now: datetime | None = None
+) -> list[str]:
+    """Startup status lines for the package and its FAQ.
+
+    `faq` is None when the package has no FAQ. A missing or invalid file is reported as
+    "FAQ unavailable, docs only"; a FAQ older than 7 days adds a warning line.
+    """
+    head = f"package {package.name}"
+    if not package.from_profile:
+        head += f" v{package.version}"
+    if package.faq_path is None or faq is None:
+        return [f"{head}: docs only (no internal FAQ)"]
+    if not faq.ok:
+        return [f"{head}: FAQ unavailable ({faq.error}), docs only"]
+    now = now or datetime.now(timezone.utc)
+    assert faq.synced_at is not None  # set whenever ok
+    age = now - faq.synced_at
+    skipped = f", {faq.skipped} skipped" if faq.skipped else ""
+    lines = [
+        f"{head}: FAQ v{faq.version} synced {format_age(max(age, timedelta(0)))}, "
+        f"{faq.row_count} rows{skipped}; docs + internal FAQ (FAQ never linked)"
+    ]
+    if age > STALE_AFTER:
+        lines.append(
+            f"warning: the FAQ is {age.days} days old (over {STALE_AFTER.days}); run the "
+            "sync-faq skill to refresh it. Using this copy for now."
+        )
+    return lines

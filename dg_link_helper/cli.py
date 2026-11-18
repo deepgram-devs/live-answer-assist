@@ -53,16 +53,19 @@ from dg_link_helper.engine.docs_index import (  # noqa: E402
     DOC_FETCHED,
     DOC_LINK_ONLY,
     DOC_STALE,
+    Chunk,
     DocsIndex,
     LoadedDocs,
     estimate_tokens,
     load_docs_index,
 )
+from dg_link_helper.engine.faq import FaqHintRetriever, faq_chunks, faq_hints  # noqa: E402
 from dg_link_helper.engine.guards import check_card  # noqa: E402
 from dg_link_helper.engine.llm import AnthropicLlm, LlmClient  # noqa: E402
 from dg_link_helper.engine.notes import (  # noqa: E402
     LoadedNotes,
     NoteCappedRetriever,
+    is_faq_chunk,
     load_notes,
     with_notes,
 )
@@ -77,8 +80,19 @@ from dg_link_helper.engine.stt import DEFAULT_MODEL as DEFAULT_STT_MODEL  # noqa
 from dg_link_helper.engine.stt import DeepgramStt  # noqa: E402
 from dg_link_helper.engine.toc import build_toc, toc_page_count  # noqa: E402
 from dg_link_helper.events import CardEvent, DebugEvent, TranscriptEvent  # noqa: E402
+from dg_link_helper.packages import (  # noqa: E402
+    DEFAULT_PACKAGE,
+    LoadedFaq,
+    Package,
+    PackageError,
+    available_packages,
+    default_packages_dir,
+    faq_status,
+    load_package,
+    read_faq,
+    resolve_package,
+)
 from dg_link_helper.profiles import (  # noqa: E402
-    DEFAULT_PROFILE,
     EFFORT_LEVELS,
     Profile,
     ProfileError,
@@ -162,9 +176,13 @@ def build_parser() -> argparse.ArgumentParser:
                       help="list audio input devices and exit")
     mode.add_argument("--list-profiles", action="store_true",
                       help="list available profiles and exit")
-    parser.add_argument("--profile", metavar="NAME", default=DEFAULT_PROFILE,
-                        help="role profile from profiles/<NAME>/ (audience, sources, settings; "
-                             f"default: {DEFAULT_PROFILE})")
+    mode.add_argument("--list-packages", action="store_true",
+                      help="list available knowledge packages and exit")
+    parser.add_argument("--package", metavar="NAME", default=None,
+                        help="knowledge package from packages/<NAME>/ (profile settings plus "
+                             f"internal FAQ on top of the docs; default: {DEFAULT_PACKAGE})")
+    parser.add_argument("--profile", metavar="NAME", default=None,
+                        help="alias of --package; a profile with no package runs docs only")
     parser.add_argument("--sources", metavar="PATH", type=Path, default=None,
                         help="approved sources CSV (default: the profile's sources)")
     parser.add_argument("--notes-dir", metavar="PATH", type=Path, default=None,
@@ -294,6 +312,27 @@ def apply_profile(
     return args
 
 
+def package_name(args: argparse.Namespace) -> str:
+    """The package to load: --package, else its alias --profile, else the default.
+
+    Raises SettingError if both flags are given with different names.
+    """
+    if args.package and args.profile and args.package != args.profile:
+        raise SettingError(f"--package {args.package} and --profile {args.profile} disagree; "
+                           "use one (--profile is an alias of --package)")
+    return args.package or args.profile or DEFAULT_PACKAGE
+
+
+def apply_package(
+    args: argparse.Namespace, package: Package, environ: Mapping[str, str]
+) -> argparse.Namespace:
+    """`apply_profile` for the package's profile, plus the package's FAQ file (or None)."""
+    apply_profile(args, package.profile, environ)
+    args.knowledge_package = package
+    args.faq_path = package.faq_path
+    return args
+
+
 def configure_logging(verbose: int) -> None:
     """WARNING by default; -v INFO, -vv DEBUG for dg_link_helper.* (logs go to stderr)."""
     logging.basicConfig(
@@ -344,6 +383,23 @@ def list_profiles(profiles_dir: Path) -> int:
         except ProfileError as exc:
             description = f"(invalid: {exc})"
         print(f"{name:<12}  {description}")
+    return EXIT_OK
+
+
+def list_packages(packages_dir: Path, profiles_dir: Path) -> int:
+    """Print each package with its version, description and FAQ state (no FAQ content)."""
+    names = available_packages(packages_dir)
+    if not names:
+        print(f"no packages found in {packages_dir}")
+    for name in names:
+        try:
+            package = load_package(name, packages_dir, profiles_dir)
+        except PackageError as exc:
+            print(f"{name:<12}  (invalid: {exc})")
+            continue
+        faq = "docs only" if package.faq_path is None else (
+            "docs + FAQ" if package.faq_path.is_file() else "docs + FAQ (not synced yet)")
+        print(f"{name:<12}  v{package.version}  {package.description}  [{faq}]")
     return EXIT_OK
 
 
@@ -476,20 +532,62 @@ async def load_index(
     if timeout_line:
         status(timeout_line)
     index = docs.index
+    internal: list[Chunk] = []
     if args.notes_dir is not None:
         notes = await asyncio.to_thread(load_notes, args.notes_dir)
         status(_notes_status(notes))
-        index = await asyncio.to_thread(with_notes, index, notes.chunks)
+        internal.extend(notes.chunks)
+    internal.extend(await load_faq(args, status))
+    if internal:
+        index = await asyncio.to_thread(with_notes, index, internal)
     return index
 
 
-def make_retriever(index: DocsIndex, notes: bool) -> tuple[CallSearch, Retriever]:
+async def load_faq(
+    args: argparse.Namespace, status: Callable[[str], None]
+) -> list[Chunk]:
+    """The package's internal FAQ as chunks, with its status line(s); [] if there is none.
+
+    A missing or invalid faq.json never stops the app: it runs on the docs only. The rows'
+    docs page hints are kept in `args.faq_hints`.
+    """
+    args.faq_hints = {}
+    package = getattr(args, "knowledge_package", None)
+    if package is None:
+        return []
+    faq: LoadedFaq | None = None
+    if package.faq_path is not None:
+        faq = await asyncio.to_thread(read_faq, package.faq_path)
+    for line in faq_status(package, faq):
+        status(line)
+    if faq is None or not faq.ok:
+        return []
+    args.faq_hints = faq_hints(faq.rows)  # docs pages each row is based on (see make_retriever)
+    return faq_chunks(faq.rows)
+
+
+def has_internal(args: argparse.Namespace, index: DocsIndex) -> bool:
+    """True if retrieval must cap internal chunks (notes on, or FAQ rows in the index)."""
+    return args.notes_dir is not None or any(is_faq_chunk(c) for c in index.chunks)
+
+
+def make_retriever(
+    index: DocsIndex,
+    notes: bool,
+    hints: Mapping[str, Any] | None = None,
+    allowed: Callable[[str], bool] | None = None,
+) -> tuple[CallSearch, Retriever]:
     """A per-call search over `index` and the retriever the pipeline uses.
 
-    With notes on, at most 2 retrieved chunks are notes, so docs are never crowded out.
+    With notes or an FAQ on, at most 2 retrieved chunks are internal (notes + FAQ together),
+    so docs are never crowded out. With FAQ `hints` (chunk key -> docs pages), a retrieved FAQ
+    row also brings its best-matching hinted docs chunk (pages passing `allowed` only).
     """
     search = CallSearch(index)
-    return search, (NoteCappedRetriever(search) if notes else search)
+    retriever: Retriever = NoteCappedRetriever(search) if notes else search
+    if hints:
+        retriever = FaqHintRetriever(retriever, index, hints, allowed=allowed)
+    return search, retriever
 
 
 def build_pipeline(
@@ -539,7 +637,10 @@ async def run(
         display.status("solo test mode: mic → customer channel (rep channel silent)")
     try:
         index = await load_index(args, sources, display.status)
-        search, retriever = make_retriever(index, args.notes_dir is not None)
+        search, retriever = make_retriever(
+            index, has_internal(args, index), getattr(args, "faq_hints", None),
+            allowlist.is_allowed,
+        )
         toc = build_toc(sources)  # every approved page, in the prompt-cached block
         log.info(
             "table of contents: %d pages, ~%d tokens", toc_page_count(toc), estimate_tokens(toc)
@@ -661,9 +762,13 @@ def main(argv: list[str] | None = None) -> int:
             return EXIT_ERROR
     if args.list_profiles:
         return list_profiles(default_profiles_dir())
+    if args.list_packages:
+        return list_packages(default_packages_dir(), default_profiles_dir())
     try:
-        apply_profile(args, load_profile(args.profile, default_profiles_dir()), os.environ)
-    except (ProfileError, SettingError) as exc:
+        package = resolve_package(package_name(args), default_packages_dir(),
+                                  default_profiles_dir())
+        apply_package(args, package, os.environ)
+    except (PackageError, ProfileError, SettingError) as exc:
         _error(exc, {}, False)
         return EXIT_USAGE
     if args.notes_dir is not None and not Path(args.notes_dir).is_dir():
