@@ -341,6 +341,7 @@ def test_connect_options_from_args():
     assert options["vad_events"] is True
     assert options["smart_format"] is True
     assert options["punctuate"] is True
+    assert options["mip_opt_out"] is True
 
 
 def test_build_connect_options_validates_and_supports_mono():
@@ -520,4 +521,11 @@ def test_sdk_sends_one_keyterm_query_param_per_term(monkeypatch):
     query = urllib.parse.parse_qs(urllib.parse.urlsplit(seen["url"]).query)
     assert query["keyterm"] == APPENG_TERMS
     assert query["model"] == ["nova-3"]
+    assert query["mip_opt_out"] == ["true"]
     assert "test-key" not in seen["url"]
+
+
+def test_mip_opt_out_always_on():
+    """Live customer audio is always excluded from Deepgram's Model Improvement Program."""
+    for kwargs in ({}, {"channels": 1, "model": "nova-2"}, {"keyterms": APPENG_TERMS}):
+        assert build_connect_options(sample_rate=16000, **kwargs)["mip_opt_out"] is True

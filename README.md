@@ -94,6 +94,12 @@ export ANTHROPIC_API_KEY=your-anthropic-key
 If either is missing, the tool stops with an error that names the missing variable. Keys are passed
 to the Deepgram and Anthropic clients directly and are never printed or logged.
 
+**Privacy (model training).** Every Deepgram streaming request is sent with `mip_opt_out=true`
+(always on, no flag), so call audio is excluded from Deepgram's Model Improvement Program. Deepgram's
+docs note that opting out may affect pricing: <https://dpgr.am/deepgram-mip>. Inputs sent to the
+Anthropic API aren't used for model training by default under Anthropic's commercial terms. The
+semantic search embedding model runs locally; questions never leave your Mac for embedding.
+
 Optional:
 
 | Variable | Default | Purpose |

@@ -107,6 +107,8 @@ def build_connect_options(
     `keyterms` become the ``keyterm`` option: a list, which the SDK sends as one repeated
     ``keyterm=`` query parameter per term. Keyterm prompting is Nova-3 only, so with another
     model the terms are dropped (with a warning) instead of failing the connection.
+    ``mip_opt_out`` is always set: live call audio is excluded from Deepgram's Model
+    Improvement Program (the SDK sends the bool as ``mip_opt_out=true``).
     """
     if sample_rate <= 0:
         raise ValueError("sample_rate must be positive")
@@ -129,6 +131,7 @@ def build_connect_options(
         "vad_events": True,
         "smart_format": True,
         "punctuate": True,
+        "mip_opt_out": True,
     }
     if terms:
         options["keyterm"] = terms
