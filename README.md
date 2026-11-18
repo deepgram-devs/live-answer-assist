@@ -721,7 +721,9 @@ URLs are fetched and indexed on the next start. Use `--sources PATH` to point at
 The prompts ask for safe answers, and the code enforces it:
 
 - **URL allowlist.** Any URL not exactly in the approved sources is rejected, and the card is
-  dropped.
+  dropped. In the answer text this covers scheme URLs, emails, IPs, `www.` hosts and any dotted
+  name with a real top-level domain after its first part (fixed IANA list in `engine/tlds.py`);
+  dotted code identifiers such as `agent.context.messages` are not treated as hosts.
 - **Commitment guard.** A deterministic check drops any card whose answer text promises
   pricing/discounts, roadmap/release dates, or SLAs/uptime guarantees. It fails closed: when in
   doubt, no card.

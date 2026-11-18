@@ -289,9 +289,12 @@ def test_non_host_tokens_not_treated_as_urls(say: str) -> None:
     assert find_urls(say) == []
 
 
-def test_filenames_match_fail_closed() -> None:
-    # Known, accepted false positive: filenames look host-like and drop the card.
-    assert find_urls("Send audio.wav with config.json.") == ["audio.wav", "config.json"]
+def test_filenames_match_only_when_extension_is_a_tld() -> None:
+    # T35b: a bare dotted token is a host only if its last label is a real TLD. Filenames with
+    # non-TLD extensions (wav, json) no longer drop the card; ones whose extension is also a
+    # ccTLD (py = Paraguay, md = Moldova) still match: accepted fail-closed false positive.
+    assert find_urls("Send audio.wav with config.json.") == []
+    assert find_urls("Run main.py and read notes.md.") == ["main.py", "notes.md"]
 
 
 # --- T3 retry: more commitment phrasings ------------------------------------
@@ -1333,3 +1336,125 @@ def test_probe9_widened_handoffs_pass(say: str) -> None:
 @pytest.mark.xfail(reason="fail-closed false positive: two modifiers on a hand-off", strict=False)
 def test_handoff_with_two_modifiers_false_positive() -> None:
     assert check_commitments("I can't share the discount; the sales team will follow up with details today.") == []
+
+
+# --- T35b: URL-guard precision (real TLDs, identifiers, inline code) ---------
+
+
+@pytest.mark.parametrize(
+    "say",
+    [
+        "Pass prior turns in agent.context.messages when you open the session.",
+        "Set listen.provider.language_hints to the expected languages.",
+        "Send a Configure.message to update the prompt mid-call.",
+        "The field is a.b.c in the response.",
+        "Read a.b_c from the payload.",
+        "Read results.channels.alternatives for the transcript.",
+        "Use `x.y` for that setting.",
+        "Set `metadata.model_info.name` in the request.",
+        "Read `x.data_id.io` from the payload.",
+        "Send audio.wav with config.json.",
+        "Python 3.11, v1.2.3 and e.g. a 2.5x speedup.",
+    ],
+)
+def test_dotted_identifiers_are_not_urls(allowlist: Allowlist, say: str) -> None:
+    assert find_urls(say) == []
+    assert check_card(say, [], allowlist).ok
+
+
+@pytest.mark.parametrize(
+    "say",
+    [
+        "They use Make.com for that.",
+        "Try example.io instead.",
+        "See evil.ai for details.",
+        "It's on evil.dev now.",
+        "Check evil.co.uk/x.",
+        "Check evil.de.",
+        "Use evil.app.",
+        "Ask security@deepgram.com.",
+        "See EVIL.COM/X.",
+        "See Evil.Io",
+        "See evil\u3002io",
+        "See evil\uff0eai/path",
+        "See evil\u200b.dev",
+        "See ev\u200bil.co\u200b.uk",
+        "See evil.c\u043em for details.",
+        "See evil.com.xy for details.",
+        "Connect to `api.deepgram.com`.",
+        "Use `evil_corp.com` here.",
+        "Use `evil.io` here.",
+        "See www.example.zz/x",
+        "See intranet.local:8080/x",
+        "See \u043f\u0440\u0438\u043c\u0435\u0440.\u0440\u0444",
+        "Use `my_site.evil.io` now.",
+        "Call `evil.io(x)` here.",
+        "Use `evil.io[0]` here.",
+        "Call `api.evil.io(x)` here.",
+        "Use `api.evil.io[0]` here.",
+        "Use `my_app.live.evil.io` now.",
+        "Use `x_y.app.evil.io` now.",
+        "See evil.ai.Then go",
+        "evil.io.x/p",
+        "ev​il.io​.x",
+    ],
+)
+def test_real_domains_with_any_tld_still_dropped(allowlist: Allowlist, say: str) -> None:
+    result = check_card(say, [], allowlist)
+    assert not result.ok, say
+    assert any("url in answer" in r for r in result.reasons)
+
+
+def test_tld_list_is_fixed_and_includes_reserved_names() -> None:
+    from dg_link_helper.engine.tlds import TLDS
+
+    assert {"com", "io", "ai", "dev", "uk", "de", "app", "xn--p1ai"} <= TLDS
+    assert {"example", "test", "invalid", "localhost", "local"} <= TLDS
+    assert not {"messages", "message", "context", "json", "wav", "c"} & TLDS
+
+
+# Strings the T3 regex caught and a last-label-only TLD check let through (T35b review):
+# a real TLD in ANY label after the first makes the token a host.
+@pytest.mark.parametrize(
+    "say",
+    [
+        "See evil.ai.Then call it.",
+        "evil.io.Thanks",
+        "evil.io.x",
+        "evil.io.x/path",
+        "evil.io​.x",
+        "evil.io-x",
+        "See evil.io.messages for that.",
+    ],
+)
+def test_tld_in_any_label_still_dropped(allowlist: Allowlist, say: str) -> None:
+    result = check_card(say, [], allowlist)
+    assert not result.ok, say
+    assert any("url in answer" in r for r in result.reasons)
+
+
+@pytest.mark.parametrize(
+    "say",
+    [
+        "Set `settings.audio=linear16` first.",
+        "Call `evil.io(x)` here.",
+        "Read `user.id` from the payload.",
+        "Call `client.listen.app()` to start.",
+        "Set `agent.settings.audio=linear16` first.",
+        "Call `deepgram.listen.live(options)` to start.",
+    ],
+)
+def test_code_tokens_with_tld_label_fail_closed(say: str) -> None:
+    # Accepted fail-closed false positives: a code token with a real TLD label (app, audio, live,
+    # id) is a host even in inline code followed by "(", "[" or "=" (it can't be told apart
+    # from "api.evil.io(x)").
+    assert find_urls(say)
+
+
+def test_well_known_tlds_present() -> None:
+    from dg_link_helper.engine.tlds import TLDS
+
+    assert {
+        "com", "net", "org", "io", "ai", "co", "dev", "app", "xyz", "me", "uk", "de", "fr",
+        "jp", "cn", "ru", "in", "us", "ca", "au", "info", "biz", "gov", "edu",
+    } <= TLDS

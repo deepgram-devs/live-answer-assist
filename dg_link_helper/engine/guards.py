@@ -15,20 +15,25 @@ from typing import Any
 
 from dg_link_helper.engine.sources import Allowlist
 from dg_link_helper.engine.text import sanitize_text
+from dg_link_helper.engine.tlds import TLDS
 from dg_link_helper.events import EventError, Link
 
 # Anything URL-like: scheme URLs (any scheme), mailto:, email addresses, IPv4 addresses,
-# localhost, and host-like tokens ("name.tld" with an alphabetic TLD, with or without a path).
-# Ordered so emails win over hosts.
+# localhost, and dotted tokens (with or without a path). Ordered so emails win over hosts.
+# A dotted token without a scheme is only a host if ``_is_host`` says so (real TLD etc.).
 _URL_RE = re.compile(
     r"\b[a-z][a-z0-9+.-]*://\S+"
     r"|\bmailto:\S+"
     r"|\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
     r"|\b\d{1,3}(?:\.\d{1,3}){3}\b(?:[/:?#]\S*)?"
     r"|\blocalhost\b(?:[/:?#]\S*)?"
-    r"|\b[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b(?:[/:?#]\S*)?",
+    r"|(?P<host>\b[\w-]+(?:\.[\w-]+)+\b)(?:[/:?#]\S*)?",
     re.IGNORECASE,
 )
+# Legacy generic TLDs: a dotted token containing one of these after its first label reads as a
+# domain even when more labels follow ("evil.com.xy") or it sits in inline code.
+_LEGACY_GTLDS = frozenset({"com", "net", "org", "edu", "gov", "mil", "int"})
+_CODE_SPAN_RE = re.compile(r"`[^`]*`")
 _TRAILING_PUNCT = ".,;:!?)]}>'\"`*"
 _ZERO_WIDTH_RE = re.compile("[\u00ad\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]")
 
@@ -267,17 +272,77 @@ def _normalize(text: str) -> str:
     return _ZERO_WIDTH_RE.sub("", sanitize_text(text))
 
 
+def _ascii_label(label: str) -> str:
+    """A label in its ASCII (``xn--``) form, so internationalized TLDs match the IANA list."""
+    if label.isascii():
+        return label
+    try:
+        return label.encode("idna").decode("ascii")
+    except UnicodeError:
+        return label
+
+
+def _mixed_script(label: str) -> bool:
+    """True if a label mixes ASCII letters with non-ASCII ones (look-alike domains like "cоm")."""
+    return not label.isascii() and any(ch.isascii() and ch.isalpha() for ch in label)
+
+
+def _label_heads(label: str) -> tuple[str, str]:
+    """A label and its part before the first hyphen, both in ASCII form ("io-x" -> "io")."""
+    return _ascii_label(label), _ascii_label(label.split("-", 1)[0])
+
+
+def _tld_indexes(labels: list[str]) -> list[int]:
+    """Indexes of the labels after the first one that are (or start with) a real TLD."""
+    return [
+        index for index, label in enumerate(labels[1:], start=1)
+        if any(head in TLDS for head in _label_heads(label))
+    ]
+
+
+def _is_host(host: str, in_code: bool) -> bool:
+    """True if a scheme-less dotted token is a host name rather than an identifier or number.
+
+    Fails closed: ``www.`` tokens, tokens with a legacy gTLD label (``com``, ``org``, ...) after
+    the first label, and look-alike mixed-script labels are always hosts. Otherwise a token is a
+    host if ANY label after the first is a real TLD (IANA list), so ``evil.io.x`` or a domain run
+    into the next sentence still counts, while field paths such as ``agent.context.messages``,
+    versions and most filenames don't. Inside inline code only, one exemption: an underscore in
+    the label right before EVERY TLD label, so no ``name.tld`` pair in the token can be a
+    registrable domain (``metadata.model_info.name`` passes, ``my_app.live.evil.io`` doesn't). Calls like ``client.listen.live(`` still count as hosts, since
+    they can't be told apart from ``api.evil.io(``.
+    """
+    labels = host.lower().split(".")
+    if labels[0] == "www":
+        return True
+    if any(head in _LEGACY_GTLDS for label in labels[1:] for head in _label_heads(label)):
+        return True
+    if any(_mixed_script(label) for label in labels):
+        return True
+    tld_indexes = _tld_indexes(labels)
+    if not tld_indexes:
+        return False
+    return not (in_code and all("_" in labels[index - 1] for index in tld_indexes))
+
+
 def find_urls(text: str) -> list[str]:
     """Return URL-like strings in free text (trailing punctuation stripped).
 
-    Deliberately broad: any scheme URL, mailto:, email address, IPv4, localhost or host-like
-    ``name.tld`` token. Filenames such as ``audio.wav`` also match; callers treat that as
-    fail-closed.
+    Deliberately broad: any scheme URL, mailto:, email address, IPv4, localhost or a host-like
+    token (see ``_is_host``). Filenames whose extension is also a TLD (``main.py``, ``notes.md``)
+    still match; callers treat that as fail-closed.
     """
     if not isinstance(text, str):
         return []
+    text = _normalize(text)
+    code_spans = [span.span() for span in _CODE_SPAN_RE.finditer(text)]
     urls = []
-    for match in _URL_RE.finditer(_normalize(text)):
+    for match in _URL_RE.finditer(text):
+        host = match.group("host")
+        if host is not None:
+            in_code = any(start < match.start() < end for start, end in code_spans)
+            if not _is_host(host, in_code):
+                continue
         url = match.group(0).rstrip(_TRAILING_PUNCT)
         if url:
             urls.append(url)
