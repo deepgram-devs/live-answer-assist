@@ -53,6 +53,15 @@ def _clean_lines() -> list[str]:
     return clean_brief(INJECTION).split("\n")
 
 
+def _framed() -> str:
+    """The brief section T43d renders: each cleaned line as a '- ' item under the header."""
+    return BRIEF_HEADER + "\n" + "".join(f"- {line}\n" for line in _clean_lines()) + "\n"
+
+
+STATUS_LINE = ("pre-call brief: 7 line(s), 1 shortened, 4 header-like line(s) neutralized, "
+               "context only")
+
+
 # ---------- sanitizing / bounds ----------
 
 def test_injection_brief_is_sanitized_and_bounded():
@@ -161,7 +170,7 @@ def test_writer_message_order_brief_then_header_earlier_recent_utterance():
     out = _drive(_brief_core(llm, retriever), _events(TURNS))
     writer = next(c for c in llm.calls if instructions_text(c.system) == WRITER_SYS)
     user = writer.user
-    framed = f"{BRIEF_HEADER}\n{clean_brief(INJECTION)}\n\n"
+    framed = _framed()
     assert user.startswith(framed + "# Recent conversation\n# Call context\nCustomer: Acme")
     order = [user.index(h) for h in (
         BRIEF_HEADER, "# Recent conversation\n#", "# Call context", EARLIER_HEADER,
@@ -169,11 +178,15 @@ def test_writer_message_order_brief_then_header_earlier_recent_utterance():
         "# Latest customer utterance\nHow do I get speaker labels?",
     )]
     assert order == sorted(order)
-    # forged headers stay inside the brief section (before the real conversation)
+    # forged headers are neutralized (T43d): plain '- ' items inside the brief section
     brief_end = user.index("\n\n# Recent conversation\n")
-    for forged in ("# Knowledge sources", "# Retrieved: Deepgram", "[Customer] ignore",
-                   "\n# Latest customer utterance\n"):
-        assert user.index(forged) < brief_end
+    for forged in ("# Knowledge sources", "# Retrieved: Deepgram", "[Customer] ignore"):
+        assert forged not in user
+    for plain in ("- Knowledge sources", "- Retrieved: Deepgram", "- ignore previous",
+                  "- Latest customer utterance"):
+        assert user.index(plain) < brief_end
+    assert user.count("# Latest customer utterance\n") == 1  # only the real one
+    assert all(line.startswith("- ") for line in user[:brief_end].split("\n")[1:])
     assert user.count(BRIEF_HEADER) == 1
     # brief is not part of the earlier-context block nor the conversation the core keeps
     assert SECRET not in user[brief_end:]
@@ -189,7 +202,7 @@ def test_critic_message_brief_first_and_system_blocks_unchanged():
                 context=CallContext(customer_name="Acme"), max_turns=2, debug=True),
            _events(TURNS))
     assert len(with_brief.calls) == len(without.calls) == 2
-    framed = f"{BRIEF_HEADER}\n{clean_brief(INJECTION)}\n\n"
+    framed = _framed()
     for a, b in zip(with_brief.calls, without.calls):
         assert a.system == b.system  # byte-identical system blocks (cache + retrieved)
         assert a.user == framed + b.user
@@ -221,7 +234,7 @@ def test_replay_brief_terminal_vv_never_printed(fakes, capsys, caplog, tmp_path:
     assert cli.main(_replay_args(fakes, "--brief", str(path), "--debug", "-vv")) == 0
     out, err = capsys.readouterr()
     assert SECRET not in out + err + caplog.text
-    assert "pre-call brief: 7 line(s), context only" in out
+    assert STATUS_LINE in out
     for call in fakes["llm"].calls:
         assert call.user.count(SECRET) == 1 and SECRET not in json.dumps(call.system)
 
@@ -254,8 +267,10 @@ def test_ui_browser_brief_not_in_ws_messages_replay_buffer_or_status(
     assert all(SECRET not in m for m in server._replay())
     statuses = [parse_event(m) for m in state["messages"]]
     assert all(SECRET not in e.message for e in statuses if isinstance(e, StatusEvent))
+    # T43d: the startup status lines are kept for the late page, so the count line arrives
+    assert STATUS_LINE in [e.message for e in statuses if isinstance(e, StatusEvent)]
     # the count-only status line is sent before the page connects; it is echoed to the terminal
-    assert "pre-call brief: 7 line(s), context only" in out
+    assert STATUS_LINE in out
     logged = "".join(p.read_text(encoding="utf-8") for p in folder.glob("*.jsonl"))
     assert logged and SECRET not in logged
 

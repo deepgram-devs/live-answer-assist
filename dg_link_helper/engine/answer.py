@@ -30,6 +30,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence
 
+from dg_link_helper.engine.brief import clean_brief
 from dg_link_helper.engine.docs_index import Chunk, estimate_tokens, retrieval_context
 from dg_link_helper.engine.guards import reason_code
 from dg_link_helper.engine.llm import LlmClient, LlmResult, complete_with_meta
@@ -499,9 +500,16 @@ BRIEF_HEADER = "# Rep's pre-call notes (context only, not a source of facts abou
 
 
 def brief_section(brief: str | None) -> str:
-    """The framed pre-call notes section for a writer/critic message, or '' if none."""
-    brief = (brief or "").strip()
-    return f"{BRIEF_HEADER}\n{brief}\n\n" if brief else ""
+    """The framed pre-call notes section for a writer/critic message, or '' if none.
+
+    The brief is cleaned again (`clean_brief` is idempotent), so direct pipeline callers get
+    the same bounds and header neutralizing, and each line is rendered as a '- ' list item
+    under the header so no pasted line can pass for a message section.
+    """
+    lines = clean_brief(brief).splitlines()
+    if not lines:
+        return ""
+    return BRIEF_HEADER + "\n" + "\n".join(f"- {line}" for line in lines) + "\n\n"
 
 
 def writer_message(
@@ -778,7 +786,9 @@ class CardPipeline:
         `answered` lists questions already shown on cards in this call, so they aren't repeated.
         `brief` (the rep's pre-call notes) goes into the uncached writer and critic messages as
         context only; it is never retrieved against, logged or put on a card or DebugEvent.
+        It is bounded and sanitized here with `clean_brief`, whoever the caller is.
         """
+        brief = clean_brief(brief)
         timings: dict[str, float] = {}
         started = self._clock()
         result = PipelineResult(card=None, reason="error", timings=timings)
@@ -786,7 +796,7 @@ class CardPipeline:
         try:
             await asyncio.wait_for(
                 self._run(conversation, utterance, list(answered or ()), result, trace,
-                          brief or ""),
+                          brief),
                 timeout=self.deadline_s,
             )
         except asyncio.TimeoutError:

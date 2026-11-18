@@ -447,7 +447,7 @@ def test_replay_keeps_interleaved_push_order_across_kinds() -> None:
             return await _drain(ws)
 
     got = [parse_event(m) for m in _serve(test)]
-    assert got == [e for e in events if e != StatusEvent("loading", "info")]
+    assert got == events  # startup status lines are kept too (T43d), in push order
 
 
 def test_reconnect_gets_each_buffered_message_once_then_live() -> None:

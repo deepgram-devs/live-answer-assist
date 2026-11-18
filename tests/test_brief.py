@@ -31,7 +31,8 @@ from tests.test_cli import (  # noqa: F401  (pytest fixtures)
 )
 
 BRIEF = "Customer: contact-center platform, ~5k hours/month\nEvaluating Nova-3 streaming"
-FRAMED = f"{BRIEF_HEADER}\n{BRIEF}\n\n"
+# Each brief line is rendered as a "- " list item under the header (T43d).
+FRAMED = BRIEF_HEADER + "\n" + "".join(f"- {line}\n" for line in BRIEF.split("\n")) + "\n"
 MARKERS = ("contact-center platform", "5k hours", "Evaluating Nova-3")
 DIAR = "https://developers.deepgram.com/docs/diarization"
 CONVO = "[Customer] How do I get speaker labels?"

@@ -281,9 +281,16 @@ TXT
 - **Context only.** The writer and critic see it under "Rep's pre-call notes (context only, not a
   source of facts about Deepgram)". It helps pick the relevant answer; it never counts as a source,
   so a card still needs the approved docs to back it.
+- **Never searched, never linked.** The brief is not used for docs search or retrieval, and no URL
+  in it ever becomes a card link (cards link only allowlisted docs pages).
 - **Keep it short:** at most 20 lines and 2048 bytes (UTF-8 text). Control characters are dropped
   and each line is cut at 200 characters. A missing, empty, binary or too-long brief exits with
   code 2. `--brief` and `--brief-text` can't be combined.
+- **Pasted emails are safe to use:** header-like line starts (`#`/`##` headings, `>` quote marks,
+  `[Customer]`/`[Deepgram - Rep]`-style tags, `<tag>`s) are removed, and each line is passed as a
+  plain list item, so nothing in the brief can pose as part of the conversation. The startup
+  status line counts what changed, e.g. `pre-call brief: 5 line(s), 1 shortened, 2 header-like
+  line(s) neutralized, context only`.
 - **Never logged or shown:** it doesn't appear in cards, the DEBUG panel, the redirect log, status
   lines or `-v`/`-vv` logs (only "brief: N lines"). It is sent to the Anthropic API with each
   question, like the conversation itself.

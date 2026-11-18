@@ -16,7 +16,11 @@ from collections import deque
 from dataclasses import dataclass, field, replace
 from typing import AsyncIterator, Awaitable, Callable, Iterable, Protocol, Sequence
 
-from dg_link_helper.engine.text import sanitize_text
+from dg_link_helper.engine.brief import (  # noqa: F401  (re-exported for callers)
+    BRIEF_MAX_LINE_CHARS,
+    BRIEF_MAX_LINES,
+    clean_brief,
+)
 from dg_link_helper.events import CARD_ANSWER, CardEvent, DebugEvent, TranscriptEvent
 
 log = logging.getLogger("dg_link_helper.core")
@@ -55,10 +59,6 @@ _ACK_PHRASES = frozenset({
     "that makes sense",
 })
 _TOKEN_PUNCT = ".,!;:\u2026\"'\u201c\u201d\u2018\u2019()-"
-
-# Rep's pre-call brief (T43b): context only, kept short. Longer input is cut to these bounds.
-BRIEF_MAX_LINES = 20
-BRIEF_MAX_LINE_CHARS = 200
 
 
 def ends_sentence(text: str) -> bool:
@@ -114,14 +114,6 @@ class Pipeline(Protocol):
         answered: Sequence[str] | None = None,
         brief: str | None = None,
     ) -> PipelineResultLike: ...
-
-
-def clean_brief(text: str | None) -> str:
-    """The brief as at most BRIEF_MAX_LINES non-blank lines of at most BRIEF_MAX_LINE_CHARS
-    each: control/format chars dropped, whitespace collapsed (see `sanitize_text`)."""
-    lines = (sanitize_text(line) for line in (text or "").splitlines())
-    kept = [line[:BRIEF_MAX_LINE_CHARS].rstrip() for line in lines if line]
-    return "\n".join(kept[:BRIEF_MAX_LINES])
 
 
 @dataclass(frozen=True)

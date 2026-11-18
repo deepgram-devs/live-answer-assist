@@ -45,13 +45,16 @@ from dg_link_helper.engine.answer import (  # noqa: E402
     check_min_score,
     load_prompts,
 )
-from dg_link_helper.engine.core import (  # noqa: E402
+from dg_link_helper.engine.brief import (  # noqa: E402
     BRIEF_MAX_LINES,
+    BriefEdits,
+    clean_brief_counted,
+)
+from dg_link_helper.engine.core import (  # noqa: E402
     DEFAULT_HOLD_S,
     DEFAULT_MERGE_GAP_S,
     CallContext,
     Core,
-    clean_brief,
 )
 from dg_link_helper.engine.docs_index import (  # noqa: E402
     DEFAULT_FETCH_DEADLINE_S,
@@ -587,13 +590,18 @@ def _brief_bytes(path: Path) -> bytes:
 def load_brief(args: argparse.Namespace) -> str:
     """The pre-call brief from --brief FILE or --brief-text, cleaned ('' if neither is given).
 
-    Control characters are dropped and lines collapsed (see engine.core.clean_brief).
-    BriefError (exit 2) for a missing, oversized, binary or empty brief or too many lines.
-    Error messages name the file, never the brief's content.
+    Control characters are dropped, lines collapsed and header-like prefixes removed (see
+    engine.brief.clean_brief). BriefError (exit 2) for a missing, oversized, binary or empty
+    brief or too many lines. Error messages name the file, never the brief's content.
     """
+    return load_brief_counted(args)[0]
+
+
+def load_brief_counted(args: argparse.Namespace) -> tuple[str, BriefEdits]:
+    """`load_brief` plus how many lines were shortened or neutralized (for the status line)."""
     path, text = getattr(args, "brief", None), getattr(args, "brief_text", None)
     if path is None and text is None:
-        return ""
+        return "", BriefEdits()
     source = f"brief file {path}" if path is not None else "--brief-text"
     if path is not None:
         data = _brief_bytes(Path(path))
@@ -608,10 +616,21 @@ def load_brief(args: argparse.Namespace) -> str:
     lines = [line for line in text.splitlines() if line.strip()]
     if len(lines) > BRIEF_MAX_LINES:
         raise BriefError(f"{source} has {len(lines)} lines (max {BRIEF_MAX_LINES}); keep it short")
-    brief = clean_brief(text)
+    brief, edits = clean_brief_counted(text)
     if not brief:
         raise BriefError(f"{source} is empty")
-    return brief
+    return brief, edits
+
+
+def brief_status(brief: str, edits: BriefEdits) -> str:
+    """The count-only status line for a loaded brief (never its content)."""
+    lines = brief.count("\n") + 1
+    parts = [f"{lines} line(s)"]
+    if edits.shortened:
+        parts.append(f"{edits.shortened} shortened")
+    if edits.neutralized:
+        parts.append(f"{edits.neutralized} header-like line(s) neutralized")
+    return f"pre-call brief: {', '.join(parts)}, context only"
 
 
 def check_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -945,10 +964,9 @@ async def run(
         brief = getattr(args, "brief_notes", "")
         core = Core(pipeline, observer=search.observe, debug=args.debug,
                     context=CallContext(brief=brief) if brief else None, **core_options())
-        if brief:  # only the line count: the brief itself is never logged or displayed
-            lines = brief.count("\n") + 1
-            log.info("brief: %d lines", lines)
-            display.status(f"pre-call brief: {lines} line(s), context only")
+        if brief:  # only counts: the brief itself is never logged or displayed
+            log.info("brief: %d lines", brief.count("\n") + 1)
+            display.status(brief_status(brief, getattr(args, "brief_edits", BriefEdits())))
         if args.debug:
             display.status(
                 f"debug mode: drafts shown, not approved (min score {args.min_score})"
@@ -1085,7 +1103,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{PROG}: error: notes directory not found: {args.notes_dir}", file=sys.stderr)
         return EXIT_USAGE
     try:
-        args.brief_notes = load_brief(args)
+        args.brief_notes, args.brief_edits = load_brief_counted(args)
     except BriefError as exc:
         print(f"{PROG}: error: {exc}", file=sys.stderr)
         return EXIT_USAGE

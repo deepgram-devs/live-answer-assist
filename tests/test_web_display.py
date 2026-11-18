@@ -232,7 +232,8 @@ def test_late_client_gets_replay_buffer_in_order() -> None:
     assert cards == [f"c{i}" for i in range(3, CARD_BUFFER + 3)]
     assert set(cards) <= set(debug)  # every buffered card keeps its debug panel
     assert lines == [f"line {i}" for i in range(7, TRANSCRIPT_BUFFER + 7)]
-    assert status == [StatusEvent("listening", "listening")]  # latest status only
+    # the last STATUS_BUFFER status lines (T43d), newest last
+    assert status == [StatusEvent("loading", "info"), StatusEvent("listening", "listening")]
     # original push order is kept (each card before its debug, transcript after the cards)
     kinds = [type(e).__name__ for e in got]
     assert kinds.index("TranscriptEvent") > max(i for i, k in enumerate(kinds) if k == "CardEvent")

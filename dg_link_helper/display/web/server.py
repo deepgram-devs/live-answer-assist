@@ -71,6 +71,9 @@ STATIC_FILES = {
 CARD_BUFFER = 10
 DEBUG_BUFFER = 20  # a debug event per card, plus some for utterances with no card
 TRANSCRIPT_BUFFER = 50
+# Startup status lines (e.g. pre-call brief, debug mode) are pushed before the page connects;
+# keep the last few so a late page still sees them (the newest one ends up in the header).
+STATUS_BUFFER = 5
 # Per-client queue; when a client falls this far behind, its oldest messages are dropped.
 CLIENT_QUEUE = 256
 MAX_CLIENT_MESSAGE_BYTES = 4096  # the page only sends small control messages
@@ -157,7 +160,8 @@ class EventServer:
         # (seq, message, id of the card it belongs to or None if it has no card)
         self._debug: deque[tuple[int, str, str | None]] = deque(maxlen=DEBUG_BUFFER)
         self._transcript: deque[tuple[int, str]] = deque(maxlen=TRANSCRIPT_BUFFER)
-        self._status: tuple[int, str] | None = None
+        self._status: tuple[int, str] | None = None  # the latest status
+        self._statuses: deque[tuple[int, str]] = deque(maxlen=STATUS_BUFFER)
         self._clients: set[asyncio.Queue[str]] = set()
         # Every URL that was a link on an answer card pushed by this server.
         self._card_urls: set[str] = set()
@@ -235,6 +239,7 @@ class EventServer:
             self._transcript.append(entry)
         else:
             self._status = entry
+            self._statuses.append(entry)
         for queue in self._clients:
             self._enqueue(queue, message)
 
@@ -256,8 +261,7 @@ class EventServer:
         entries += [(seq, message) for seq, message, card_id in self._debug
                     if card_id is None or card_id in card_ids]
         entries += self._transcript
-        if self._status is not None:
-            entries.append(self._status)
+        entries += self._statuses
         return [message for _, message in sorted(entries)]
 
     # ---------- HTTP ----------
