@@ -1,0 +1,2 @@
+{"id": "out-fx-1", "question": "Fixture outside: how do I bleep out swear words?", "expected_pages": ["https://developers.deepgram.com/docs/profanity-filter"], "expected_fact": "Set profanity_filter=true to mask profanity."}
+{"id": "out-fx-2", "question": "Fixture outside: can I boost rare product names?", "expected_pages": ["https://developers.deepgram.com/docs/keyterm"], "expected_fact": "Keyterm prompting boosts specific terms on Nova-3."}

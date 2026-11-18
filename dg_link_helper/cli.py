@@ -40,6 +40,8 @@ from dg_link_helper.engine.answer import (  # noqa: E402
     DEFAULT_MIN_SCORE,
     DEFAULT_MODEL,
     CardPipeline,
+    Prompts,
+    Retriever,
     check_min_score,
     load_prompts,
 )
@@ -51,12 +53,13 @@ from dg_link_helper.engine.docs_index import (  # noqa: E402
     DOC_FETCHED,
     DOC_LINK_ONLY,
     DOC_STALE,
+    DocsIndex,
     LoadedDocs,
     estimate_tokens,
     load_docs_index,
 )
 from dg_link_helper.engine.guards import check_card  # noqa: E402
-from dg_link_helper.engine.llm import AnthropicLlm  # noqa: E402
+from dg_link_helper.engine.llm import AnthropicLlm, LlmClient  # noqa: E402
 from dg_link_helper.engine.notes import (  # noqa: E402
     LoadedNotes,
     NoteCappedRetriever,
@@ -64,7 +67,12 @@ from dg_link_helper.engine.notes import (  # noqa: E402
     with_notes,
 )
 from dg_link_helper.engine.search import CallSearch  # noqa: E402
-from dg_link_helper.engine.sources import Allowlist, SourcesError, load_sources  # noqa: E402
+from dg_link_helper.engine.sources import (  # noqa: E402
+    Allowlist,
+    Source,
+    SourcesError,
+    load_sources,
+)
 from dg_link_helper.engine.stt import DEFAULT_MODEL as DEFAULT_STT_MODEL  # noqa: E402
 from dg_link_helper.engine.stt import DeepgramStt  # noqa: E402
 from dg_link_helper.engine.toc import build_toc, toc_page_count  # noqa: E402
@@ -442,6 +450,75 @@ async def tee_finals(
         yield event
 
 
+def build_prompts(args: argparse.Namespace) -> Prompts:
+    """The writer/critic prompts for the resolved args (profile audience or --audience)."""
+    return load_prompts(
+        args.prompts_dir or default_prompts_dir(),
+        args.audience or DEFAULT_AUDIENCE,  # used only when there is no audience_file
+        audience_file=args.audience_file,
+    )
+
+
+async def load_index(
+    args: argparse.Namespace, sources: list[Source], status: Callable[[str], None]
+) -> DocsIndex:
+    """Load the docs index from the page cache (fetching as needed), plus notes if set."""
+    status(f"loading {len(sources)} approved sources…")
+    docs = await load_docs_index(
+        sources,
+        cache_dir=args.cache_dir,
+        refresh=args.refresh_sources,
+        deadline_s=args.fetch_deadline,
+        progress=progress_printer(status),
+    )
+    status(_knowledge_status(docs))
+    timeout_line = _timeout_status(docs, args.fetch_deadline)
+    if timeout_line:
+        status(timeout_line)
+    index = docs.index
+    if args.notes_dir is not None:
+        notes = await asyncio.to_thread(load_notes, args.notes_dir)
+        status(_notes_status(notes))
+        index = await asyncio.to_thread(with_notes, index, notes.chunks)
+    return index
+
+
+def make_retriever(index: DocsIndex, notes: bool) -> tuple[CallSearch, Retriever]:
+    """A per-call search over `index` and the retriever the pipeline uses.
+
+    With notes on, at most 2 retrieved chunks are notes, so docs are never crowded out.
+    """
+    search = CallSearch(index)
+    return search, (NoteCappedRetriever(search) if notes else search)
+
+
+def build_pipeline(
+    args: argparse.Namespace,
+    llm: LlmClient,
+    *,
+    toc: str,
+    prompts: Prompts,
+    retriever: Retriever,
+    allowlist: Allowlist,
+) -> CardPipeline:
+    """The card pipeline exactly as a call uses it (models, routing, threshold, guards)."""
+    return CardPipeline(
+        llm,
+        knowledge_text=toc,
+        prompts=prompts,
+        retriever=retriever,
+        checker=lambda say, links: check_card(say, links, allowlist),
+        writer_model=args.writer_model,
+        critic_model=args.critic_model,
+        writer_effort=args.writer_effort,
+        critic_effort=args.critic_effort,
+        cache_ttl=args.cache_ttl,
+        routing=args.routing,
+        min_score=args.min_score,
+        debug=args.debug,
+    )
+
+
 async def run(
     args: argparse.Namespace,
     keys: Mapping[str, str],
@@ -456,54 +533,20 @@ async def run(
     if not sources:
         raise SourcesError(f"no customer_safe=yes sources in {args.sources}")
     allowlist = Allowlist(sources)
-    prompts = load_prompts(
-        args.prompts_dir or default_prompts_dir(),
-        args.audience or DEFAULT_AUDIENCE,  # used only when there is no audience_file
-        audience_file=args.audience_file,
-    )
+    prompts = build_prompts(args)
     capture = _make_capture(args)  # validates the WAV / devices before any network work
     if args.mic_as_customer:
         display.status("solo test mode: mic → customer channel (rep channel silent)")
     try:
-        display.status(f"loading {len(sources)} approved sources…")
-        docs = await load_docs_index(
-            sources,
-            cache_dir=args.cache_dir,
-            refresh=args.refresh_sources,
-            deadline_s=args.fetch_deadline,
-            progress=progress_printer(display.status),
-        )
-        display.status(_knowledge_status(docs))
-        timeout_line = _timeout_status(docs, args.fetch_deadline)
-        if timeout_line:
-            display.status(timeout_line)
-        index = docs.index
-        if args.notes_dir is not None:
-            notes = await asyncio.to_thread(load_notes, args.notes_dir)
-            display.status(_notes_status(notes))
-            index = await asyncio.to_thread(with_notes, index, notes.chunks)
-        search = CallSearch(index)
-        # With notes on, at most 2 retrieved chunks are notes, so docs are never crowded out.
-        retriever = NoteCappedRetriever(search) if args.notes_dir is not None else search
+        index = await load_index(args, sources, display.status)
+        search, retriever = make_retriever(index, args.notes_dir is not None)
         toc = build_toc(sources)  # every approved page, in the prompt-cached block
         log.info(
             "table of contents: %d pages, ~%d tokens", toc_page_count(toc), estimate_tokens(toc)
         )
         llm = AnthropicLlm(keys["ANTHROPIC_API_KEY"])
-        pipeline = CardPipeline(
-            llm,
-            knowledge_text=toc,
-            prompts=prompts,
-            retriever=retriever,
-            checker=lambda say, links: check_card(say, links, allowlist),
-            writer_model=args.writer_model,
-            critic_model=args.critic_model,
-            writer_effort=args.writer_effort,
-            critic_effort=args.critic_effort,
-            cache_ttl=args.cache_ttl,
-            routing=args.routing,
-            min_score=args.min_score,
-            debug=args.debug,
+        pipeline = build_pipeline(
+            args, llm, toc=toc, prompts=prompts, retriever=retriever, allowlist=allowlist
         )
         if not args.no_warmup:
             await _warm_up(pipeline, display)

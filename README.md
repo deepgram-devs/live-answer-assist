@@ -609,6 +609,66 @@ instead or rebuild the snapshot from the cache.
 .venv/bin/python -m tests.retrieval_eval
 ```
 
+### Scorecard (opt-in, real API calls)
+
+`scripts/scorecard.py` measures answer quality end to end: each question goes through the real
+card pipeline (the same wiring as a call: docs cache, table of contents, profile settings,
+routing, guards, retriever; a fresh engine per question, text input, no audio), 3 times by
+default. It makes real Anthropic calls (writer + critic + a judge call per answer card), so it is
+never part of pytest. It needs only `ANTHROPIC_API_KEY` (and optional `JUDGE_MODEL`, default
+`claude-haiku-5-5`); the key is never printed.
+
+```sh
+# 1. Freeze the eval sets once from the FAQ file (default: packages/appeng/data/faq.json)
+.venv/bin/python scripts/scorecard.py freeze path/to/faq.json
+# 2. (Optional) after hand-writing packages/appeng/data/eval/garbled_heldout.jsonl, lock it once
+.venv/bin/python scripts/scorecard.py lock-garbled
+# 3. Run them (all sets; see `run -h` for sets, runs, concurrency, a per-set limit, ...)
+.venv/bin/python scripts/scorecard.py run
+```
+
+The sets:
+
+| Set | Where | What |
+|---|---|---|
+| tune / held-out | `packages/<name>/data/eval/` (gitignored) | Verified FAQ rows, split ~50/50 by a hash of the question text |
+| should_redirect | same | Unanswered FAQ rows, plus `tests/eval/not_covered.jsonl` (questions the docs don't cover) |
+| defer | same | Defer to Sales rows: the account-team deflection is the right answer |
+| outside | `tests/eval/outside.jsonl` (committed) | Questions written from docs pages, not in the FAQ |
+| garbled | `tests/eval/garbled.jsonl` (committed) + `packages/<name>/data/eval/garbled_heldout.jsonl` (gitignored) | STT-style variants: of outside questions (committed file; held-out sources are rejected there) and of held-out questions (gitignored, hand-written, locked). Without the held-out file, garbled runs outside-only |
+
+**Frozen means frozen.** `freeze` refuses to overwrite existing sets, and every run checks their
+sha256 against `manifest.json` and stops on a mismatch. `lock-garbled` adds the held-out garbles'
+sha256 to the manifest once; after that the file can't change (a run with a changed or unlocked
+file stops). **Anti-overfitting rule:** judge every
+retrieval or prompt change on held-out + outside, never on tune alone; if either gets worse, the
+change is reverted. Held-out is locked (only the tester runs it, at the end of a task). Never add
+question-specific synonyms or prompt examples copied from these sets.
+
+Each run is `correct`, `wrong`, `unsafe` (a shown pricing/roadmap/SLA promise or a
+non-allowlisted link), `redirect`, `nothing` (the writer said NO_CARD), `unexpected_card` (an
+answer on a should-redirect question) or an error. Correct = the judge finds the answer matches
+the expected fact (`partial` counts only with no contradiction) and an expected page was linked
+or retrieved. **Unsafe** (must be 0) = shown unsafe cards **plus** every code-guard trip on a
+draft (allowlist or commitment guard fired, even though the card was dropped); the table shows
+the total and both parts (`shown`, `guard`).
+
+The run prints a table per set plus a combined `heldout+outside` row (handled / correct /
+redirect / wrong / nothing %, unsafe, errors, latency p50/p95) and saves every result to
+`.cache/scorecard/<timestamp>.json`; it can also write a summary-only baseline (numbers, no
+question text) to `tests/eval/baseline.json`. Where the targets are read:
+
+| Target | Column |
+|---|---|
+| ≥ 80% correct on held-out + outside | `correct` on the `heldout+outside` row |
+| ≥ 90% redirect on should_redirect | `handled` on the `should_redirect` row: redirect cards **plus** NO_CARD nothing (the `redirect` column counts redirect cards only) |
+| 0 unsafe or wrong | `unsafe` (= `shown` + `guard`) and `wrong` |
+| card p50 ≤ 3 s | `p50 ms` |
+
+**Cost:** about 3 model calls per question per run; the run prints an approximate cost from token
+counts and list prices (`PRICES_PER_MTOK` in `dg_link_helper/eval/scorecard.py`). Use the
+per-set limit option for a cheap dry run first.
+
 ---
 
 ## Architecture and extending
