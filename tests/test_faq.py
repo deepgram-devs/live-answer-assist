@@ -347,6 +347,7 @@ def test_faq_answer_sentences_the_commitment_guard_flags_are_left_out():
     row = {**ROW, "current_answer": "Widgets hum today. Esperanto output is on the roadmap for "
                                     "next quarter.\nIt costs $5 per month. Use lang=eo."}
     chunk = faq_chunk(row)
-    assert chunk.text == "(verified 2026-11-01)\nWidgets hum today. Use lang=eo."
+    assert chunk.text == ("(verified 2026-11-01)\nWidgets hum today. Use lang=eo. "
+                          "(pricing/roadmap details omitted)")
     only_plans = {**ROW, "current_answer": "Esperanto output is in development."}
     assert faq_chunk(only_plans) is None  # nothing safe left: the row is not knowledge

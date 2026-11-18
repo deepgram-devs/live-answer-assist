@@ -419,16 +419,17 @@ def test_make_semantic_off_and_missing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli.importlib.util, "find_spec",
                         lambda name: None if name == "fastembed" else object())
     assert cli.make_semantic(_args(), lines.append) is None
-    assert len(lines) == 1 and "fastembed not installed" in lines[0]
-    assert "keyword search only" in lines[0]
+    assert lines == ["semantic search off: install with pip install -e '.[semantic]' "
+                     "(keyword search only)"]
 
 
 def test_make_semantic_uses_cache_dirs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(cli.importlib.util, "find_spec", lambda name: object())
     seen: list[Path] = []
 
-    def fake_fastembedder(cache_dir: Path) -> FakeEmbedder:
+    def fake_fastembedder(cache_dir: Path, **kw: Any) -> FakeEmbedder:
         seen.append(cache_dir)
+        assert kw == {"threads": cli.EMBED_THREADS}
         return FakeEmbedder()
 
     monkeypatch.setattr(cli, "FastEmbedder", fake_fastembedder)
@@ -452,8 +453,10 @@ def test_prepare_semantic_status_lines() -> None:
     lines: list[str] = []
     ok = asyncio.run(cli.prepare_semantic(SemanticSearch(FakeEmbedder), DocsIndex(CHUNKS),
                                           lines.append))
-    assert ok and len(lines) == 1 and lines[0].startswith("semantic search ready in ")
-    assert "4 chunks, 4 embedded" in lines[0]
+    assert ok and len(lines) == 2 and lines[1].startswith("semantic search ready in ")
+    assert lines[1].endswith("(4 docs chunks, 4 newly embedded)")
+    assert lines[0] == ("semantic search loading in background (4 chunks to embed, first run "
+                        "takes a few minutes; keyword search until then)")
     lines.clear()
     broken = SemanticSearch(lambda: (_ for _ in ()).throw(RuntimeError("x")))
     assert asyncio.run(cli.prepare_semantic(broken, DocsIndex(CHUNKS), lines.append)) is False
@@ -499,7 +502,7 @@ def test_profile_semantic_must_be_bool() -> None:
 
 def test_replay_with_semantic_and_fake_model(cli_replay, monkeypatch, capsys) -> None:
     monkeypatch.setattr(cli.importlib.util, "find_spec", lambda name: object())
-    monkeypatch.setattr(cli, "FastEmbedder", lambda cache_dir: FakeEmbedder())
+    monkeypatch.setattr(cli, "FastEmbedder", lambda cache_dir, **kw: FakeEmbedder())
 
     async def settle() -> None:
         await asyncio.sleep(0.2)
@@ -557,7 +560,7 @@ def test_real_model_paraphrase_and_latency() -> None:
     from dg_link_helper.engine.semantic import FastEmbedder
 
     models = os.environ.get("DG_SEMANTIC_MODELS_DIR") or REPO / ".cache" / "models"
-    embedder = FastEmbedder(Path(models))
+    embedder = FastEmbedder(Path(models), threads=cli.EMBED_THREADS)  # as the app runs it
     semantic = SemanticSearch(lambda: embedder)
     assert semantic.load()
     index = DocsIndex(CHUNKS)

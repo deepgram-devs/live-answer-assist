@@ -139,14 +139,21 @@ def test_unchanged_docs_are_not_swapped(tmp_path: Path) -> None:
     assert lines[-1] == "docs refreshed: 2 pages (no changes, 0 failed)"
 
 
-def test_real_fetch_failure_counts_as_done(tmp_path: Path) -> None:
+def test_mostly_failed_refresh_keeps_the_cache_age(tmp_path: Path) -> None:
+    # T40: 1 of 2 pages fetched (< 80%): the changed page is swapped in, but the cache age
+    # isn't reset, so the next start tries again.
     index = _seed(tmp_path)
+    seeded_at = DocsCache(tmp_path).refreshed_at()
     clock = _later(10)
     fetch = FakeFetch({DIAR: "# Diarization\n\nChanged.\n", REDACT: None})  # a 503
     outcome, swapped, lines = _refresh(tmp_path, index, fetch, clock)
-    assert lines[-1] == "docs refreshed: 1 pages (1 changed, 1 failed)"
+    assert lines[-1] == ("docs refreshed: 1 pages (1 changed, 1 failed); too many pages "
+                         "failed, retried next start")
     assert "redact=pci" in _texts(swapped[0])  # the failed page keeps its cached copy
-    assert DocsCache(tmp_path).refreshed_at() == clock()  # complete: the age is reset
+    assert not (tmp_path / "docs-v1" / MANIFEST_FILE).exists()
+    # no manifest: the age is the oldest (failed, not rewritten) page's, still stale
+    assert DocsCache(tmp_path).refreshed_at() == pytest.approx(seeded_at, abs=60)
+    assert clock() - DocsCache(tmp_path).refreshed_at() > 7 * DAY_S
 
 
 # ---------- failures and the deadline ----------

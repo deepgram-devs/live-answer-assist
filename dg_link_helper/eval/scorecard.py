@@ -183,6 +183,10 @@ class MeteredLlm:
         return result
 
 
+class SemanticUnavailableError(RuntimeError):
+    """`--semantic` was requested but the embedding model could not be used."""
+
+
 # ---------- judge ----------
 
 class JudgeError(ValueError):
@@ -709,7 +713,7 @@ def print_report(report: dict[str, Any], out: Any = sys.stdout) -> None:
     print(format_table(report["sets"]), file=out)
     faq = meta.get("package_faq") or {}
     print(f"package {meta.get('package')} | FAQ {faq.get('version') or 'none'} | "
-          f"runs/question {meta.get('runs')} | "
+          f"runs/question {meta.get('runs')} | retrieval {meta.get('retrieval') or '-'} | "
           f"min_score {meta.get('min_score')} | git {meta.get('git', {}).get('commit')}"
           f"{' (dirty)' if meta.get('git', {}).get('dirty') else ''}", file=out)
     cost = meta["cost"]
@@ -878,6 +882,9 @@ async def _run_async(
     index = await cli.load_index(settings, sources, lambda msg: print(msg, file=sys.stderr))
     semantic = cli.make_semantic(settings, lambda msg: print(msg, file=sys.stderr))
     ready = await cli.prepare_semantic(semantic, index, lambda msg: print(msg, file=sys.stderr))
+    if getattr(args, "semantic", None) is True and not ready:
+        # An explicit --semantic run must not silently measure keyword search instead.
+        raise SemanticUnavailableError("--semantic: semantic search could not start (see above)")
     meta["retrieval"] = "hybrid" if ready else "bm25"
     llm = AnthropicLlm(api_key)
     harness = Harness(settings, llm, index=index, toc=build_toc(sources), prompts=prompts,
@@ -953,6 +960,9 @@ def cmd_run(args: argparse.Namespace, environ: Mapping[str, str] = os.environ) -
     except KeyboardInterrupt:
         state.interrupted = True
         code = EXIT_INTERRUPTED
+    except SemanticUnavailableError as exc:
+        _err(str(exc))
+        return EXIT_USAGE
     except Exception as exc:
         detail = " ".join(str(exc).replace(api_key, "***").split()) or type(exc).__name__
         _err(detail)

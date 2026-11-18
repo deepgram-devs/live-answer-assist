@@ -20,7 +20,7 @@
   is embedded on interim transcripts too (debounced like the BM25 narrowing, plus every
   segment final), so the final search usually reuses a cached vector. If the semantic index for
   the current docs index isn't ready (model still loading) or semantic search failed, the
-  search is BM25 only.
+  search is BM25 only, and interim queries aren't embedded (no work competing with the build).
 
 - Index swap: `swap_index` replaces the index mid-call (background docs refresh). Every method
   reads `self.index` once and uses that object throughout, so a search sees the old or the new
@@ -172,8 +172,8 @@ class CallSearch:
         else:
             self._interim = text
         self._maybe_narrow()
-        if event.is_final and self.semantic is not None:
-            self.semantic.prefetch(self._growing_text())  # cached for the final search
+        if event.is_final:
+            self._prefetch(self._growing_text())  # cached for the final search
 
     def _growing_text(self) -> str:
         """The current utterance so far, capped to its last `max_interim_words` words."""
@@ -199,8 +199,13 @@ class CallSearch:
         self._candidates = {i: value / best for i, value in ranked} if best > 0 else {}
         self._candidates_index = index
         self.interim_searches += 1
-        if self.semantic is not None:
-            self.semantic.prefetch(text)
+        self._prefetch(text)
+
+    def _prefetch(self, text: str) -> None:
+        """Embed interim `text` for the final search, once the current index is embedded."""
+        semantic = self.semantic
+        if semantic is not None and semantic.ready_for(self.index) is not None:
+            semantic.prefetch(text)
 
     def _finish_customer(self, text: str) -> None:
         """Freeze the utterance's candidates for its final search; reset interim state."""

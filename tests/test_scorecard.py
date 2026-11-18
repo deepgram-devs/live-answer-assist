@@ -918,3 +918,32 @@ def test_print_report_shows_package_faq_version():
     out = io.StringIO()
     sc.print_report(report, out)
     assert "package appeng | FAQ 2026-11-10-feedbeef |" in out.getvalue()
+
+
+# ---------- T40: explicit --semantic must not silently run keyword-only ----------
+
+def test_explicit_semantic_that_cannot_start_exits_2(frozen: Path, monkeypatch, capsys,
+                                                     tmp_path: Path):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-not-real")
+
+    async def fake_load_index(settings, sources, status):
+        return DocsIndex([Chunk(url=DIAR, title="d", text="diarization")])
+
+    monkeypatch.setattr(cli, "load_index", fake_load_index)
+    monkeypatch.setattr(cli, "make_semantic", lambda settings, status: None)  # not installed
+    saved: list[Path] = []
+    monkeypatch.setattr(sc, "save_json", lambda path, data: saved.append(path))
+    code = sc.main(["run", "--eval-dir", str(frozen), "--sets", "tune", "--semantic",
+                    "--out-dir", str(tmp_path / "o"), "--cache-dir", str(tmp_path)])
+    assert code == sc.EXIT_USAGE
+    assert "--semantic: semantic search could not start" in capsys.readouterr().err
+    assert saved == []  # no report for a run that never started
+
+
+def test_print_report_shows_retrieval():
+    state = sc.RunState(results=[_result("tune", "correct", True)])
+    report = sc.build_report(state, sc.ALL_SETS, {"package": "appeng", "runs": 1,
+                                                  "retrieval": "hybrid"})
+    out = io.StringIO()
+    sc.print_report(report, out)
+    assert "| retrieval hybrid |" in out.getvalue()

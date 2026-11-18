@@ -69,6 +69,7 @@ from dg_link_helper.engine.notes import (  # noqa: E402
     LoadedNotes,
     NoteCappedRetriever,
     is_faq_chunk,
+    is_internal_chunk,
     load_notes,
     with_notes,
 )
@@ -122,9 +123,13 @@ REDIRECTS_DIR = Path(".cache") / "redirects"
 MODELS_DIR = Path(".cache") / "models"
 EMBEDDINGS_DIR = Path(".cache") / "embeddings"
 # Hybrid BM25 + embedding search by default? (--semantic/--no-semantic and the profile setting
-# `semantic` win.) Off until the scorecard shows held-out + outside improve (T39).
-DEFAULT_SEMANTIC = False
+# `semantic` win.) On since T40: the T39 scorecard improved held-out + outside. Without the
+# `semantic` extra installed it is one status line and keyword search, never an error.
+DEFAULT_SEMANTIC = True
 SEMANTIC_INSTALL_HINT = "pip install -e '.[semantic]'"
+# ONNX threads for the embedding model: half the cores, so a first-run build (minutes of
+# embedding during a call) leaves CPU for audio, STT and the UI.
+EMBED_THREADS = max(1, (os.cpu_count() or 2) // 2)
 EXIT_OK, EXIT_ERROR, EXIT_USAGE = 0, 1, 2
 # Docs fetch progress: first line after this many seconds, then at most this often.
 PROGRESS_FIRST_S = 2.0
@@ -254,7 +259,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--semantic", action=argparse.BooleanOptionalAction, default=None,
                         help="hybrid docs search: keywords + a local embedding model (needs "
                              f"the semantic extra: {SEMANTIC_INSTALL_HINT}); default: profile "
-                             f"setting semantic, else {'on' if DEFAULT_SEMANTIC else 'off'}")
+                             f"setting semantic, else {'on' if DEFAULT_SEMANTIC else 'off'} "
+                             "(keyword search only if the extra isn't installed)")
     parser.add_argument("--min-score", metavar="N", default=None,
                         help="critic score a card needs, 1-10 (default: env MIN_CRITIC_SCORE, "
                              f"else profile setting, else {DEFAULT_MIN_SCORE})")
@@ -445,7 +451,7 @@ def _knowledge_status(docs: LoadedDocs) -> str:
     return (
         f"knowledge ready in {docs.elapsed_s:.1f}s "
         f"({cached} cached, {fetched} fetched, {failed} failed, {link_only} link-only; "
-        f"{len(docs.index)} chunks)"
+        f"{len(docs.index)} docs chunks)"
     )
 
 
@@ -682,18 +688,26 @@ def make_semantic(
     """The run's semantic search (model not loaded yet), or None if off or not installed.
 
     Model files go to MODELS_DIR only; chunk vectors are cached per package in EMBEDDINGS_DIR.
+    The model runs on `EMBED_THREADS` ONNX threads (builds and queries).
     """
     if not getattr(args, "semantic", False):
         return None
     if importlib.util.find_spec("fastembed") is None:
-        status(f"semantic search unavailable (fastembed not installed: {SEMANTIC_INSTALL_HINT}"
-               "); keyword search only")
+        status(f"semantic search off: install with {SEMANTIC_INSTALL_HINT} (keyword search only)")
         return None
     models_dir = Path(getattr(args, "models_dir", MODELS_DIR))
     package = getattr(args, "knowledge_package", None)
     store = EmbeddingStore(Path(getattr(args, "embeddings_dir", EMBEDDINGS_DIR)),
                            package.name if package is not None else "default")
-    return SemanticSearch(lambda: FastEmbedder(models_dir), store=store)
+    threads = EMBED_THREADS
+    return SemanticSearch(lambda: FastEmbedder(models_dir, threads=threads), store=store)
+
+
+def _chunk_counts(index: DocsIndex) -> str:
+    """`N docs chunks`, or `N docs + M FAQ/notes chunks` (what the semantic index covers)."""
+    internal = sum(1 for chunk in index.chunks if is_internal_chunk(chunk))
+    docs = len(index.chunks) - internal
+    return f"{docs} docs + {internal} FAQ/notes chunks" if internal else f"{docs} docs chunks"
 
 
 async def prepare_semantic(
@@ -707,17 +721,29 @@ async def prepare_semantic(
     if semantic is None:
         return False
     started = time.monotonic()
-    ready = await run_in_daemon_thread(semantic.load) and (
-        await run_in_daemon_thread(semantic.build, index) is not None
-    )
+    ready = await run_in_daemon_thread(semantic.load)
+    if ready:
+        missing = await run_in_daemon_thread(semantic.missing_count, index)
+        if missing:
+            status(_loading_status(missing, len(index.chunks)))
+        ready = await run_in_daemon_thread(semantic.build, index) is not None
     if not ready:
         if semantic.error:
             status(f"semantic search off: {semantic.error}; keyword search only")
         return False
     built = semantic.last_build
     status(f"semantic search ready in {time.monotonic() - started:.1f}s "
-           f"({int(built.get('chunks', 0))} chunks, {int(built.get('embedded', 0))} embedded)")
+           f"({_chunk_counts(index)}, {int(built.get('embedded', 0))} newly embedded)")
     return True
+
+
+def _loading_status(missing: int, total: int) -> str:
+    """The line shown when a build has chunks to embed (all of them = first run)."""
+    if missing >= total:
+        work = f"{missing} chunks to embed, first run takes a few minutes"
+    else:
+        work = f"{missing} of {total} chunks to embed"
+    return f"semantic search loading in background ({work}; keyword search until then)"
 
 
 def semantic_swapper(

@@ -72,11 +72,17 @@ def test_normal_startup_never_writes_a_manifest(tmp_path: Path) -> None:
 
 def test_refresh_load_writes_manifest_with_counts(tmp_path: Path) -> None:
     asyncio.run(load_docs_index(SOURCES, cache_dir=tmp_path, refresh=True,
-                                fetch=_fetch({DIAR: V1[DIAR], REDACT: None}),
-                                clock=lambda: 1234.5))
+                                fetch=_fetch(V1), clock=lambda: 1234.5))
     entry = json.loads((tmp_path / "docs-v1" / MANIFEST_FILE).read_text())
     assert entry["refreshed_at"] == 1234.5 and entry["pages"] == 2
-    assert entry["statuses"].get("fetched") == 1 and sum(entry["statuses"].values()) == 2
+    assert entry["statuses"].get("fetched") == 2 and sum(entry["statuses"].values()) == 2
+
+
+def test_refresh_load_with_half_the_pages_failed_writes_no_manifest(tmp_path: Path) -> None:
+    asyncio.run(load_docs_index(SOURCES, cache_dir=tmp_path, refresh=True,
+                                fetch=_fetch({DIAR: V1[DIAR], REDACT: None}),
+                                clock=lambda: 1234.5))
+    assert not (tmp_path / "docs-v1" / MANIFEST_FILE).exists()  # 1/2 < 80%
 
 
 @pytest.mark.parametrize("content", ["not json", "{}", '{"refreshed_at": "soon"}',

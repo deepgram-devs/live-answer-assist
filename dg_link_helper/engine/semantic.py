@@ -14,7 +14,9 @@ chunk near the top of either list rises, and neither list's raw scores need cali
 - Chunk vectors are cached on disk per package (`EmbeddingStore`), keyed by a hash of the model
   name and the chunk's embedded text, so a docs refresh re-embeds only changed chunks. The cache
   holds vectors of internal FAQ/notes chunks too: it is local (`.cache/`, gitignored, 0600) and
-  stores only hashes and vectors, never text.
+  stores only hashes and vectors, never text. A long first build saves its progress every
+  `SAVE_EVERY_S` seconds (and when closed), so a short first run keeps what it embedded and the
+  next run embeds only the rest.
 - Query vectors are cached by text (LRU), so the embedding computed for an interim transcript is
   reused by the final search of the same words.
 
@@ -52,6 +54,8 @@ QUERY_CACHE_SIZE = 32
 # Ready semantic indexes kept (the current one and the one before a docs refresh swap).
 KEEP_INDEXES = 2
 QUERY_TIMINGS_KEPT = 500
+# A running build writes the vectors embedded so far to the store at most this often.
+SAVE_EVERY_S = 30.0
 STORE_MAGIC = b"DGEMB1\n"
 
 
@@ -290,8 +294,43 @@ class SemanticSearch:
             return False
         return True
 
+    def _load_store(self, model: str) -> None:
+        """Read the on-disk vectors once (caller holds the lock)."""
+        if not self._store_loaded and self.store is not None:
+            self._vectors.update(self.store.load(model))
+        self._store_loaded = True
+
+    def _save(self, model: str, keys: Sequence[str]) -> None:
+        """Write the vectors of `keys` embedded so far (caller holds the lock)."""
+        if self.store is None:
+            return
+        done = {k: self._vectors[k] for k in dict.fromkeys(keys) if k in self._vectors}
+        if done:
+            self.store.save(model, done)
+
+    def missing_count(self, index: DocsIndex) -> int:
+        """How many of `index`'s chunks `build` still has to embed (0 if off or not loaded).
+
+        Reads the on-disk cache once (slow on the first call: run it in a background thread).
+        """
+        if self.embedder is None or not self.enabled or self.ready_for(index) is not None:
+            return 0
+        model = self.embedder.model
+        with self._lock:
+            try:
+                self._load_store(model)
+            except Exception as exc:
+                self._fail("reading the embedding cache failed", exc)
+                return 0
+            keys = {content_key(model, chunk_embed_text(c)) for c in index.chunks}
+            return sum(1 for k in keys if k not in self._vectors)
+
     def build(self, index: DocsIndex) -> SemanticIndex | None:
-        """Embed `index`'s chunks (cached ones are reused) and make it searchable."""
+        """Embed `index`'s chunks (cached ones are reused) and make it searchable.
+
+        Progress is saved to the store every `SAVE_EVERY_S` seconds and when the build is
+        closed early, so the next build embeds only what is still missing.
+        """
         if self.embedder is None or not self.enabled:
             return None
         found = self.ready_for(index)
@@ -300,15 +339,17 @@ class SemanticSearch:
         started = self._clock()
         model = self.embedder.model
         with self._lock:
+            keys: list[str] = []
             try:
-                if not self._store_loaded and self.store is not None:
-                    self._vectors.update(self.store.load(model))
-                self._store_loaded = True
+                self._load_store(model)
                 texts = [chunk_embed_text(c) for c in index.chunks]
                 keys = [content_key(model, t) for t in texts]
                 missing = list({k: t for k, t in zip(keys, texts) if k not in self._vectors}.items())
+                last_save, unsaved = started, False
                 for start in range(0, len(missing), EMBED_BATCH):
                     if self._closed:
+                        if unsaved:
+                            self._save(model, keys)  # keep the partial work for next time
                         return None
                     batch = missing[start:start + EMBED_BATCH]
                     vectors = self.embedder.embed_documents([t for _, t in batch])
@@ -316,11 +357,17 @@ class SemanticSearch:
                         raise ValueError("embedder returned the wrong number of vectors")
                     for (key, _), vector in zip(batch, vectors):
                         self._vectors[key] = _normalized(vector)
+                    unsaved = True
+                    if self._clock() - last_save >= SAVE_EVERY_S:
+                        self._save(model, keys)
+                        last_save, unsaved = self._clock(), False
                 semantic = SemanticIndex(index, [self._vectors[k] for k in keys])
                 if missing and self.store is not None:
                     self.store.save(model, {k: self._vectors[k] for k in dict.fromkeys(keys)})
             except Exception as exc:
                 self._fail("embedding the docs failed", exc)
+                if keys:
+                    self._save(model, keys)  # vectors embedded before the error are good
                 return None
             self._ready = [*self._ready[-(KEEP_INDEXES - 1):], semantic]  # one assignment
         self.last_build = {"chunks": float(len(keys)), "embedded": float(len(missing)),

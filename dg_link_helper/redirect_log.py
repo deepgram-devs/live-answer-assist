@@ -34,11 +34,12 @@ DIR_MODE, FILE_MODE = 0o700, 0o600
 FILE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\.jsonl$")
 UNKNOWN_REASON = "unknown (run with --debug)"
 _CODE_RE = re.compile(r"[a-z0-9_]+")
-# URL-like tokens: schemes, www., emails and bare domains (e.g. evil.example.com/path).
+# URL-like tokens: schemes, www., emails and bare domains (e.g. evil.example.com/path). A token
+# never ends in sentence punctuation or a closing parenthesis, so "(see x.com/a)." keeps ")."
 _URL_RE = re.compile(
-    r"(?:[a-z][a-z0-9+.-]*://|www\.)\S+"
+    r"(?:[a-z][a-z0-9+.-]*://|www\.)\S*[^\s).,;:!?]"
     r"|[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
-    r"|\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b(?:[/?#]\S*)?",
+    r"|\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b(?:[/?#](?:\S*[^\s).,;:!?])?)?",
     re.IGNORECASE,
 )
 LINK_PLACEHOLDER = "[link]"

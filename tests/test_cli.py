@@ -304,7 +304,7 @@ def test_replay_end_to_end_prints_one_card(fakes, capsys):
     assert "confidence 0.9" in out
     assert re.search(r"loading \d+ approved sources…", out)
     assert "knowledge ready in 0.0s (" in out
-    assert "cached, 0 fetched, 0 failed, 0 link-only; 1 chunks)" in out
+    assert "cached, 0 fetched, 0 failed, 0 link-only; 1 docs chunks)" in out
     assert out.rstrip().endswith("replay finished")
     # wiring
     stt = FakeStt.instances[0]

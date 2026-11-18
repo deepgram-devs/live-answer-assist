@@ -50,6 +50,8 @@ DEFAULT_MAX_HINT_CHUNKS = 2
 HINT_QUERY_CHARS = 800
 # Sentence boundaries for dropping FAQ sentences the commitment guard would flag.
 _SENTENCE_RE = re.compile(r"(?<=[.!?])\s+|\n+")
+# Appended when sentences were dropped, so the writer knows the row said more (and redirects).
+OMITTED_MARKER = "(pricing/roadmap details omitted)"
 
 
 def _text(value: Any) -> str:
@@ -74,11 +76,14 @@ def strip_commitments(text: str) -> str:
     """The text without the sentences the commitment guard flags (pricing, roadmap, SLA).
 
     FAQ answers sometimes mention plans, dates or prices; those must never reach a card, so
-    the writer never sees them (the guard would drop such a card anyway).
+    the writer never sees them (the guard would drop such a card anyway). If a sentence was
+    dropped and some text is left, OMITTED_MARKER is appended; if nothing is left, "".
     """
-    kept = [part for part in _SENTENCE_RE.split(text) if part.strip()
-            and not check_commitments(part)]
-    return " ".join(part.strip() for part in kept)
+    parts = [part.strip() for part in _SENTENCE_RE.split(text) if part.strip()]
+    kept = [part for part in parts if not check_commitments(part)]
+    if kept and len(kept) < len(parts):
+        kept.append(OMITTED_MARKER)
+    return " ".join(kept)
 
 
 def faq_chunk(row: Mapping[str, Any]) -> Chunk | None:

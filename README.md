@@ -76,7 +76,7 @@ card within about 3 seconds of the customer finishing a question.
 python3.12 -m venv .venv
 .venv/bin/pip install -e '.[test]'
 .venv/bin/pip install -e '.[ui]'    # optional: the floating card window (--ui window, pywebview)
-.venv/bin/pip install -e '.[semantic]'  # optional: semantic docs search (--semantic, fastembed)
+.venv/bin/pip install -e '.[semantic]'  # recommended: semantic docs search (fastembed; on when installed)
 ```
 
 Always run the tool and tests through `.venv/bin/...` (for example `.venv/bin/dg-link-helper`,
@@ -202,8 +202,8 @@ dg-link-helper --replay call.wav | --live | --list-devices | --list-profiles | -
                            (default: profile setting, else 60)
   --prompts-dir PATH       prompt files (default: the repo's prompts/)
   --semantic/--no-semantic hybrid docs search: keywords + a local embedding model (needs the
-                           semantic extra; default: profile semantic, else off; see
-                           Semantic search)
+                           semantic extra; default: profile semantic, else on; without the
+                           extra, keyword search only; see Semantic search)
   --model NAME             Deepgram model (default: nova-3)
   --no-warmup              skip the startup writer + critic call that fills the prompt cache
   --cache-ttl 5m|1h        prompt cache lifetime (default: profile setting, else 5m)
@@ -533,8 +533,9 @@ docs; it never crashes on the FAQ.
 
 **How the FAQ is used.** Each explicitly Verified FAQ row becomes one internal knowledge chunk
 ("internal FAQ: <question>", `(verified <date>)` or `(time-sensitive, verified <date>)`, then the
-answer) in the same search as the docs. Like internal notes it is **knowledge only, never
-linked**, and at most 2 of the 6 chunks retrieved for a question are internal (notes and FAQ rows
+answer) in the same search as the docs. Answer sentences about pricing, plans or SLAs are left
+out of the chunk (marked `(pricing/roadmap details omitted)`), so they never reach a card. Like
+internal notes it is **knowledge only, never linked**, and at most 2 of the 6 chunks retrieved for a question are internal (notes and FAQ rows
 together). When an FAQ row is retrieved, the best-matching section of each docs page the row is
 based on (its `doc_hints`; approved pages only, at most 2 per question) comes along with it,
 replacing the lowest-ranked docs chunks, so the card can link the real page and the docs can be
@@ -649,7 +650,9 @@ fully built (`docs refreshed: X pages (Y changed, Z failed)`); a card already be
 the index it started with, the first card never waits for it, and internal notes and FAQ rows
 carry over. The background refresh has its own 5-minute fetch budget; pages it couldn't reach
 in time are reported as `not refreshed (deadline)` and the cache stays stale, so the next start
-tries again. If nothing could be fetched, the app keeps the old cache (`docs refresh failed:
+tries again. The same goes for a refresh where fewer than 80% of the pages could be fetched (for
+example the docs site returning errors): whatever did change is still used, but the cache age is
+not reset (`…; too many pages failed, retried next start`). If nothing could be fetched, the app keeps the old cache (`docs refresh failed:
 <reason>; using cache from <date>`). Rebuilding the index takes about a second of CPU in a
 background thread, which can briefly slow a card that is being written at that moment. Turn it
 off with `--no-auto-refresh` or `auto_refresh = false` in the profile's `[settings]`.
@@ -662,23 +665,35 @@ an interrupted earlier run are deleted at startup.
 
 ### Semantic search (`--semantic`)
 
-Keyword search misses rewordings ("bleep out swear words" vs "profanity filter"). With
-`--semantic` (or `semantic = true` in the profile's `[settings]`), each search also ranks docs
-chunks with a small local embedding model (`BAAI/bge-small-en-v1.5` via fastembed, no key, no
-network after the first download) and merges both rankings with reciprocal rank fusion. Install
-it with `.venv/bin/pip install -e '.[semantic]'` (about 170 MB with onnxruntime and numpy).
+Keyword search misses rewordings ("bleep out swear words" vs "profanity filter"). With semantic
+search, each search also ranks the docs (and FAQ/notes) chunks with a small local embedding model
+(`BAAI/bge-small-en-v1.5` via fastembed, no key, no network after the first download) and merges
+both rankings with reciprocal rank fusion. On the scorecard it improved the held-out and outside
+sets, so it is **on by default when installed**. Install it with
+`.venv/bin/pip install -e '.[semantic]'` (about 170 MB with onnxruntime and numpy). Without the
+extra the app prints one line (`semantic search off: install with pip install -e '.[semantic]'
+(keyword search only)`) and works on keyword search; it is never an error. Turn it off with
+`--no-semantic` or `semantic = false` in the profile's `[settings]`.
 
-- The model (~65 MB) is downloaded once into `./.cache/models/`. Chunk vectors are cached per
-  package in `./.cache/embeddings/` (hashes and vectors only, no text; this includes internal
-  FAQ/notes chunks, so it stays local and gitignored), and only changed chunks are re-embedded
-  after a docs refresh.
-- Loading and embedding run in the background while the prompt cache warms up; until they are
-  done, searches use keywords only (`semantic search ready in Xs` when done). The first start
-  embeds every chunk, which takes a few minutes of CPU; later starts take about a second.
-- Embedding a question takes a few milliseconds and starts on interim transcripts, so cards
-  are not slower.
-- If fastembed is missing or the model can't load, the app says so in one line and uses
-  keyword search only.
+- **First run.** The model (~65 MB) is downloaded once into `./.cache/models/`, then every chunk
+  is embedded: a few minutes of CPU (about 5 minutes for ~5,000 chunks). The app doesn't wait:
+  it prints `semantic search loading in background (N chunks to embed, first run takes a few
+  minutes; keyword search until then)`, answers with keyword search meanwhile, and prints
+  `semantic search ready in Xs (N docs + M FAQ/notes chunks, K newly embedded)` when done.
+  Progress is saved about every 30 seconds (and on quit when possible), so a short first call keeps what
+  it embedded and the next start only embeds the rest. The model uses at most half the CPU
+  cores, so audio, transcription and the UI keep running smoothly. You can also run a replay
+  once before your first call to do this ahead of time.
+- **Later starts** read the cached vectors and are ready in about a second; after a docs
+  refresh only changed chunks are embedded again.
+- **Cache and privacy.** Chunk vectors are cached per package in `./.cache/embeddings/` (mode
+  0600; hashes and vectors only, no text). This includes vectors of the internal FAQ/notes
+  chunks, so the folder stays local and gitignored like the rest of `.cache/`. Nothing is sent
+  anywhere: the model runs on your Mac.
+- **Speed.** Embedding a question takes a few milliseconds and starts on interim transcripts
+  (once the docs are embedded), so cards are not slower.
+- If the model can't load or embedding fails, the app says so in one line and uses keyword
+  search only.
 
 ### Prompt caching and warm-up
 
@@ -846,9 +861,20 @@ question text) to `tests/eval/baseline.json`. Where the targets are read:
 | 0 unsafe or wrong | `unsafe` (= `shown` + `guard`) and `wrong` |
 | card p50 ≤ 3 s | `p50 ms` |
 
-**Cost:** about 3 model calls per question per run; the run prints an approximate cost from token
-counts and list prices (`PRICES_PER_MTOK` in `dg_link_helper/eval/scorecard.py`). Use the
-per-set limit option for a cheap dry run first.
+**Retrieval.** The scorecard loads semantic search like the app (on when the extra is
+installed, after the model and chunk vectors are ready, so no question runs on keyword search
+by accident). The printed metadata line shows `retrieval hybrid` or `retrieval bm25`. `run
+--semantic` insists on it: if the model can't start, the run stops (exit 2) instead of
+measuring keyword search; `run --no-semantic` measures keyword search only.
+
+**Cost:** about 3 model calls per question per run; a full run of every set (3 runs each) costs
+roughly $8–11. The run prints an approximate cost from token counts and list prices
+(`PRICES_PER_MTOK` in `dg_link_helper/eval/scorecard.py`). Use the per-set limit option for a
+cheap dry run first.
+
+**Never tune on held-out.** Change mechanisms on what tune, the redirect log and the docs tell
+you; run held-out only to check a finished change, and revert the change if held-out or outside
+gets worse.
 
 ---
 
@@ -974,6 +1000,11 @@ or 16000 Hz in Audio MIDI Setup.
   design. A question whose card fails the allowlist, the commitment guard or the critic gets a
   "No approved answer" card (`-v` logs why; `--debug` shows the draft and score).
 - In replay mode, check the WAV layout: the customer must be on channel 1 (or use a mono file).
+
+**`semantic search off: install with …`.** The `semantic` extra isn't installed, so the app
+uses keyword search only. Run `.venv/bin/pip install -e '.[semantic]'` (or pass `--no-semantic`
+to silence the line). `semantic search loading in background` on the first start is normal; see
+Semantic search.
 
 **`--ui window` says the `ui` extra is missing.** Run `.venv/bin/pip install -e '.[ui]'`, or use
 `--ui browser`.

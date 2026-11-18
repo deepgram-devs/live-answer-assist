@@ -86,6 +86,8 @@ DOC_FETCH_TIMEOUT = "fetch_timeout"
 
 # Written into the page cache after a full refresh; its `refreshed_at` is the cache's age.
 MANIFEST_FILE = "manifest.json"
+# A refresh resets the cache age only if at least this share of the docs pages was fetched.
+MANIFEST_MIN_FETCHED = 0.8
 
 # Reference breadcrumb topics -> docs topics, so reference and docs pages share labels.
 # Keys are lowercase; values are topic names used in sources.csv.
@@ -887,6 +889,16 @@ def build_chunks(
     return [replace(fallback_chunk(source), topic=topic)]
 
 
+def refresh_complete(statuses: Mapping[str, str], timed_out: Iterable[str]) -> bool:
+    """True if a refresh counts as done (it may reset the cache age): no page was cut by the
+    deadline and at least MANIFEST_MIN_FETCHED of the docs pages were fetched."""
+    if any(True for _ in timed_out):
+        return False
+    attempted = [value for value in statuses.values() if value != DOC_LINK_ONLY]
+    fetched = attempted.count(DOC_FETCHED)
+    return fetched > 0 and fetched >= MANIFEST_MIN_FETCHED * len(attempted)
+
+
 async def load_docs_index(
     sources: Sequence[SourceLike],
     *,
@@ -914,8 +926,9 @@ async def load_docs_index(
     from an interrupted earlier run are removed from the cache first. Cache reads run
     in a worker thread; fetches (and their cache writes) run in daemon threads, so a deadline
     or Ctrl-C never waits for a slow request; chunking and the index build also run in a worker
-    thread. A refresh that fetched at least one page and had no page cut by the deadline writes
-    the cache manifest (see `DocsCache.refreshed_at`, used for the auto-refresh age check).
+    thread. A refresh that fetched at least 80% of the docs pages and had no page cut by the
+    deadline writes the cache manifest (`refresh_complete`; see `DocsCache.refreshed_at`, used
+    for the auto-refresh age check).
     """
     started = time.monotonic()
     if fetch is None:
@@ -934,9 +947,10 @@ async def load_docs_index(
     index, statuses = await asyncio.to_thread(
         _build_index, sources, pages, max_chunk_tokens, topic_aliases
     )
-    # Only a complete refresh resets the cache age: pages cut by the deadline weren't refreshed
-    # (a real fetch failure counts as done; its cached copy is kept and retried later).
-    if refresh and not timed_out and DOC_FETCHED in statuses.values():
+    # Only a (nearly) complete refresh resets the cache age: pages cut by the deadline weren't
+    # refreshed, and a refresh where most fetches failed (e.g. 5xx) is retried next start. A few
+    # real fetch failures still count as done; their cached copies are kept.
+    if refresh and refresh_complete(statuses, timed_out):
         await asyncio.to_thread(cache.write_manifest, clock(), statuses)
     return LoadedDocs(index=index, statuses=statuses, elapsed_s=time.monotonic() - started,
                       timed_out=timed_out)

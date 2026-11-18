@@ -7,8 +7,9 @@ manifest, else its oldest page; see `DocsCache.refreshed_at`); if it is older th
 the event loop and hands it to `swap` in one call. Readers keep whichever index they started with
 (see `CallSearch.swap_index`). Chunks of the current index that don't come from the sources
 (internal notes, FAQ rows) are carried over unchanged. Nothing waits on the refresh, so it gets
-its own, longer fetch deadline (`REFRESH_DEADLINE_S`); a refresh cut by the deadline doesn't
-reset the cache age, so the next start tries again. Any error is reported as a status line and
+its own, longer fetch deadline (`REFRESH_DEADLINE_S`); a refresh cut by the deadline, or one
+where fewer than 80% of the pages could be fetched, doesn't reset the cache age, so the next
+start tries again (`refresh_complete`). Any error is reported as a status line and
 the old index stays in use; the coroutine never raises except on cancellation (Ctrl-C), which
 returns promptly because fetches run in daemon threads.
 
@@ -37,10 +38,11 @@ from dg_link_helper.engine.docs_index import (
     DocsIndex,
     LoadedDocs,
     load_docs_index,
+    refresh_complete,
     run_in_daemon_thread,
 )
 from dg_link_helper.engine.knowledge import DOCS_HOSTS, SourceLike, is_docs_url
-from dg_link_helper.engine.notes import with_notes
+from dg_link_helper.engine.notes import is_internal_chunk, with_notes
 
 log = logging.getLogger(__name__)
 
@@ -169,12 +171,14 @@ async def _refresh(
     changed = sum(1 for url in fetched if after.get(url) != before.get(url))
     if changed:
         index = loaded.index
-        source_urls = {s.url for s in sources}
-        carried = [chunk for chunk in current.chunks if chunk.url not in source_urls]
+        carried = [chunk for chunk in current.chunks if is_internal_chunk(chunk)]
         if carried:  # internal knowledge (notes, FAQ rows): not part of the docs refresh
             index = await run_in_daemon_thread(with_notes, index, carried)
         swap(index)  # one call on the event loop: readers see the old or the new index
     summary = f"{changed} changed" if changed else "no changes"
-    status(f"docs refreshed: {len(fetched)} pages ({summary}, {_counts(failed, timed_out)})")
+    retry = "" if timed_out or refresh_complete(loaded.statuses, loaded.timed_out) else (
+        "; too many pages failed, retried next start")
+    status(f"docs refreshed: {len(fetched)} pages ({summary}, {_counts(failed, timed_out)})"
+           f"{retry}")
     return RefreshOutcome(pages=len(fetched), changed=changed, failed=failed,
                           swapped=bool(changed), timed_out=timed_out)
