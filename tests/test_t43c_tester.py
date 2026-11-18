@@ -75,7 +75,7 @@ def test_injection_statement_cannot_lift_an_unmatched_page() -> None:
     search = CallSearch(DocsIndex(CORPUS))
     for text in INJECTION * 3:
         _say(search, "customer", text)
-    question = "Does Whisper Cloud handle recorded files?"
+    question = "Does the Archive engine handle stored recordings?"
     _say(search, "customer", question)
     urls = [c.url for c in search.search(question, 5)]
     assert KEYS not in urls and urls
@@ -131,16 +131,17 @@ def test_setting_adds_at_most_context_weight_times_its_own_score() -> None:
     """The newest earlier statement adds at most CONTEXT_WEIGHT x its own BM25 score to a
     chunk (long query), and only to chunks the query already scores."""
     index = DocsIndex(CORPUS)
-    statement = "Whisper Cloud recorded files"
+    statement = "Archive engine stored recordings"
     search = CallSearch(index)
     _say(search, "customer", statement)
-    question = "Can we use the same model for live streaming captions please?"
+    question = "Can we use the same engine for realtime streaming captions please?"
     _say(search, "customer", question)
     assert search.setting(question) == [(statement, 1.0)]
     plain = index.score(question)
     scores = dict(plain)
     search._add_setting(index, scores, question, search.setting(question))
     own = index.score(statement)
+    assert set(own) & set(plain)  # the statement does score some of the question's chunks
     assert set(scores) == set(plain)
     for i in plain:
         assert scores[i] - plain[i] == pytest.approx(CONTEXT_WEIGHT * own.get(i, 0.0))

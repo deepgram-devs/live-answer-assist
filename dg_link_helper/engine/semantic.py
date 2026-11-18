@@ -411,6 +411,10 @@ class SemanticSearch:
             self._queries.popitem(last=False)
         return vector
 
+    def is_cached(self, text: str) -> bool:
+        """Whether the query vector for `text` is cached (e.g. prefetched)."""
+        return " ".join(text.split()) in self._queries
+
     def prefetch(self, text: str) -> None:
         """Embed `text` now (interim transcript) so the final search can reuse the vector."""
         self.query_vector(text)

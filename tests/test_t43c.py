@@ -27,22 +27,23 @@ from tests.test_semantic import FakeEmbedder, built
 from tests.test_split_questions import Check, FakeTime, RecordingPipe, customer, make_core, run
 
 D = "https://developers.deepgram.com/docs"
-WHISPER = f"{D}/deepgram-whisper-cloud"
-STREAMING = f"{D}/live-streaming-audio"
-MODELS = f"{D}/models-languages-overview"
-FLUX_SH = f"{D}/flux-self-hosted"
-KEYS = f"{D}/create-additional-api-keys"
+# Synthetic docs with invented product names (T43e): mechanics only, no eval facts.
+ARCHIVE = "https://example.test/docs/archive-engine"
+STREAMING = "https://example.test/docs/realtime-captions"
+MODELS = "https://example.test/docs/engine-catalog"
+ONPREM = "https://example.test/docs/onprem-hardware"
+KEYS = "https://example.test/docs/console-keys"
 
 CORPUS = [
-    Chunk(url=WHISPER, title="Deepgram Whisper Cloud", seq=0,
-          text="Whisper Cloud transcribes recorded files. Live streaming is not available "
-               "with this model; use Nova-3 for live audio."),
-    Chunk(url=STREAMING, title="Live streaming audio", seq=0,
-          text="Send live audio over a WebSocket and get captions back while people talk."),
-    Chunk(url=MODELS, title="Models overview", seq=0,
-          text="Pick the model that fits your audio: Nova-3, Nova-2 or Flux."),
-    Chunk(url=FLUX_SH, title="Flux self-hosted", seq=0,
-          text="Self-hosted Flux needs an Ampere GPU; NVIDIA T4 cards are not supported."),
+    Chunk(url=ARCHIVE, title="Archive engine", seq=0,
+          text="The Archive engine handles stored recordings in batches; it has no realtime "
+               "mode."),
+    Chunk(url=STREAMING, title="Realtime captions", seq=0,
+          text="Send realtime audio over a socket and get captions back while people talk."),
+    Chunk(url=MODELS, title="Engine catalog", seq=0,
+          text="Pick the engine that fits your audio: Archive, Relay or Comet."),
+    Chunk(url=ONPREM, title="Comet on premises", seq=0,
+          text="Comet on premises needs a recent accelerator; older cards are not supported."),
     Chunk(url=KEYS, title="API keys", seq=0,
           text="Rotate your API keys in the console every quarter."),
 ]
@@ -67,7 +68,7 @@ def _urls(chunks: list[Chunk]) -> list[str]:
 
 def test_single_question_has_no_setting() -> None:
     search = CallSearch(DocsIndex(CORPUS))
-    question = "Can we keep using the same model for live captions?"
+    question = "Can we keep using the same engine for realtime captions?"
     _say(search, "customer", question)
     assert search.earlier(question) == []
     assert search.setting(question) == []
@@ -76,29 +77,29 @@ def test_single_question_has_no_setting() -> None:
 
 def test_setting_skips_the_question_its_fragments_and_later_statements() -> None:
     search = CallSearch(DocsIndex(CORPUS))
-    _say(search, "customer", "We send recorded files to Whisper Cloud.")
+    _say(search, "customer", "We send stored recordings to the Archive engine.")
     _say(search, "rep", "Okay.")
     _say(search, "customer", "so for the webinars")  # fragments of one merged question
-    _say(search, "customer", "can we keep the same model?")
+    _say(search, "customer", "can we keep the same engine?")
     _say(search, "customer", "Also we are in Canada.")  # said after the question
-    query = "so for the webinars can we keep the same model?"
-    assert search.earlier(query) == ["We send recorded files to Whisper Cloud."]
+    query = "so for the webinars can we keep the same engine?"
+    assert search.earlier(query) == ["We send stored recordings to the Archive engine."]
 
 
 def test_setting_weights_decay_with_recency_and_skip_context_lines() -> None:
     search = CallSearch(DocsIndex(CORPUS), topic_decay=0.5)
-    for text in ["We self-host on NVIDIA T4 cards.", "We use Flux for a voice bot.",
+    for text in ["We run on premises with older cards.", "We use Comet for a voice bot.",
                  "Our callers are in Spain."]:
         _say(search, "customer", text)
     query = "Will it run on our hardware?"
     _say(search, "customer", query)
     assert search.setting(query) == [("Our callers are in Spain.", 1.0),
-                                     ("We use Flux for a voice bot.", 0.5),
-                                     ("We self-host on NVIDIA T4 cards.", 0.25)]
+                                     ("We use Comet for a voice bot.", 0.5),
+                                     ("We run on premises with older cards.", 0.25)]
     # A statement already in the recent-turns context is searched with the context weight.
     context = "Okay.\nOur callers are in Spain."
-    assert search.setting(query, context) == [("We use Flux for a voice bot.", 0.5),
-                                              ("We self-host on NVIDIA T4 cards.", 0.25)]
+    assert search.setting(query, context) == [("We use Comet for a voice bot.", 0.5),
+                                              ("We run on premises with older cards.", 0.25)]
 
 
 def test_setting_memory_is_bounded_and_ignores_rep_and_empty_turns() -> None:
@@ -106,13 +107,13 @@ def test_setting_memory_is_bounded_and_ignores_rep_and_empty_turns() -> None:
     _say(search, "rep", "We recommend Nova-3.")
     _say(search, "customer", "the")  # no search terms
     for n in range(4):
-        _say(search, "customer", f"Statement {n} about Flux.")
-    assert search.earlier("A question?") == ["Statement 2 about Flux.", "Statement 3 about Flux."]
+        _say(search, "customer", f"Statement {n} about Comet.")
+    assert search.earlier("A question?") == ["Statement 2 about Comet.", "Statement 3 about Comet."]
 
 
 def test_setting_query_uses_the_newest_statements_then_the_question() -> None:
     search = CallSearch(DocsIndex(CORPUS))
-    said = [f"Statement {n} about Flux." for n in range(SETTING_EMBED_TURNS + 2)]
+    said = [f"Statement {n} about Comet." for n in range(SETTING_EMBED_TURNS + 2)]
     for text in said:
         _say(search, "customer", text)
     assert search.setting_query("Does it scale?") == " ".join(
@@ -123,32 +124,32 @@ def test_setting_query_uses_the_newest_statements_then_the_question() -> None:
 
 def test_earlier_statement_lifts_the_page_for_the_stated_setting() -> None:
     index = DocsIndex(CORPUS)
-    question = "Can we keep using the same model for live captions?"
+    question = "Can we keep using the same engine for realtime captions?"
 
     def ranked(setting_turns: int) -> list[str]:
         search = CallSearch(index, setting_turns=setting_turns)
-        _say(search, "customer", "Right now we send our recorded files to Deepgram Whisper Cloud.")
+        _say(search, "customer", "Right now we send our stored recordings to the Archive engine.")
         _say(search, "rep", "Okay.")
         _say(search, "customer", question)
         return _urls(search.search(question, 5, context="Okay."))
 
     assert ranked(0)[0] == STREAMING  # the question alone
-    assert ranked(6)[0] == WHISPER  # with the customer's model from earlier in the call
+    assert ranked(6)[0] == ARCHIVE  # with the customer's model from earlier in the call
 
 
 def test_setting_never_brings_in_a_page_the_question_does_not_match() -> None:
     search = CallSearch(DocsIndex(CORPUS))
     _say(search, "customer", "We rotate our API keys in the console every quarter.")
-    question = "Does the Whisper model handle recorded files?"
+    question = "Does the Archive engine handle stored recordings?"
     _say(search, "customer", question)
     urls = _urls(search.search(question, 10))
-    assert KEYS not in urls and urls[0] == WHISPER
+    assert KEYS not in urls and urls[0] == ARCHIVE
 
 
 def test_setting_needs_a_query_match() -> None:
     """Like interim candidates, the setting never stands in for a query that matches nothing."""
     search = CallSearch(DocsIndex(CORPUS))
-    _say(search, "customer", "We self-host Flux on NVIDIA T4 cards.")
+    _say(search, "customer", "We run Comet on premises with older cards.")
     _say(search, "customer", "Hmm, zzz qqq?")
     assert search.search("Hmm, zzz qqq?", 5) == []
 
@@ -177,11 +178,11 @@ def test_single_questions_get_identical_retrieval_on_the_eval_snapshot() -> None
 
 def test_rep_turns_alone_add_no_setting() -> None:
     index = DocsIndex(CORPUS)
-    question = "Can we keep using the same model for live captions?"
+    question = "Can we keep using the same engine for realtime captions?"
     results = []
     for turns in (6, 0):
         search = CallSearch(index, setting_turns=turns)
-        _say(search, "rep", "Most customers send recorded files to Whisper Cloud.")
+        _say(search, "rep", "Most customers send stored recordings to the Archive engine.")
         _say(search, "customer", question)
         results.append(search.search(question, 5, context="Most customers ..."))
     assert results[0] == results[1]
@@ -219,27 +220,30 @@ def test_hybrid_fuses_the_setting_query_with_lower_weight(monkeypatch) -> None:
     monkeypatch.setattr(search_module, "rrf_merge", spy)
     search = CallSearch(index, semantic=semantic)
     _say(search, "customer", "All our calls are in Spanish.")
+    _say(search, "rep", "Okay.")  # two later turns: the statement is out of the context
+    _say(search, "rep", "Go ahead.")
     question = "how do I bleep out swear words"
     _say(search, "customer", question)
     setting_query = f"All our calls are in Spanish. {question}"
     queries_before = list(embedder.queries)
     assert setting_query in queries_before  # prefetched on the question's segment final
-    search.search(question, 4)
+    search.search(question, 4, context="Okay.\nGo ahead.")
     assert embedder.queries == queries_before  # the final search embedded nothing new
-    assert search.hybrid_searches == 1
+    assert search.hybrid_searches == 1 and search.setting_prefetch_misses == 0
     (rankings, weights), = fusions
     assert weights == [1.0, 1.0, SETTING_SEMANTIC_WEIGHT] and SETTING_SEMANTIC_WEIGHT < 1.0
     assert rankings[1] == semantic.rank(index, question)
-    assert rankings[2] == semantic.rank(index, setting_query)
+    pool = {*rankings[0], *rankings[1]}
+    assert rankings[2] == [i for i in semantic.rank(index, setting_query) if i in pool]
 
 
 def test_hybrid_setting_list_is_skipped_when_semantic_is_not_ready() -> None:
     embedder = FakeEmbedder()
     semantic = SemanticSearch(lambda: embedder)
     search = CallSearch(DocsIndex(CORPUS), semantic=semantic)  # never built: BM25 only
-    _say(search, "customer", "We send recorded files to Whisper Cloud.")
-    _say(search, "customer", "Can we keep the same model for live captions?")
-    assert search.search("Can we keep the same model for live captions?", 3)
+    _say(search, "customer", "We send stored recordings to the Archive engine.")
+    _say(search, "customer", "Can we keep the same engine for realtime captions?")
+    assert search.search("Can we keep the same engine for realtime captions?", 3)
     assert embedder.queries == [] and search.hybrid_searches == 0
 
 
@@ -311,6 +315,7 @@ def test_multiturn_retrieval_cases_are_well_formed_and_allowlisted() -> None:
         assert case["question"].strip() and case["prior"], case["id"]
         assert set(case["acceptable"]) <= approved, case["id"]
     mt05 = next(c for c in data["cases"] if c["id"] == "mt-05")
-    for page in ("text-to-speech-latency", "tts-media-output-settings",
-                 "streaming-the-audio-output", "tts-encoding"):
+    for page in ("text-to-speech-latency", "streaming-the-audio-output", "tts-encoding"):
         assert f"{D}/{page}" in mt05["acceptable"]
+    # T43e: the media output settings page doesn't say what the streaming socket returns.
+    assert f"{D}/tts-media-output-settings" not in mt05["acceptable"]

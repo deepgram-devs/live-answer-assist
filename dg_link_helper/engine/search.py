@@ -15,17 +15,25 @@
   chunks that are already lexically close to its best match, so a clearly different question
   ("how do I get word timestamps?" after an SDK question) is not pulled back to the old topic.
 
-- Setting carryover (T43c): finished customer utterances are remembered (the last
-  `SETTING_TURNS`). A final search adds the BM25 scores of the customer's earlier statements
-  (their model, deployment, language, ...) with a low weight that decays with recency: each
-  statement is scored as a secondary query, weighted `SETTING_CONTEXT_RATIO` x the query's
-  context weight x `topic_decay` per newer customer statement. The question's own fragments,
-  anything said after them and statements already in the recent-turns `context` are skipped.
-  Only chunks the query (or its context) already matches get these scores, so the setting
-  reorders them and never brings in a page the question doesn't touch. In hybrid mode, the
-  semantic ranking of the last `SETTING_EMBED_TURNS` statements + the query is fused in as a
-  third RRF list with weight `SETTING_SEMANTIC_WEIGHT` (below the question's own two lists);
-  its vector is prefetched on the question's segment final. A search with no earlier customer
+- Setting carryover (T43c, T43e): finished customer utterances are remembered (the last
+  `SETTING_TURNS`). The customer's earlier statements (their model, deployment, language,
+  ...) = the remembered ones without the question's own fragments and anything said after
+  them (`earlier`).
+  - BM25: each earlier statement not already in the recent-turns `context` (those are
+    searched with the context weight) is scored as a secondary query, weighted
+    `SETTING_CONTEXT_RATIO` x the query's context weight x `topic_decay` per newer customer
+    statement, and added only to chunks the query (or its context) already scores;
+  - hybrid: the semantic ranking of the newest `SETTING_EMBED_TURNS` earlier statements (in
+    the context or not: the question's own semantic ranking embeds no context for full
+    questions) + the query is fused in as a third RRF list with weight
+    `SETTING_SEMANTIC_WEIGHT` (below the question's own two lists), keeping only chunks
+    already in the question's own BM25 or semantic list. Its vector is prefetched on the
+    question's segment final unless the utterance is cut (`max_interim_words`); a miss
+    (e.g. a question the Core merged from fragments) is counted
+    (`setting_prefetch_misses`) and embedded then.
+  Invariant: the setting only reorders chunks the question's own search (BM25 with its
+  context, or its semantic ranking) already returns as candidates; it never adds a chunk, so
+  never a page, that the question's own candidates lack. A search with no earlier customer
   statement (a single question) is exactly what it was without it.
 
 - Hybrid ranking (optional `semantic`, see `engine/semantic.py`): the final search also ranks
@@ -146,6 +154,7 @@ class CallSearch:
         self._prepared: OrderedDict[str, tuple[DocsIndex, dict[int, float]]] = OrderedDict()
         self.interim_searches = 0
         self.hybrid_searches = 0
+        self.setting_prefetch_misses = 0
         self.swaps = 0
 
     def swap_index(self, index: DocsIndex) -> None:
@@ -180,6 +189,9 @@ class CallSearch:
                 while n > 0 and f" {_normalize(said[n - 1])} " in padded:
                     n -= 1
                 return said[:n]
+        # No remembered utterance is part of the query: it isn't remembered yet (the prefetch
+        # on its segment final, or a caller searching before its utterance end was observed)
+        # or its text differs from what was observed. Everything remembered came before it.
         return said
 
     def setting(self, query: str, context: str = "") -> list[tuple[str, float]]:
@@ -197,7 +209,11 @@ class CallSearch:
 
     def setting_query(self, query: str, earlier: Sequence[str] | None = None) -> str:
         """The secondary semantic query: the last `SETTING_EMBED_TURNS` earlier customer
-        statements, then `query`; '' if there are none."""
+        statements, then `query`; '' if there are none.
+
+        Unlike the BM25 setting, statements still in the recent-turns context are kept: the
+        question's own semantic ranking embeds no context for full questions (T43e: skipping
+        them lost multiturn pages in the real pipeline)."""
         earlier = self.earlier(query) if earlier is None else earlier
         if not earlier or SETTING_EMBED_TURNS <= 0:
             return ""
@@ -243,8 +259,20 @@ class CallSearch:
         if event.is_final:
             growing = self._growing_text()
             self._prefetch(growing)  # cached for the final search
-            if self._said:  # and its setting query (no newer statement is remembered yet)
-                self._prefetch(self.setting_query(growing, list(self._said)))
+            self._prefetch_setting(growing)
+
+    def _prefetch_setting(self, growing: str) -> None:
+        """Embed the setting query the final search will most likely use (the utterance so
+        far as the query; no newer statement is remembered yet). Skipped when the key will
+        differ for sure (the utterance is longer than `max_interim_words`, so `growing` is
+        cut). A question the Core merges from fragments gets another key: the final search
+        counts a miss and embeds it then."""
+        if not self._said or self.semantic is None:
+            return
+        full = " ".join(self._segments + ([self._interim] if self._interim else []))
+        if growing != full:
+            return
+        self._prefetch(self.setting_query(growing))
 
     def _growing_text(self) -> str:
         """The current utterance so far, capped to its last `max_interim_words` words."""
@@ -383,7 +411,8 @@ class CallSearch:
 
         A short follow-up ("what's the limit on that?") is embedded with its context, as BM25
         weighs context more for short queries. With earlier customer statements, the semantic
-        ranking of `setting_query` (statements + query) is fused in too, with weight
+        ranking of `setting_query` (statements + query), limited to chunks the first two
+        lists hold, is fused in too, with weight
         `SETTING_SEMANTIC_WEIGHT` (its vector is usually prefetched on the segment final).
         """
         if self.semantic is None:
@@ -397,13 +426,26 @@ class CallSearch:
         depth = self.semantic.depth
         lexical = [i for i, _ in sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))[:depth]]
         rankings, weights = [lexical, semantic], [1.0, 1.0]
-        setting_text = self.setting_query(query)
-        setting = self.semantic.rank(index, setting_text) if setting_text else None
-        if setting is not None:
+        setting = self._setting_ranking(index, query, {*lexical, *semantic})
+        if setting:
             rankings.append(setting)
             weights.append(self.setting_semantic_weight)
         self.hybrid_searches += 1
         return rrf_merge(rankings, self.semantic.rrf_k, weights)
+
+    def _setting_ranking(self, index: DocsIndex, query: str, pool: set[int]) -> list[int]:
+        """Semantic ranking of `setting_query`, keeping only chunks in `pool` (the question's
+        own BM25 and semantic lists): it reorders them, it never adds one. [] without a
+        setting or if semantic search fails."""
+        semantic = self.semantic
+        text = self.setting_query(query)
+        if semantic is None or not text:
+            return []
+        if not semantic.is_cached(text):
+            self.setting_prefetch_misses += 1
+            log.debug("search: setting query was not prefetched")
+        ranked = semantic.rank(index, text)
+        return [i for i in ranked if i in pool] if ranked else []
 
     def neighbours(self, chunk: Chunk) -> list[Chunk]:
         """Same-page neighbours of a retrieved chunk (see `DocsIndex.neighbours`)."""

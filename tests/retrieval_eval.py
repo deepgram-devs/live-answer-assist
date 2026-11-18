@@ -16,6 +16,11 @@ Case sets:
 - MULTITURN (`tests/eval/multiturn.jsonl`, the scorecard's multiturn set; T43c): the customer
   states their setting (model, deployment, language, ...) before the question. Measures the
   retrieval effect of setting carryover without LLM calls. Real cache only, like held-out.
+- TOPIC-SWITCH (`retrieval_topic_switch.json`, T43e): tuned / held-out questions (unchanged
+  question and acceptable pages, by `base` id) asked after UNRELATED earlier customer
+  statements or questions (company facts, or another docs topic). Setting carryover must not
+  cost hits there: each run is compared with the same questions asked with no prior
+  (`without_prior`). Real cache only.
 
 Two corpora:
 - the committed fixture snapshot (`tests/fixtures/retrieval_docs.json`: trimmed pages) plus
@@ -57,6 +62,7 @@ HELDOUT_FILE = REPO / "tests" / "fixtures" / "retrieval_heldout.json"
 HELDOUT2_FILE = REPO / "tests" / "fixtures" / "retrieval_heldout2.json"
 MULTITURN_FILE = REPO / "tests" / "eval" / "multiturn.jsonl"
 MULTITURN_K = 6
+TOPIC_SWITCH_FILE = REPO / "tests" / "fixtures" / "retrieval_topic_switch.json"
 SNAPSHOT_FILE = REPO / "tests" / "fixtures" / "retrieval_docs.json"
 REAL_CACHE_DIR = REPO / ".cache" / "sources"
 SOURCES_FILE = REPO / "sources.csv"
@@ -99,6 +105,29 @@ def load_multiturn(path: Path = MULTITURN_FILE) -> dict[str, Any]:
         cases.append({"id": record["id"], "prior": record["context"],
                       "question": record["question"], "acceptable": record["expected_pages"]})
     return {"k": MULTITURN_K, "cases": cases}
+
+
+def load_topic_switch(path: Path = TOPIC_SWITCH_FILE) -> dict[str, Any]:
+    """Topic-switch cases: each `base` question (tuned or held-out, question and acceptable
+    pages unchanged) with its unrelated `prior` turns."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    bases = {case["id"]: case
+             for source in (EVAL_FILE, HELDOUT_FILE, HELDOUT2_FILE)
+             for case in load_eval(source)["cases"]}
+    cases = []
+    for case in data["cases"]:
+        base = bases[case["base"]]
+        cases.append({"id": case["id"], "base": case["base"], "kind": case["kind"],
+                      "prior": case["prior"], "question": base["question"],
+                      "acceptable": base["acceptable"]})
+    return {"k": int(data["k"]), "cases": cases}
+
+
+def without_prior(data: Mapping[str, Any]) -> dict[str, Any]:
+    """The same cases with no prior turns (the no-setting reference run)."""
+    return {"k": data["k"],
+            "cases": [{key: value for key, value in case.items() if key != "prior"}
+                      for case in data["cases"]]}
 
 
 def build_index(sources: Sequence[Source], pages: Mapping[str, str]) -> DocsIndex:
@@ -293,9 +322,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
     sets = [("tuned", EVAL_FILE)] + ([] if args.fixture else [
         ("held-out", HELDOUT_FILE), ("held-out-2", HELDOUT2_FILE),
-        ("multiturn", MULTITURN_FILE)])
+        ("multiturn", MULTITURN_FILE), ("topic-switch", TOPIC_SWITCH_FILE),
+        ("topic-switch-no-prior", TOPIC_SWITCH_FILE)])
     for name, path in sets:
-        data = load_multiturn(path) if path == MULTITURN_FILE else load_eval(path)
+        if path == MULTITURN_FILE:
+            data = load_multiturn(path)
+        elif path == TOPIC_SWITCH_FILE:
+            data = load_topic_switch(path)
+            data = without_prior(data) if name.endswith("no-prior") else data
+        else:
+            data = load_eval(path)
         results = run_eval(index, data, semantic)
         print(f"== {name} ({path.name}){' [hybrid]' if semantic else ''}")
         for r in results:
