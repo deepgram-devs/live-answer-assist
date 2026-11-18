@@ -55,6 +55,10 @@ raw_log = logging.getLogger("dg_link_helper.answer")
 DEFAULT_MODEL = "claude-haiku-5-5"
 DEFAULT_RETRIEVAL_K = 6
 DEFAULT_RETRIEVAL_BUDGET_TOKENS = 3500
+# Same-page neighbours (previous/next chunk) are added for this many top-ranked docs hits.
+NEIGHBOUR_HITS = 3
+# Label of the page-overview line in a docs page header (see `format_retrieved`).
+PAGE_OVERVIEW_LABEL = "Page overview (applies to the whole page): "
 NO_RETRIEVED = "(No approved docs matched this question.)"
 # Optional prompt files with the internal-FAQ rules (see Prompts.writer_faq).
 FAQ_WRITER_FILE = "live_faq_addendum.md"
@@ -199,7 +203,11 @@ class CardChecker(Protocol):
 
 
 class Retriever(Protocol):
-    """Finds the docs chunks for an utterance (e.g. engine.docs_index.DocsIndex)."""
+    """Finds the docs chunks for an utterance (e.g. engine.docs_index.DocsIndex).
+
+    A retriever may also have `neighbours(chunk) -> Sequence[Chunk]` (the chunks right before
+    and after it on its page); if it does, the retrieved block includes them within budget.
+    """
 
     def search(
         self, query: str, k: int = ..., *, context: str = "", topics: Sequence[str] = ()
@@ -554,37 +562,112 @@ def _cache_tokens(result: LlmResult) -> dict[str, int | None]:
     }
 
 
-def format_retrieved(chunks: Sequence[Chunk], budget_tokens: int) -> tuple[str, list[str]]:
+def _chunk_cost(chunk: Chunk, new_page: bool) -> int:
+    """Estimated tokens a chunk adds to the retrieved block (plus its page header if new)."""
+    cost = estimate_tokens(chunk.text) + estimate_tokens(chunk.heading) + 4
+    if new_page:
+        cost += estimate_tokens(f"{chunk.title} {chunk.url} {chunk.topic}") + 6
+        if chunk.page_summary and not is_internal_chunk(chunk):
+            cost += estimate_tokens(PAGE_OVERVIEW_LABEL + chunk.page_summary) + 1
+    return cost
+
+
+def _select_chunks(
+    chunks: Sequence[Chunk],
+    budget_tokens: int,
+    neighbours: Callable[[Chunk], Sequence[Chunk]] | None,
+    neighbour_hits: int,
+) -> list[Chunk]:
+    """The chunks to show, in admission order, within the token budget (no duplicates).
+
+    Priority: every ranked hit first, in rank order (so neighbours never push out a hit);
+    then the previous/next chunk of the top `neighbour_hits` docs hits that were shown, in hit
+    rank order. A chunk that would exceed the budget is skipped and later ones still tried.
+    Internal chunks (notes, FAQ rows) never get neighbours.
+    """
+    picked: list[Chunk] = []
+    seen: set[Chunk] = set()
+    pages: set[str] = set()
+    used = 0
+
+    def admit(chunk: Chunk) -> bool:
+        nonlocal used
+        if chunk in seen:
+            return False
+        cost = _chunk_cost(chunk, chunk.url not in pages)
+        if used + cost > budget_tokens:
+            return False
+        used += cost
+        seen.add(chunk)
+        pages.add(chunk.url)
+        picked.append(chunk)
+        return True
+
+    shown_hits = [chunk for chunk in chunks if admit(chunk)]
+    if neighbours is None or neighbour_hits <= 0:
+        return picked
+    docs_hits = [chunk for chunk in shown_hits if not is_internal_chunk(chunk)]
+    for hit in docs_hits[:neighbour_hits]:
+        try:
+            near = list(neighbours(hit))
+        except Exception as exc:  # neighbours are extra context: never fail a card for them
+            log.warning("neighbour lookup failed: %s", type(exc).__name__)
+            continue
+        for chunk in near:
+            if chunk.url == hit.url and not is_internal_chunk(chunk):
+                admit(chunk)
+    return picked
+
+
+def _page_header(index: int, url: str, chunks: Sequence[Chunk]) -> list[str]:
+    """Header lines of one numbered source: label, URL (docs only), topic, page overview."""
+    first = chunks[0]
+    internal = is_internal_chunk(first)
+    if is_note_chunk(first):  # knowledge only: never show a URL the writer could copy
+        lines = [f"[S{index}] internal note: {first.title}"]
+    elif is_faq_chunk(first):
+        lines = [f"[S{index}] internal FAQ: {first.title}"]
+    else:
+        lines = [f"[S{index}] {first.title or url}", f"URL: {url}"]
+    if first.topic:
+        lines.append(f"Topic: {first.topic}")
+    # The overview repeats the page lead, so it is left out when the lead chunk is shown.
+    lead_shown = any(c.seq == 0 and not c.heading for c in chunks)
+    if first.page_summary and not internal and not lead_shown:
+        lines.append(PAGE_OVERVIEW_LABEL + first.page_summary)
+    return lines
+
+
+def format_retrieved(
+    chunks: Sequence[Chunk],
+    budget_tokens: int,
+    neighbours: Callable[[Chunk], Sequence[Chunk]] | None = None,
+    *,
+    neighbour_hits: int = NEIGHBOUR_HITS,
+) -> tuple[str, list[str]]:
     """Group chunks by page as numbered `[S1]` sources, within a token budget.
 
-    Chunks are taken in rank order; one that would exceed the budget is skipped. Returns the
-    text and the page URLs it contains, in order. Internal note chunks are labeled
-    "internal note: <title>" and internal FAQ rows "internal FAQ: <question>", both with no URL
-    line, and their keys are not returned as URLs.
+    Chunks are taken in rank order; one that would exceed the budget is skipped. With
+    `neighbours`, the previous/next chunk on the same page of the top `neighbour_hits` docs hits
+    are added after all hits, if they fit (see `_select_chunks`). Pages appear in rank order of
+    their first chunk; within a page, chunks are in page order, so neighbours read in context.
+    Each docs page header carries its page overview (`Chunk.page_summary`) unless the page's
+    lead chunk is shown. Returns the text and the page URLs it contains, in order. Internal
+    note chunks are labeled "internal note: <title>" and internal FAQ rows "internal FAQ:
+    <question>", both with no URL line or overview, and their keys are not returned as URLs.
     """
     pages: dict[str, list[Chunk]] = {}
-    used = 0
-    for chunk in chunks:
-        cost = estimate_tokens(chunk.text) + estimate_tokens(chunk.heading) + 4
-        if chunk.url not in pages:
-            cost += estimate_tokens(f"{chunk.title} {chunk.url} {chunk.topic}") + 6
-        if used + cost > budget_tokens:
-            continue
-        used += cost
+    for chunk in _select_chunks(chunks, budget_tokens, neighbours, neighbour_hits):
         pages.setdefault(chunk.url, []).append(chunk)
     if not pages:
         return NO_RETRIEVED, []
     blocks = []
     for i, (url, page_chunks) in enumerate(pages.items(), 1):
-        first = page_chunks[0]
-        if is_note_chunk(first):  # knowledge only: never show a URL the writer could copy
-            lines = [f"[S{i}] internal note: {first.title}"]
-        elif is_faq_chunk(first):
-            lines = [f"[S{i}] internal FAQ: {first.title}"]
-        else:
-            lines = [f"[S{i}] {first.title or url}", f"URL: {url}"]
-        if first.topic:
-            lines.append(f"Topic: {first.topic}")
+        ordered = sorted(
+            enumerate(page_chunks), key=lambda item: (item[1].seq < 0, item[1].seq, item[0])
+        )
+        page_chunks = [chunk for _, chunk in ordered]
+        lines = _page_header(i, url, page_chunks)
         for chunk in page_chunks:
             lines.append(f"## {chunk.heading}\n{chunk.text}" if chunk.heading else chunk.text)
         blocks.append("\n".join(lines))
@@ -931,7 +1014,11 @@ class CardPipeline:
             conversation, utterance, turns=self.retrieval_context_turns
         )
         chunks = retriever.search(utterance, self.retrieval_k, context=context)
-        text, urls = format_retrieved(chunks, self.retrieval_budget_tokens)
+        neighbours = getattr(retriever, "neighbours", None)
+        text, urls = format_retrieved(
+            chunks, self.retrieval_budget_tokens,
+            neighbours if callable(neighbours) else None,
+        )
         result.retrieved_urls = urls
         notes = sum(1 for chunk in chunks if is_note_chunk(chunk))
         faq = sum(1 for chunk in chunks if is_faq_chunk(chunk))

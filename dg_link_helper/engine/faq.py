@@ -34,6 +34,7 @@ from dg_link_helper.engine.docs_index import (
 from dg_link_helper.engine.guards import check_commitments
 from dg_link_helper.engine.notes import (
     FAQ_URL_PREFIX,
+    delegate_neighbours,
     is_faq_chunk,
     is_internal_chunk,
     neutralize_urls,
@@ -209,6 +210,12 @@ class FaqHintRetriever:
                 present.add(page)
                 anchor = extra
         return out
+
+    def neighbours(self, chunk: Chunk) -> list[Chunk]:
+        """Same-page neighbours from the inner retriever, else from this wrapper's index."""
+        if callable(getattr(self.inner, "neighbours", None)):
+            return delegate_neighbours(self.inner, chunk)
+        return self.index.neighbours(chunk)
 
     @staticmethod
     def _best_chunk(index: DocsIndex, positions: list[int], query: str, faq: Chunk) -> Chunk:

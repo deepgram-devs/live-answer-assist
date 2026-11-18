@@ -308,3 +308,13 @@ class NoteCappedRetriever:
             if len(picked) == k:
                 break
         return picked
+
+    def neighbours(self, chunk: Chunk) -> list[Chunk]:
+        """Same-page neighbours from the inner retriever ([] if it has none)."""
+        return delegate_neighbours(self.inner, chunk)
+
+
+def delegate_neighbours(retriever: Any, chunk: Chunk) -> list[Chunk]:
+    """`retriever.neighbours(chunk)` for retrievers that have it, else []."""
+    find = getattr(retriever, "neighbours", None)
+    return list(find(chunk)) if callable(find) else []

@@ -254,3 +254,7 @@ class CallSearch:
         log.debug("search: topics=%s candidates=%d results=%d",
                   hints, len(candidates or ()), len(ranked))
         return [chunk for chunk, _ in ranked]
+
+    def neighbours(self, chunk: Chunk) -> list[Chunk]:
+        """Same-page neighbours of a retrieved chunk (see `DocsIndex.neighbours`)."""
+        return self.index.neighbours(chunk)

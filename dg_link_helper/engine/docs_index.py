@@ -6,7 +6,8 @@ Other sources (e.g. GitHub) get one short fallback chunk (title + notes): no fet
 Pages not loaded by the startup deadline also get the fallback chunk. Source topics are mapped
 onto shared labels (`TOPIC_ALIASES`) at load time. Per utterance, `DocsIndex.search` returns the
 top chunks for the writer and critic; common customer phrasings are expanded to docs terms
-(`QUERY_SYNONYMS`).
+(`QUERY_SYNONYMS`). Each page chunk also carries its page order (`seq`, for same-page
+neighbours, `DocsIndex.neighbours`) and a short page overview (`page_summary`, display only).
 
 No env reads, no module-level paths, no global state: cache dir, fetcher and clock are arguments.
 """
@@ -17,6 +18,7 @@ import asyncio
 import functools
 import hashlib
 import heapq
+import html
 import json
 import logging
 import math
@@ -68,6 +70,8 @@ TOPIC_BOOST = 1.5
 # merely shares vocabulary (e.g. "separate" on the multichannel page).
 SYNONYM_WEIGHT = 2.0
 MAX_CHUNKS_PER_PAGE = 3
+# Page overview shown with every retrieved chunk of a page (see `page_summary`).
+PAGE_SUMMARY_MAX_CHARS = 280
 BM25_K1 = 1.2
 BM25_B = 0.75
 
@@ -158,6 +162,12 @@ _SPEAKER_LABEL_RE = re.compile(r"^\[[^\]]*\]\s*")
 _NON_WORD_RE = re.compile(r"[^a-z0-9]+")
 # "ums and uhs": filler plurals too short for the plural rule.
 _FILLER_PLURALS = {"ums": "um", "uhs": "uh"}
+# Page-summary cleanup: images, Markdown links (keep the text), emphasis/code marks, and runs of
+# 2+ spaces (docs pages separate badges such as "Pre-recorded  Streaming:Nova" that way).
+_MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+_MD_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+_MD_MARK_RE = re.compile(r"\*+|`")
+_WIDE_SPACE_RE = re.compile(r"[ \t\u00a0]{2,}")
 # Temp files written by DocsCache._atomic_write: 16-hex-char key + ".md.tmp" / ".failed.tmp".
 _TEMP_NAME_RE = re.compile(r"(?:[0-9a-f]{16}\.(?:md|failed)|manifest\.json)\.tmp")
 # "um"/"uh" are not stopwords: they are content words in the docs (filler words feature), and
@@ -183,6 +193,12 @@ class Chunk:
     text: str
     topic: str = ""
     heading: str = ""  # heading path, e.g. "Usage > Streaming"
+    # Order of this chunk within its page (0 = first; -1 = unknown, e.g. a fallback chunk).
+    # Used to find same-page neighbours; not part of equality.
+    seq: int = field(default=-1, compare=False)
+    # Short page overview (lead text before the first section, see `page_summary`), shown in
+    # the retrieved block's page header, never indexed for search; not part of equality.
+    page_summary: str = field(default="", compare=False)
 
     @property
     def tokens(self) -> int:
@@ -229,11 +245,15 @@ def chunk_markdown(
     title: str,
     topic: str = "",
     max_tokens: int = MAX_CHUNK_TOKENS,
+    drop_quoted_preamble: bool = False,
 ) -> list[Chunk]:
     """Split a Markdown page into heading-based chunks of at most ~max_tokens each.
 
     Headings inside fenced code blocks are ignored. A top heading equal to the page title is
-    left out of the heading path. Sections with no body text produce no chunk.
+    left out of the heading path. Sections with no body text produce no chunk. With
+    `drop_quoted_preamble` (docs pages only), a blockquote-only preamble above a level-1 title
+    (a note the docs host adds to every page) is dropped; notes keep theirs.
+    Chunks are numbered in page order (`seq`).
     """
     max_chars = max(max_tokens * CHARS_PER_TOKEN, 200)
     text = _FRONT_MATTER_RE.sub("", markdown.replace("\r\n", "\n"), count=1)
@@ -248,6 +268,9 @@ def chunk_markdown(
             sections[-1][1].append(line)
             continue
         level, name = len(match.group(1)), match.group(2).strip()
+        if (drop_quoted_preamble and len(sections) == 1 and level == 1
+                and _is_quote_only(sections[0][1])):
+            sections[0] = ("", [])  # a host note quoted above the page title is not content
         path = [(lvl, h) for lvl, h in path if lvl < level]
         if not (level == 1 and name.lower() == title.strip().lower()):
             path.append((level, name))
@@ -258,8 +281,69 @@ def chunk_markdown(
         if not body:
             continue
         for piece in _split_long(body, max_chars):
-            chunks.append(Chunk(url=url, title=title, text=piece, topic=topic, heading=heading))
+            chunks.append(Chunk(url=url, title=title, text=piece, topic=topic, heading=heading,
+                                seq=len(chunks)))
     return chunks
+
+
+def _is_quote_only(lines: Sequence[str]) -> bool:
+    """True if the non-blank lines are all Markdown blockquote lines (">")."""
+    return all(line.lstrip().startswith(">") for line in lines if line.strip())
+
+
+def _clean_summary_text(text: str) -> str:
+    """One line of plain text from a Markdown lead: paragraphs and wide gaps become " / "."""
+    parts: list[str] = []
+    in_fence = False
+    for para in re.split(r"\n\s*\n", text):
+        words: list[str] = []
+        for line in para.split("\n"):
+            if _FENCE_RE.match(line):
+                in_fence = not in_fence
+                continue
+            line = line.strip()
+            if in_fence or not line or line.startswith("|"):  # tables don't fit one line
+                continue
+            line = line.lstrip(">").strip().rstrip("\\").strip()
+            line = _MD_IMAGE_RE.sub("", line)
+            line = _MD_LINK_RE.sub(r"\1", line)
+            line = html.unescape(_MD_MARK_RE.sub("", line)).strip()
+            if line:
+                words.append(line)
+        if words:
+            parts.append(" ".join(words))
+    joined = " / ".join(parts)
+    return _WIDE_SPACE_RE.sub(" / ", joined).strip(" /")
+
+
+def _shorten(text: str, max_chars: int) -> str:
+    """`text` cut at a word boundary to at most max_chars (with "…" when cut)."""
+    if len(text) <= max_chars:
+        return text
+    cut = text[: max_chars - 1].rsplit(" ", 1)[0].rstrip(" /,;:")
+    return cut + "…"
+
+
+def page_summary(
+    chunks: Sequence[Chunk], description: str = "", max_chars: int = PAGE_SUMMARY_MAX_CHARS
+) -> str:
+    """A short overview of one page, shown with every chunk retrieved from it.
+
+    General rule: the page's lead, i.e. the text before its first section heading (the leading
+    chunks with no heading path). On docs pages the lead holds what applies to the whole page:
+    the one-line description, parameter type and availability badges such as
+    "Pre-recorded / Streaming:Nova / All available languages". A section further down is
+    otherwise read without that page-wide context. If the page has no lead, the source's
+    one-line description (sources.csv notes, from llms.txt) is used.
+    Plain text, one line, at most `max_chars`.
+    """
+    lead: list[str] = []
+    for chunk in chunks:
+        if chunk.heading:
+            break
+        lead.append(chunk.text)
+    summary = _clean_summary_text("\n\n".join(lead)) or _clean_summary_text(description)
+    return _shorten(summary, max_chars)
 
 
 def fallback_chunk(source: SourceLike) -> Chunk:
@@ -335,6 +419,10 @@ class DocsIndex:
         synonyms: Mapping[str, str] = QUERY_SYNONYMS,
     ) -> None:
         self.chunks: list[Chunk] = list(chunks)
+        # (page url, seq) -> chunk position, for same-page neighbours.
+        self._by_seq: dict[tuple[str, int], int] = {
+            (c.url, c.seq): i for i, c in enumerate(self.chunks) if c.seq >= 0
+        }
         self.topic_boost = topic_boost
         self.max_per_page = max_per_page
         self.synonyms = dict(synonyms)
@@ -371,6 +459,20 @@ class DocsIndex:
 
     def __len__(self) -> int:
         return len(self.chunks)
+
+    def neighbours(self, chunk: Chunk) -> list[Chunk]:
+        """The chunks right before and after `chunk` on its page (0-2, in page order).
+
+        Empty if `chunk` is not in this index (e.g. it came from an index swapped out since)
+        or has no page order (fallback chunks).
+        """
+        if chunk.seq < 0:
+            return []
+        own = self._by_seq.get((chunk.url, chunk.seq))
+        if own is None or self.chunks[own] != chunk:
+            return []
+        found = (self._by_seq.get((chunk.url, chunk.seq + step)) for step in (-1, 1))
+        return [self.chunks[i] for i in found if i is not None]
 
     @property
     def page_count(self) -> int:
@@ -771,16 +873,17 @@ def build_chunks(
     max_tokens: int,
     topic_aliases: Mapping[str, str] = TOPIC_ALIASES,
 ) -> list[Chunk]:
-    """Chunks for one source (topic mapped through `topic_aliases`); the fallback chunk if
-    there is no page text or no chunks."""
+    """Chunks for one source (topic mapped through `topic_aliases`, each with the page's
+    `page_summary`); the fallback chunk if there is no page text or no chunks."""
     topic = canonical_topic(getattr(source, "topic", "") or "", topic_aliases)
     if markdown:
         chunks = chunk_markdown(
             markdown, url=source.url, title=source.title or source.url,
-            topic=topic, max_tokens=max_tokens,
+            topic=topic, max_tokens=max_tokens, drop_quoted_preamble=True,
         )
         if chunks:
-            return chunks
+            summary = page_summary(chunks, getattr(source, "notes", "") or "")
+            return [replace(chunk, page_summary=summary) for chunk in chunks]
     return [replace(fallback_chunk(source), topic=topic)]
 
 
