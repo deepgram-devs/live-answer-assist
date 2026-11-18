@@ -72,7 +72,19 @@ def test_punctuated_continuation_of_held_fragment_does_not_wait_for_hold():
 # ---------- rep events ----------
 
 def test_rep_final_segment_without_utterance_end_breaks_merge():
-    """The STT adapter emits is_final segments before the utterance end; one is enough."""
+    """The STT adapter emits is_final segments before the utterance end; one substantive
+    segment is enough (T42b: a short acknowledgement like "Sure," no longer breaks it)."""
+    ft = FakeTime()
+    pipe = RecordingPipe()
+    run(make_core(pipe, ft), [
+        customer(FRAG_1, 0.0, 3.0),
+        rep_segment("Sure, that depends on", 3.1, 3.3),
+        customer(FRAG_2, 3.6, 4.4),
+    ], ft)
+    assert pipe.utterances == [FRAG_1, FRAG_2]
+
+
+def test_rep_backchannel_final_segment_does_not_break_merge():
     ft = FakeTime()
     pipe = RecordingPipe()
     run(make_core(pipe, ft), [
@@ -80,7 +92,7 @@ def test_rep_final_segment_without_utterance_end_breaks_merge():
         rep_segment("Sure,", 3.1, 3.3),
         customer(FRAG_2, 3.6, 4.4),
     ], ft)
-    assert pipe.utterances == [FRAG_1, FRAG_2]
+    assert pipe.utterances == [MERGED]
 
 
 def test_rep_empty_final_does_not_break_merge():

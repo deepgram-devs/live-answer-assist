@@ -63,6 +63,8 @@ answer facts still come only from the retrieved chunks. Each card costs exactly 
 one critic call. The static prompts and the table of contents use prompt caching, warmed up at
 startup (see Prompt caching and warm-up). The target is a
 card within about 3 seconds of the customer finishing a question.
+A customer turn that ends without punctuation waits ~1 s for a continuation; consecutive customer
+fragments merge into one question, and short rep acknowledgements ("mm-hm", "sure") don't split them.
 
 ---
 

@@ -30,6 +30,16 @@ DEFAULT_MERGE_GAP_S = 2.0
 _SENTENCE_END = ".?!\u3002\uff1f\uff01"  # . ? ! and their full-width forms
 _TRAILING = "\"'\u201d\u2019\u00bb)]}"  # closing quotes/brackets after the punctuation
 
+# Rep backchannels: a short acknowledgement while the customer pauses doesn't end their turn.
+BACKCHANNEL_MAX_WORDS = 2
+_ACK_WORDS = frozenset({
+    "mm", "mmm", "mhm", "mhmm", "mm-hm", "mm-hmm", "hm", "hmm", "uh-huh", "uh", "um", "er", "ah",
+    "oh", "yeah", "yes", "yep", "yup", "ok", "okay", "sure", "right", "alright", "cool", "gotcha",
+    "nice", "great", "perfect", "exactly", "totally", "absolutely", "interesting", "true",
+})
+_ACK_PHRASES = frozenset({"got it", "i see"})
+_TOKEN_PUNCT = ".,!;:\u2026\"'\u201c\u201d\u2018\u2019()-"
+
 
 def ends_sentence(text: str) -> bool:
     """True if `text` ends in closing punctuation (. ? !), ignoring trailing quotes/brackets.
@@ -40,6 +50,18 @@ def ends_sentence(text: str) -> bool:
     if not tail or tail.endswith(("...", "\u2026")):
         return False
     return tail[-1] in _SENTENCE_END
+
+
+def is_backchannel(text: str) -> bool:
+    """True if `text` is only a short acknowledgement or filler ("mm-hm", "sure", "okay, yeah"):
+    at most BACKCHANNEL_MAX_WORDS words, no question mark."""
+    if "?" in text or "\uff1f" in text:
+        return False
+    words = [w.strip(_TOKEN_PUNCT) for w in text.lower().split()]
+    words = [w for w in words if w]
+    if not words or len(words) > BACKCHANNEL_MAX_WORDS:
+        return False
+    return all(w in _ACK_WORDS for w in words) or " ".join(words) in _ACK_PHRASES
 
 
 class PipelineResultLike(Protocol):
@@ -99,6 +121,7 @@ class _Job:
     fragments: tuple[str, ...] = ()
     # Earlier jobs of the same customer turn: (seq, number of fragments they covered).
     chain: tuple[tuple[int, int], ...] = ()
+    keep: bool = False  # a held fragment flushed when its turn closed: never coalesced away
 
 
 @dataclass
@@ -110,6 +133,7 @@ class _Turn:
     received: float  # clock time the last fragment's utterance end arrived
     held: bool = False  # waiting for a continuation, not yet sent to the pipeline
     sent: list[tuple[int, int]] = field(default_factory=list)
+    after: int = 0  # context lines (rep backchannels) added after the turn's own line
 
 
 _DONE = object()
@@ -124,7 +148,8 @@ class Core:
     """Detects customer questions on utterance end and runs the card pipeline.
 
     One pipeline run at a time. Customer utterances that arrive while a run is in flight are
-    coalesced: only the newest is kept and run next. Use one Core per call.
+    coalesced: only the newest is kept and run next (a flushed held fragment, see below, is
+    kept too and runs first). Use one Core per call.
 
     `observer` (optional) sees every transcript event, interim ones included, right after the
     core has handled it (e.g. `engine.search.CallSearch.observe` narrows the docs search while
@@ -142,7 +167,10 @@ class Core:
     sent; punctuated utterances are never held. If an earlier part of the turn was already
     sent: its continuation is sent as the joined text, unless that earlier part already got a
     card (answer or redirect), in which case only the new part is sent (no duplicate card).
-    A held fragment is never dropped: a rep turn, a too-long gap or the end of input sends it.
+    A held fragment is never dropped: a rep turn, a too-long gap or the end of input sends it,
+    and it is not coalesced away by a newer utterance. A short rep acknowledgement
+    (`is_backchannel`, e.g. "mm-hm", "sure") doesn't end the customer's turn; it still goes into
+    the context, and the merged customer line moves after it (lines in order of when they ended).
     """
 
     def __init__(
@@ -177,7 +205,7 @@ class Core:
         self._turns: deque[str] = deque(maxlen=max_turns)
         # Questions of cards already shown in this call (newest last), so they aren't repeated.
         self._answered: deque[str] = deque(maxlen=max_answered)
-        self._pending: _Job | None = None
+        self._pending: list[_Job] = []
         self._input_done = False
         self._observer = observer
         self.debug = debug
@@ -224,10 +252,15 @@ class Core:
         """Update context and the open customer turn; send finished turns to the pipeline."""
         text = event.text.strip()
         if event.speaker != "customer":
-            if event.is_final and text:
+            if not text:
+                return
+            backchannel = self._turn is not None and is_backchannel(text)
+            if event.is_final and not backchannel:
                 self._close_turn()  # a rep turn breaks the merge
-            if event.utterance_end and text:
+            if event.utterance_end:
                 self._add_turn(event.speaker, text)
+                if self._turn is not None:
+                    self._turn.after += 1
             return
         if not event.utterance_end:
             if text and self._turn is not None and self._turn.held:
@@ -246,9 +279,9 @@ class Core:
         else:
             turn.fragments.append(text)
             turn.end, turn.received = event.end, received
-            if self._turns:
-                self._turns.pop()  # the turn's line, always the newest (no rep line between)
+            self._drop_turn_line(turn)
             self._add_turn("customer", " ".join(turn.fragments))
+            turn.after = 0
             log.info("merged customer fragments: %d parts", len(turn.fragments))
         if self.merge_gap_s is None:
             self._submit(turn)  # merging off: every utterance stands alone
@@ -270,14 +303,21 @@ class Core:
             gap = received - turn.received
         return self.merge_gap_s is not None and gap <= self.merge_gap_s
 
+    def _drop_turn_line(self, turn: _Turn) -> None:
+        """Remove the turn's context line (only rep backchannels can follow it)."""
+        index = len(self._turns) - 1 - turn.after
+        if index >= 0:  # else the char budget already dropped it
+            del self._turns[index]
+
     def _close_turn(self) -> None:
         """End the open turn; a held fragment is sent, never dropped."""
         turn, self._turn = self._turn, None
         if turn is not None and turn.held:
-            self._submit(turn)
+            self._submit(turn, keep=True)
 
-    def _submit(self, turn: _Turn) -> None:
-        """Queue the turn's joined text as the next pipeline job (newest job wins)."""
+    def _submit(self, turn: _Turn, keep: bool = False) -> None:
+        """Queue the turn's joined text as a pipeline job. Newest job wins: queued jobs are
+        dropped, except flushed held fragments (`keep`), which run first in order."""
         turn.held = False
         text = " ".join(turn.fragments)
         if len(text) < self.min_question_chars:
@@ -285,17 +325,19 @@ class Core:
             return
         self._seq += 1
         job = _Job(utterance=text, conversation=self.conversation(), received=turn.received,
-                   seq=self._seq, fragments=tuple(turn.fragments), chain=tuple(turn.sent))
+                   seq=self._seq, fragments=tuple(turn.fragments), chain=tuple(turn.sent),
+                   keep=keep)
         turn.sent.append((job.seq, len(turn.fragments)))
-        if self._pending is not None:
-            if any(seq == self._pending.seq for seq, _ in job.chain):
+        kept: list[_Job] = []
+        for old in self._pending:
+            if any(seq == old.seq for seq, _ in job.chain):
                 log.info("merged: pending fragment superseded by its continuation")
+            elif old.keep:
+                kept.append(old)
             else:
-                log.info(
-                    "coalesced: dropping pending utterance=%r for newer one",
-                    _short(self._pending.utterance),
-                )
-        self._pending = job
+                log.info("coalesced: dropping pending utterance=%r for newer one",
+                         _short(old.utterance))
+        self._pending = [*kept, job]
         if self._wake is not None:
             self._wake.set()
 
@@ -309,7 +351,11 @@ class Core:
             delay = self._deadline - self._clock()
             if delay <= 0:
                 log.info("hold expired: no continuation, sending the fragment as is")
-                self._submit(self._turn)
+                try:
+                    self._submit(self._turn)
+                except Exception as exc:  # never silent; the turn stays open for a flush
+                    log.warning("hold expiry: could not send the fragment: %s",
+                                type(exc).__name__)
                 return
             await self._sleep(delay)
 
@@ -407,16 +453,23 @@ class Core:
         log.info("merge: earlier fragment already has a card; sending only the continuation")
         return replace(job, utterance=" ".join(job.fragments[done:]))
 
+    def _prune_carded(self) -> None:
+        """Keep only carded seqs that can still matter: the open turn's and queued jobs'."""
+        live = {seq for seq, _ in self._turn.sent} if self._turn is not None else set()
+        for job in self._pending:
+            live.update(seq for seq, _ in job.chain)
+        self._carded &= live
+
     async def _worker(self, wake: asyncio.Event, out: asyncio.Queue) -> None:
         while True:
             await wake.wait()
             wake.clear()
-            while self._pending is not None:
-                job, self._pending = self._pending, None
-                job = self._unanswered_part(job)
+            while self._pending:
+                job = self._unanswered_part(self._pending.pop(0))
                 events = await self._process(job)
                 if any(isinstance(event, CardEvent) for event in events):
                     self._carded.add(job.seq)
+                self._prune_carded()
                 for event in events:
                     await out.put(event)
             if self._input_done:
@@ -431,7 +484,7 @@ class Core:
 
         In debug mode each handled utterance also yields its DebugEvent, after its card.
         """
-        self._pending, self._input_done = None, False
+        self._pending, self._input_done = [], False
         self._answered.clear()
         self._turn, self._timer, self._carded = None, None, set()
         wake = asyncio.Event()

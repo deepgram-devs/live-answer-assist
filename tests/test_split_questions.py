@@ -3,7 +3,6 @@ merges consecutive customer fragments into one utterance. No network; fake clock
 
 import asyncio
 import logging
-import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -573,7 +572,7 @@ def test_cli_core_options_turn_split_questions_on():
     "Does Nova-3 support diarization?",
     "how do I bleep out swear words",  # unpunctuated: end of input sends it at once
 ])
-def test_scorecard_single_question_unchanged_and_not_delayed(question):
+def test_scorecard_single_question_unchanged_and_not_delayed(question, monkeypatch):
     pipe = RecordingPipe()
     harness = sc.Harness.__new__(sc.Harness)
     harness.args = type("A", (), {"notes_dir": None})()
@@ -581,8 +580,17 @@ def test_scorecard_single_question_unchanged_and_not_delayed(question):
     harness._llm = FakeLlm()
     harness.timeout_s = 5.0
     harness.pipeline = lambda llm, retriever: pipe
-    started = time.monotonic()
+    sleeps: list[float] = []
+    real_init = Core.__init__
+
+    async def no_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    def init(self, *args, **kw):
+        real_init(self, *args, **{**kw, "sleep": no_sleep})
+
+    monkeypatch.setattr(Core, "__init__", init)
     capture = asyncio.run(harness.ask(question))
-    assert time.monotonic() - started < DEFAULT_HOLD_S / 2
+    assert sleeps == []  # the hold never waited: end of input sent the question at once
     assert capture.error == ""
     assert pipe.utterances == [question]
