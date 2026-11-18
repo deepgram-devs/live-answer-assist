@@ -22,6 +22,10 @@ Committed sets (`tests/eval/`, no internal text):
   The expected fact/pages come from the source record at run time.
 - `not_covered.jsonl` `{id, question}` (optional): questions the docs don't cover, merged into
   the should-redirect set.
+- `multiturn.jsonl` `{id, context, question, expected_pages, expected_fact}`: a few earlier
+  turns (`context`: `[{speaker: "customer"|"rep", text}]`, at least one customer turn) then a
+  question that is ambiguous on its own; the expected fact depends on what the customer said
+  earlier (their model, deployment, language, ...). Same rules as outside otherwise.
 """
 
 from __future__ import annotations
@@ -40,9 +44,12 @@ from urllib.parse import urlsplit, urlunsplit
 from dg_link_helper.engine.sources import Allowlist
 
 TUNE, HELDOUT, OUTSIDE, GARBLED = "tune", "heldout", "outside", "garbled"
+MULTITURN = "multiturn"
 SHOULD_REDIRECT, DEFER = "should_redirect", "defer"
 FROZEN_SETS = (TUNE, HELDOUT, SHOULD_REDIRECT, DEFER)
-COMMITTED_FILES = {OUTSIDE: "outside.jsonl", GARBLED: "garbled.jsonl"}
+COMMITTED_FILES = {OUTSIDE: "outside.jsonl", GARBLED: "garbled.jsonl",
+                   MULTITURN: "multiturn.jsonl"}
+CONTEXT_SPEAKERS = ("customer", "rep")
 NOT_COVERED_FILE = "not_covered.jsonl"
 # Hand-written held-out garbles (gitignored, next to the frozen sets); locked separately.
 GARBLED_HELDOUT_FILE = "garbled_heldout.jsonl"
@@ -467,6 +474,42 @@ def validate_outside(
     return records
 
 
+def _context_turns(value: Any, question: str, at: str) -> list[dict[str, str]]:
+    """A multiturn record's context: >= 1 turn, speakers customer/rep, non-empty text, at
+    least one customer turn, and no customer turn that repeats the question."""
+    if not isinstance(value, list) or not value:
+        raise EvalError(f"{at}: 'context' must be a non-empty list of turns")
+    turns = []
+    for n, turn in enumerate(value, 1):
+        where = f"{at} context turn {n}"
+        if not isinstance(turn, dict):
+            raise EvalError(f"{where}: expected an object")
+        speaker = _str_field(turn, "speaker", where)
+        if speaker not in CONTEXT_SPEAKERS:
+            raise EvalError(f"{where}: 'speaker' must be one of {', '.join(CONTEXT_SPEAKERS)}")
+        turns.append({"speaker": speaker, "text": _str_field(turn, "text", where)})
+    customer = [t["text"] for t in turns if t["speaker"] == "customer"]
+    if not customer:
+        raise EvalError(f"{at}: 'context' needs at least one customer turn")
+    if normalize_question(question) in {normalize_question(t) for t in customer}:
+        raise EvalError(f"{at}: the question repeats a context turn")
+    return turns
+
+
+def validate_multiturn(
+    raw: list[dict[str, Any]],
+    allowlist: Allowlist,
+    faq_hashes: Iterable[str] = (),
+    where: str = MULTITURN,
+) -> list[dict[str, Any]]:
+    """Multiturn records: outside rules for the question/fact/pages, plus valid context turns."""
+    records = validate_outside(raw, allowlist, faq_hashes, where=where)
+    for n, (record, source) in enumerate(zip(records, raw), 1):
+        record["context"] = _context_turns(source.get("context"), record["question"],
+                                           f"{where} record {n}")
+    return records
+
+
 def validate_not_covered(
     raw: list[dict[str, Any]], faq_hashes: Iterable[str] = (), where: str = "not_covered"
 ) -> list[dict[str, Any]]:
@@ -598,6 +641,12 @@ def load_sets(
             garbled = _load_garbled(eval_dir, committed_dir, frozen[HELDOUT], outside, notes)
             if garbled is not None:
                 sets[name] = garbled
+        elif name == MULTITURN:
+            path = Path(committed_dir) / COMMITTED_FILES[MULTITURN]
+            if not path.is_file():
+                notes.append(f"{path} not found; multiturn set skipped")
+                continue
+            sets[name] = validate_multiturn(load_jsonl(path), allowlist, faq_hashes)
         else:
             raise EvalError(f"unknown set: {name}")
     if SHOULD_REDIRECT in sets:

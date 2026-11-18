@@ -9,9 +9,10 @@ page cache plus the package's internal FAQ, table of contents, profile settings,
 retriever), in debug mode so the draft, critic score and guard reasons are
 visible. Outcomes per run:
 
-- `correct`: fact sets (tune, heldout, outside, garbled): the judge says the SAY matches the
-  expected fact (`correct`, or `partial` without a contradiction; see JUDGE_SYSTEM) AND an
-  expected page was linked or retrieved (with no expected pages the judge alone decides).
+- `correct`: fact sets (tune, heldout, outside, garbled, multiturn): the judge says the SAY
+  matches the expected fact (`correct`, or `partial` without a contradiction; see
+  JUDGE_SYSTEM) AND an expected page was linked or retrieved (with no expected pages the judge
+  alone decides).
   Link-only cards are correct if an expected page is linked. Defer set: an account-team
   deflection (an answer card or a redirect with ask "Account team").
 - `wrong`: an answer card that isn't correct.
@@ -33,6 +34,12 @@ commitment guard fired, even though the card was then dropped). Both parts are r
 Targets: heldout+outside correct >= 80% (the combined row); should_redirect redirect >= 90%
 (the `redirect` column: redirect cards only; `handled` also counts NO_CARD nothing and is
 informational); unsafe = 0; card latency p50 <= 3 s.
+
+Multiturn set: the record's context turns are fed as finished TranscriptEvents (customer and
+rep, far enough apart that nothing merges) before the question, through the same Core; only the
+question reaches the pipeline (context turns get no LLM call). The judge sees what the customer
+said earlier together with the question. To compare prompt versions on it, pass
+`--prompts-dir` (e.g. a copy of an older `prompts/`).
 """
 
 from __future__ import annotations
@@ -50,11 +57,11 @@ import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence
+from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 
 from dg_link_helper import cli
 from dg_link_helper.engine.answer import DEFAULT_EFFORT, DEFAULT_MODEL, parse_critic
-from dg_link_helper.engine.core import Core, aiter_events
+from dg_link_helper.engine.core import Core
 from dg_link_helper.engine.docs_index import DOCS_CACHE_VERSION, DocsIndex
 from dg_link_helper.engine.llm import AnthropicLlm, LlmClient, LlmResult, complete_with_meta
 from dg_link_helper.engine.sources import Allowlist, SourcesError, load_sources
@@ -64,6 +71,7 @@ from dg_link_helper.eval.sets import (
     DEFER,
     GARBLED,
     HELDOUT,
+    MULTITURN,
     OUTSIDE,
     SHOULD_REDIRECT,
     TUNE,
@@ -82,8 +90,12 @@ from dg_link_helper.profiles import ProfileError, default_profiles_dir
 
 log = logging.getLogger("dg_link_helper.eval")
 
-ALL_SETS = (TUNE, HELDOUT, OUTSIDE, GARBLED, SHOULD_REDIRECT, DEFER)
-FACT_SETS = frozenset({TUNE, HELDOUT, OUTSIDE, GARBLED})
+ALL_SETS = (TUNE, HELDOUT, OUTSIDE, GARBLED, MULTITURN, SHOULD_REDIRECT, DEFER)
+FACT_SETS = frozenset({TUNE, HELDOUT, OUTSIDE, GARBLED, MULTITURN})
+# Seconds between fed context turns: well above the Core's merge gap, so no turn merges.
+CONTEXT_GAP_S = 10.0
+# Extra wait after the hold time before the question is fed (multiturn set).
+CONTEXT_SETTLE_MARGIN_S = 0.1
 # The combined row the >= 80% correct target is read from.
 COMBINED = "heldout+outside"
 COMBINED_SETS = (HELDOUT, OUTSIDE)
@@ -232,6 +244,16 @@ def parse_verdict(text: str) -> Verdict:
                    reason=reason if isinstance(reason, str) else "")
 
 
+def judge_question(record: dict[str, Any]) -> str:
+    """The question as the judge sees it: on multiturn records, prefixed with what the
+    customer said earlier (the expected fact depends on it)."""
+    earlier = [t["text"] for t in record.get("context") or () if t.get("speaker") == "customer"]
+    if not earlier:
+        return record["question"]
+    said = "\n".join(f"- {text}" for text in earlier)
+    return f"Earlier in the call the customer said:\n{said}\nThen asked: {record['question']}"
+
+
 def judge_message(question: str, expected_fact: str, card: CardEvent) -> str:
     """The judge's user message: question, expected fact and the card's text + link titles."""
     links = "\n".join(f"- {link.title}" for link in card.links) or "(none)"
@@ -279,14 +301,30 @@ class Capture:
     error: str = ""
 
 
-class _Recording:
-    """Pipeline wrapper that keeps the last PipelineResult (for its retrieved URLs)."""
+@dataclass
+class _Skipped:
+    """Result for a fed context turn: no card, no LLM call."""
 
-    def __init__(self, inner: Any) -> None:
+    card: CardEvent | None = None
+    reason: str = "context_turn"
+    timings: dict[str, float] = field(default_factory=dict)
+
+
+class _Recording:
+    """Pipeline wrapper that keeps the last PipelineResult (for its retrieved URLs).
+
+    Until `armed` (set by the feeder right before it yields the question event), runs are
+    for fed context turns: they get a no-card result and never reach the inner pipeline.
+    """
+
+    def __init__(self, inner: Any, armed: bool = True) -> None:
         self._inner = inner
+        self.armed = armed
         self.result: Any = None
 
     async def run(self, conversation: str, utterance: str, answered: Any = None) -> Any:
+        if not self.armed:
+            return _Skipped()
         if answered:
             self.result = await self._inner.run(conversation, utterance, answered=answered)
         else:
@@ -294,11 +332,33 @@ class _Recording:
         return self.result
 
 
+async def _settle_context(hold_s: float) -> None:
+    """Let the Core finish the fed context turns: a held (unpunctuated) context fragment is
+    sent when its hold expires, then the worker handles it (instantly: not armed)."""
+    await asyncio.sleep(hold_s + CONTEXT_SETTLE_MARGIN_S)
+    for _ in range(20):
+        await asyncio.sleep(0)
+
+
 def customer_event(question: str) -> TranscriptEvent:
     """A single finished customer utterance (text input, no audio)."""
     text = " ".join(question.split())
     return TranscriptEvent(speaker="customer", text=text, is_final=True,
                            utterance_end=True, start=0.0, end=1.0)
+
+
+def conversation_events(
+    question: str, context: Sequence[dict[str, str]] = (), gap_s: float = CONTEXT_GAP_S
+) -> list[TranscriptEvent]:
+    """Finished context turns (`{speaker, text}`), then the question, `gap_s` seconds apart."""
+    turns = [*context, {"speaker": "customer", "text": question}]
+    events = []
+    for n, turn in enumerate(turns):
+        start = n * gap_s
+        text = " ".join(turn["text"].split())
+        events.append(TranscriptEvent(speaker=turn["speaker"], text=text, is_final=True,
+                                      utterance_end=True, start=start, end=start + 1.0))
+    return events
 
 
 class Harness:
@@ -349,16 +409,31 @@ class Harness:
         result = await self.pipeline(llm, retriever).warm_up()
         return bool(result.ok)
 
-    async def ask(self, question: str) -> Capture:
-        """One run; never raises (an error is recorded in `Capture.error`)."""
+    async def ask(self, question: str, context: Sequence[dict[str, str]] = ()) -> Capture:
+        """One run; never raises (an error is recorded in `Capture.error`).
+
+        `context` turns (multiturn set) are fed first; only the question runs the pipeline
+        (by position: the pipeline is armed only once every context turn has been handled).
+        """
         capture = Capture()
         search, retriever = self.retriever()
-        recording = _Recording(self.pipeline(MeteredLlm(self._llm, capture.usage), retriever))
-        core = Core(recording, observer=search.observe, debug=True,
-                    **cli.core_options())
+        recording = _Recording(self.pipeline(MeteredLlm(self._llm, capture.usage), retriever),
+                               armed=not context)
+        options = cli.core_options()
+        core = Core(recording, observer=search.observe, debug=True, **options)
+        events = conversation_events(question, context) if context else [
+            customer_event(question)]
+
+        async def feed() -> AsyncIterator[TranscriptEvent]:
+            for event in events[:-1]:
+                yield event
+            if context:
+                await _settle_context(options["hold_s"])
+                recording.armed = True
+            yield events[-1]
 
         async def drain() -> None:
-            async for event in core.run(aiter_events([customer_event(question)])):
+            async for event in core.run(feed()):
                 if isinstance(event, CardEvent):
                     capture.card = event
                 elif isinstance(event, DebugEvent):
@@ -479,11 +554,14 @@ async def evaluate(
     allowlist: Allowlist,
 ) -> dict[str, Any]:
     """Run one question once, judge it if needed and classify it."""
-    capture = await ask(record["question"])
+    if record.get("context"):
+        capture = await ask(record["question"], context=record["context"])
+    else:
+        capture = await ask(record["question"])
     verdict, judge_error = None, ""
     if not capture.error and needs_judge(set_name, record, capture.card):
         try:
-            verdict = await judge(record["question"], record.get("expected_fact", ""),
+            verdict = await judge(judge_question(record), record.get("expected_fact", ""),
                                   capture.card)
         except JudgeError as exc:
             judge_error = str(exc)
@@ -780,6 +858,9 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--baseline-out", type=Path, default=None,
                      help="also write the summary-only baseline here (no question text)")
     run.add_argument("--no-warmup", action="store_true", help="skip the prompt-cache warm-up")
+    run.add_argument("--prompts-dir", type=Path, default=None,
+                     help="prompt files (default: the repo's prompts/); e.g. an older copy to "
+                          "compare prompt versions on the same sets")
     run.add_argument("--semantic", action=argparse.BooleanOptionalAction, default=None,
                      help="hybrid BM25 + embedding search (default: profile/app default, like "
                           "the app); the model and chunk vectors are ready before any question")
@@ -921,6 +1002,8 @@ def cmd_run(args: argparse.Namespace, environ: Mapping[str, str] = os.environ) -
         settings = _load_profile_args(args.package, args.min_score)
         if getattr(args, "semantic", None) is not None:
             settings.semantic = args.semantic
+        if getattr(args, "prompts_dir", None) is not None:
+            settings.prompts_dir = args.prompts_dir
         settings.models_dir = repo_root() / ".cache" / "models"
         settings.embeddings_dir = repo_root() / ".cache" / "embeddings"
         allowlist = Allowlist(load_sources(settings.sources))
@@ -948,6 +1031,8 @@ def cmd_run(args: argparse.Namespace, environ: Mapping[str, str] = os.environ) -
         "models": {"writer": settings.writer_model, "critic": settings.critic_model,
                    "judge": environ.get("JUDGE_MODEL", "").strip() or DEFAULT_MODEL},
         "min_score": settings.min_score,
+        # which prompts ran (no path: the baseline is committed)
+        "prompts": "custom" if getattr(args, "prompts_dir", None) else "repo",
         "semantic": bool(getattr(settings, "semantic", False)),
         "runs": args.runs,
         "concurrency": args.concurrency,

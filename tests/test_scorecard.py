@@ -312,9 +312,11 @@ def test_lock_garbled_validates_before_locking(frozen: Path):
 
 
 def test_load_sets_merges_and_skips_missing(tmp_path: Path, frozen: Path):
-    committed = _committed(tmp_path, "outside.jsonl", "garbled.jsonl", "not_covered.jsonl")
+    committed = _committed(tmp_path, "outside.jsonl", "garbled.jsonl", "not_covered.jsonl",
+                           "multiturn.jsonl")
     sets, manifest, notes = es.load_sets(frozen, committed, ALLOWLIST, sc.ALL_SETS)
     assert len(notes) == 1 and "outside-only" in notes[0]  # no held-out garbles yet
+    assert [r["id"] for r in sets["multiturn"]] == ["mt-fx-1"]  # T43a
     assert len(sets["outside"]) == 2 and len(sets["garbled"]) == 1
     assert sets["garbled"][0]["expected_pages"] == [PROFANITY]
     assert [r["id"] for r in sets["should_redirect"]][-1] == "nc-fx-1"

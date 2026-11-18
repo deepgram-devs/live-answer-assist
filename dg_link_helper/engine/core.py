@@ -29,6 +29,11 @@ DEFAULT_HOLD_S = 1.0
 DEFAULT_MERGE_GAP_S = 2.0
 # A flushed held fragment older than this is dropped once a newer job is queued (T42c).
 DEFAULT_MAX_KEPT_AGE_S = 5.0
+# Customer lines that leave the recent-turns window stay as "said earlier" context (T43a):
+# their total size (chars) and the size of one line.
+DEFAULT_MAX_EARLIER_CHARS = 1500
+EARLIER_LINE_CHARS = 300
+EARLIER_HEADER = "# What the customer said earlier in this call (oldest first)"
 _SENTENCE_END = ".?!\u3002\uff1f\uff01"  # . ? ! and their full-width forms
 _TRAILING = "\"'\u201d\u2019\u00bb)]}"  # closing quotes/brackets after the punctuation
 
@@ -134,7 +139,9 @@ class _Job:
     fragments: tuple[str, ...] = ()
     # Earlier jobs of the same customer turn: (seq, number of fragments they covered).
     chain: tuple[tuple[int, int], ...] = ()
-    keep: bool = False  # a held fragment flushed when its turn closed: never coalesced away
+    # A held fragment flushed when its turn closed: not coalesced like other jobs, dropped
+    # only by the T42c cap (see Core._cap_kept).
+    keep: bool = False
 
 
 @dataclass
@@ -147,6 +154,7 @@ class _Turn:
     held: bool = False  # waiting for a continuation, not yet sent to the pipeline
     sent: list[tuple[int, int]] = field(default_factory=list)
     after: int = 0  # context lines (rep backchannels) added after the turn's own line
+    in_window: bool = True  # False once the turn's own line left the recent-turns window
 
 
 _DONE = object()
@@ -190,6 +198,12 @@ class Core:
     merged customer line moves after it. Context lines are ordered by when each entered the
     context: a rep line at its utterance end, the merged customer line at the utterance end of
     its latest fragment. That is roughly, not exactly, the order in which they were spoken.
+
+    Earlier context (T43a): the recent-turns window holds `max_turns` lines within
+    `max_context_chars`. Customer lines that leave it (except backchannels) are kept, newest
+    within `max_earlier_chars` (0 = off), as a short "what the customer said earlier" block
+    ahead of the recent turns, so the pipeline can read a question in the customer's setting
+    (their model, deployment, language, ...) stated minutes before. No extra LLM call.
     """
 
     def __init__(
@@ -208,6 +222,7 @@ class Core:
         merge_gap_s: float | None = None,
         sleep: Callable[[float], Awaitable[object]] = asyncio.sleep,
         max_kept_age_s: float = DEFAULT_MAX_KEPT_AGE_S,
+        max_earlier_chars: int = DEFAULT_MAX_EARLIER_CHARS,
     ) -> None:
         if max_turns < 1 or max_context_chars < 1:
             raise ValueError("max_turns and max_context_chars must be >= 1")
@@ -217,6 +232,8 @@ class Core:
             raise ValueError("hold_s and merge_gap_s must be >= 0")
         if max_kept_age_s < 0:
             raise ValueError("max_kept_age_s must be >= 0")
+        if max_earlier_chars < 0:
+            raise ValueError("max_earlier_chars must be >= 0")
         if hold_s > 0 and merge_gap_s is None:
             raise ValueError("hold_s needs merge_gap_s (a held fragment is merged)")
         self._pipeline = pipeline
@@ -225,6 +242,9 @@ class Core:
         self.min_question_chars = min_question_chars
         self._clock = clock
         self._turns: deque[str] = deque(maxlen=max_turns)
+        self.max_earlier_chars = max_earlier_chars
+        # Customer statements that left the recent-turns window (oldest first, bounded).
+        self._earlier: deque[str] = deque()
         # Questions of cards already shown in this call (newest last), so they aren't repeated.
         self._answered: deque[str] = deque(maxlen=max_answered)
         self._pending: list[_Job] = []
@@ -252,22 +272,70 @@ class Core:
             budget = self.max_context_chars - len(prefix)
             # Keep the speaker label and cut only the oldest part of the text.
             line = prefix + text[-budget:] if budget > 0 else line[-self.max_context_chars:]
+        own = self._own_line_index()
+        if len(self._turns) == self._turns.maxlen:
+            own = self._pop_oldest(own)
         self._turns.append(line)
         while len(self._turns) > 1 and self._turns_chars() > self.max_context_chars:
-            self._turns.popleft()
+            own = self._pop_oldest(own)
+
+    def _own_line_index(self) -> int | None:
+        """Index of the open customer turn's own line in the window, or None."""
+        turn = self._turn
+        if turn is None or not turn.in_window:
+            return None
+        index = len(self._turns) - 1 - turn.after
+        return index if index >= 0 else None
+
+    def _pop_oldest(self, own: int | None) -> int | None:
+        """Drop the oldest window line; keep it as earlier context unless it is the open
+        turn's own line (its text comes back merged, so it is never in both places).
+        Returns the open turn's line index after the pop."""
+        line = self._turns.popleft()
+        if own == 0:
+            self._turn.in_window = False  # type: ignore[union-attr]
+            return None
+        self._retire(line)
+        return own - 1 if own is not None else None
 
     def _turns_chars(self) -> int:
         return sum(len(t) for t in self._turns) + max(len(self._turns) - 1, 0)
+
+    def _retire(self, line: str) -> None:
+        """Keep a customer line that left the recent window as earlier context (bounded)."""
+        prefix = f"{LABELS['customer']} "
+        if self.max_earlier_chars <= 0 or not line.startswith(prefix):
+            return
+        text = " ".join(line[len(prefix):].split())
+        if not text or is_backchannel(text):
+            return
+        limit = min(EARLIER_LINE_CHARS, self.max_earlier_chars)
+        if len(text) > limit:
+            text = text[: limit - 3].rstrip() + "..."
+        self._earlier.append(text)
+        while self._earlier_chars() > self.max_earlier_chars:
+            self._earlier.popleft()
+
+    def _earlier_chars(self) -> int:
+        return sum(len(t) for t in self._earlier)
+
+    def earlier(self) -> list[str]:
+        """Customer statements kept from before the recent-turns window (oldest first)."""
+        return list(self._earlier)
 
     def answered(self) -> list[str]:
         """Questions already shown on cards in this call (oldest first, bounded)."""
         return list(self._answered)
 
     def conversation(self) -> str:
-        """The current conversation text passed to the pipeline (header + recent turns)."""
+        """The current conversation text passed to the pipeline: header, what the customer
+        said earlier (once lines have left the recent window), then the recent turns."""
         body = "\n".join(self._turns)
-        header = self._context.header() if self._context else ""
-        return f"{header}\n\n{body}" if header else body
+        blocks = [self._context.header() if self._context else ""]
+        if self._earlier:
+            blocks.append(EARLIER_HEADER + "\n" + "\n".join(f"- {t}" for t in self._earlier))
+        head = "\n\n".join(block for block in blocks if block)
+        return f"{head}\n\n{body}" if head else body
 
     # ---------- intake ----------
 
@@ -294,8 +362,9 @@ class Core:
         received = self._clock()
         turn = self._turn
         if turn is not None and not self._continues(turn, event, received):
-            self._close_turn()
-            turn = None
+            if self._close_turn():
+                turn = None
+            # else: its held fragment could not be sent; this one joins it (nothing lost)
         if turn is None:
             turn = _Turn(fragments=[text], end=event.end, received=received)
             self._add_turn("customer", text)
@@ -303,8 +372,9 @@ class Core:
             turn.fragments.append(text)
             turn.end, turn.received = event.end, received
             self._drop_turn_line(turn)
+            turn.in_window = False  # its line is re-added below, merged
             self._add_turn("customer", " ".join(turn.fragments))
-            turn.after = 0
+            turn.after, turn.in_window = 0, True
             log.info("merged customer fragments: %d parts", len(turn.fragments))
         if self.merge_gap_s is None:
             self._submit(turn)  # merging off: every utterance stands alone
@@ -328,15 +398,31 @@ class Core:
 
     def _drop_turn_line(self, turn: _Turn) -> None:
         """Remove the turn's context line (only rep backchannels can follow it)."""
+        if not turn.in_window:  # the window already dropped it
+            return
         index = len(self._turns) - 1 - turn.after
-        if index >= 0:  # else the char budget already dropped it
+        if index >= 0:
             del self._turns[index]
 
-    def _close_turn(self) -> None:
-        """End the open turn; a held fragment is sent, never dropped."""
-        turn, self._turn = self._turn, None
+    def _close_turn(self) -> bool:
+        """End the open turn; a held fragment is sent as a kept job (which the T42c cap may
+        still drop later, see `_cap_kept`). True if the turn is closed.
+
+        If sending fails (logged, error type only), the turn stays open and held, so a later
+        close, the hold timer or the end of input sends it: the fragment is never lost here.
+        On a rep event this means the turn stays open across that rep turn, so the customer's
+        next fragment may merge with it even though the rep spoke in between.
+        """
+        turn = self._turn
         if turn is not None and turn.held:
-            self._submit(turn, keep=True)
+            try:
+                self._submit(turn, keep=True)
+            except Exception as exc:
+                log.warning("closing turn: could not send the held fragment: %s",
+                            type(exc).__name__)
+                return False
+        self._turn = None
+        return True
 
     def _submit(self, turn: _Turn, keep: bool = False) -> None:
         """Queue the turn's joined text as a pipeline job. Newest job wins: queued jobs are
