@@ -18,6 +18,7 @@ keyterms = [
 # critic_effort = "low"
 # cache_ttl = "5m"             # 5m | 1h
 # fetch_deadline = 60          # seconds
+# auto_refresh = true          # refresh a docs cache older than 7 days in the background
 # min_score = 8                # critic score threshold, 1-10 (--min-score / MIN_CRITIC_SCORE win)
 
 [routing]

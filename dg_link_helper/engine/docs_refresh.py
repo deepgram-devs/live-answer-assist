@@ -1,0 +1,180 @@
+"""Background docs refresh: a stale page cache is refetched after startup and the index swapped.
+
+The app starts on the cached pages right away. `refresh_docs` then checks the cache's age (its
+manifest, else its oldest page; see `DocsCache.refreshed_at`); if it is older than
+`stale_after_s` it refetches every docs page with the normal loader (`load_docs_index` with
+`refresh=True`: same fetch code, bounded concurrency and failure cache), builds the new index off
+the event loop and hands it to `swap` in one call. Readers keep whichever index they started with
+(see `CallSearch.swap_index`). Chunks of the current index that don't come from the sources
+(internal notes, FAQ rows) are carried over unchanged. Nothing waits on the refresh, so it gets
+its own, longer fetch deadline (`REFRESH_DEADLINE_S`); a refresh cut by the deadline doesn't
+reset the cache age, so the next start tries again. Any error is reported as a status line and
+the old index stays in use; the coroutine never raises except on cancellation (Ctrl-C), which
+returns promptly because fetches run in daemon threads.
+
+No env reads, no global state: cache dir, loader, fetcher, clock and callbacks are arguments.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import logging
+import time
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Sequence
+
+from dg_link_helper.engine.docs_index import (
+    DOC_FETCH_FAILED,
+    DOC_FETCH_FAILED_CACHED,
+    DOC_FETCH_TIMEOUT,
+    DOC_FETCHED,
+    DOC_STALE,
+    DOCS_CACHE_VERSION,
+    DocsCache,
+    DocsIndex,
+    LoadedDocs,
+    load_docs_index,
+    run_in_daemon_thread,
+)
+from dg_link_helper.engine.knowledge import DOCS_HOSTS, SourceLike, is_docs_url
+from dg_link_helper.engine.notes import with_notes
+
+log = logging.getLogger(__name__)
+
+DAY_S = 24 * 3600.0
+STALE_AFTER_S = 7 * DAY_S
+# Background fetch budget: nothing waits on it, so it is much longer than the startup deadline.
+REFRESH_DEADLINE_S = 300.0
+# Fewer parallel fetches than at startup: this runs during a call.
+REFRESH_CONCURRENCY = 4
+FAILED_STATUSES = frozenset({DOC_STALE, DOC_FETCH_FAILED, DOC_FETCH_FAILED_CACHED,
+                             DOC_FETCH_TIMEOUT})
+
+
+@dataclass(frozen=True)
+class RefreshOutcome:
+    """What a background refresh did: pages fetched, changed, failed, cut by the deadline."""
+
+    pages: int
+    changed: int
+    failed: int
+    swapped: bool
+    timed_out: int = 0
+
+
+def _page_hashes(cache: DocsCache, urls: Sequence[str]) -> dict[str, str | None]:
+    """url -> sha256 of its cached page (None if not cached). Disk only."""
+    hashes: dict[str, str | None] = {}
+    for url in urls:
+        text = cache.read(url)
+        hashes[url] = None if text is None else hashlib.sha256(text.encode()).hexdigest()
+    return hashes
+
+
+def _cache_date(refreshed_at: float) -> str:
+    return datetime.fromtimestamp(refreshed_at).strftime("%Y-%m-%d")
+
+
+def _counts(failed: int, timed_out: int) -> str:
+    deadline = f", {timed_out} not refreshed (deadline)" if timed_out else ""
+    return f"{failed} failed{deadline}"
+
+
+async def refresh_docs(
+    sources: Sequence[SourceLike],
+    *,
+    cache_dir: Path,
+    current: DocsIndex,
+    swap: Callable[[DocsIndex], None],
+    status: Callable[[str], None],
+    deadline_s: float | None = REFRESH_DEADLINE_S,
+    stale_after_s: float = STALE_AFTER_S,
+    load: Callable[..., Awaitable[LoadedDocs]] = load_docs_index,
+    fetch: Callable[[str], Any] | None = None,
+    clock: Callable[[], float] = time.time,
+    cache_version: str = DOCS_CACHE_VERSION,
+    concurrency: int = REFRESH_CONCURRENCY,
+    docs_hosts: Sequence[str] = DOCS_HOSTS,
+) -> RefreshOutcome | None:
+    """Refresh the docs cache if it is stale and swap in the new index (None if fresh/empty).
+
+    Status lines: "docs cache is N days old — refreshing in background…", then
+    "docs refreshed: X pages (Y changed | no changes, Z failed[, N not refreshed (deadline)])" or
+    "docs refresh failed: <reason>; using cache from <date>". The index is swapped only if a
+    page changed. `clock` is wall-clock time (age check and failure cache).
+    """
+    cache = DocsCache(cache_dir, version=cache_version, clock=clock)
+    try:
+        refreshed_at = await run_in_daemon_thread(cache.refreshed_at)
+    except Exception as exc:
+        log.warning("docs cache age check failed: %s", type(exc).__name__)
+        return None
+    if refreshed_at is None:
+        return None  # empty cache: startup already fetched what it could
+    age_s = clock() - refreshed_at
+    if age_s < stale_after_s:
+        return None
+    since = _cache_date(refreshed_at)
+    status(f"docs cache is {int(age_s // DAY_S)} days old — refreshing in background…")
+    try:
+        return await _refresh(
+            sources, cache, current=current, swap=swap, status=status, since=since,
+            deadline_s=deadline_s, load=load, fetch=fetch, clock=clock,
+            cache_version=cache_version, concurrency=concurrency, docs_hosts=docs_hosts,
+            cache_dir=cache_dir,
+        )
+    except Exception as exc:  # never crash the call: keep the old index
+        log.warning("docs refresh failed: %s", type(exc).__name__)
+        status(f"docs refresh failed: {type(exc).__name__}; using cache from {since}")
+        return None
+
+
+async def _refresh(
+    sources: Sequence[SourceLike],
+    cache: DocsCache,
+    *,
+    current: DocsIndex,
+    swap: Callable[[DocsIndex], None],
+    status: Callable[[str], None],
+    since: str,
+    deadline_s: float | None,
+    load: Callable[..., Awaitable[LoadedDocs]],
+    fetch: Callable[[str], Any] | None,
+    clock: Callable[[], float],
+    cache_version: str,
+    concurrency: int,
+    docs_hosts: Sequence[str],
+    cache_dir: Path,
+) -> RefreshOutcome:
+    urls = list(dict.fromkeys(s.url for s in sources if is_docs_url(s.url, docs_hosts)))
+    before = await run_in_daemon_thread(_page_hashes, cache, urls)
+    loaded = await load(
+        sources, cache_dir=cache_dir, refresh=True, fetch=fetch, concurrency=concurrency,
+        cache_version=cache_version, clock=clock, deadline_s=deadline_s,
+        docs_hosts=docs_hosts,
+    )
+    timed_out = len(loaded.timed_out)
+    fetched = [url for url, value in loaded.statuses.items() if value == DOC_FETCHED]
+    failed = sum(1 for url, value in loaded.statuses.items()
+                 if value in FAILED_STATUSES and url not in loaded.timed_out)
+    if not fetched:
+        status(f"docs refresh failed: no page could be fetched ({_counts(failed, timed_out)}); "
+               f"using cache from {since}")
+        return RefreshOutcome(pages=0, changed=0, failed=failed, swapped=False,
+                              timed_out=timed_out)
+    after = await run_in_daemon_thread(_page_hashes, cache, fetched)
+    changed = sum(1 for url in fetched if after.get(url) != before.get(url))
+    if changed:
+        index = loaded.index
+        source_urls = {s.url for s in sources}
+        carried = [chunk for chunk in current.chunks if chunk.url not in source_urls]
+        if carried:  # internal knowledge (notes, FAQ rows): not part of the docs refresh
+            index = await run_in_daemon_thread(with_notes, index, carried)
+        swap(index)  # one call on the event loop: readers see the old or the new index
+    summary = f"{changed} changed" if changed else "no changes"
+    status(f"docs refreshed: {len(fetched)} pages ({summary}, {_counts(failed, timed_out)})")
+    return RefreshOutcome(pages=len(fetched), changed=changed, failed=failed,
+                          swapped=bool(changed), timed_out=timed_out)

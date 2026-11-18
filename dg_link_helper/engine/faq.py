@@ -156,18 +156,38 @@ class FaqHintRetriever:
         max_hint_chunks: int = DEFAULT_MAX_HINT_CHUNKS,
     ) -> None:
         self.inner = inner
-        self.index = index
         self.hints = dict(hints)
         self.max_hint_chunks = max_hint_chunks
-        self._pages: dict[str, list[int]] = {}
+        self._allowed = allowed
+        # (index, docs page -> chunk positions), replaced as one tuple by `swap_index`.
+        self._state = (index, self._page_positions(index))
+
+    @property
+    def index(self) -> DocsIndex:
+        return self._state[0]
+
+    def swap_index(self, index: DocsIndex) -> None:
+        """Pick hinted chunks from `index` from now on (a background docs refresh).
+
+        The page map is built first, then index and map are replaced together, so a search
+        never pairs one index with the other's chunk positions.
+        """
+        self._state = (index, self._page_positions(index))
+
+    def _page_positions(self, index: DocsIndex) -> dict[str, list[int]]:
+        pages: dict[str, list[int]] = {}
         for i, chunk in enumerate(index.chunks):
-            if is_internal_chunk(chunk) or (allowed is not None and not allowed(chunk.url)):
+            if is_internal_chunk(chunk) or (
+                self._allowed is not None and not self._allowed(chunk.url)
+            ):
                 continue
-            self._pages.setdefault(chunk.url, []).append(i)
+            pages.setdefault(chunk.url, []).append(i)
+        return pages
 
     def search(
         self, query: str, k: int = DEFAULT_K, *, context: str = "", topics: Sequence[str] = ()
     ) -> list[Chunk]:
+        index, pages = self._state  # read once: a swap mid-search never mixes indexes
         ranked = self.inner.search(query, k, context=context, topics=topics)
         if not self.hints or self.max_hint_chunks <= 0:
             return ranked
@@ -179,23 +199,23 @@ class FaqHintRetriever:
             for page in self.hints.get(faq.url, ()):
                 if len(added) >= self.max_hint_chunks:
                     return out
-                if page in present or page not in self._pages:
+                if page in present or page not in pages:
                     continue
                 if not self._make_room(out, added, k):
                     return out
-                extra = self._best_chunk(page, query, faq)
+                extra = self._best_chunk(index, pages[page], query, faq)
                 out.insert(out.index(anchor) + 1, extra)
                 added.append(extra)
                 present.add(page)
                 anchor = extra
         return out
 
-    def _best_chunk(self, page: str, query: str, faq: Chunk) -> Chunk:
+    @staticmethod
+    def _best_chunk(index: DocsIndex, positions: list[int], query: str, faq: Chunk) -> Chunk:
         text = f"{query} {faq.title} {faq.text}"[:HINT_QUERY_CHARS]
-        scores = self.index.score(text)
-        positions = self._pages[page]
+        scores = index.score(text)
         best = max(positions, key=lambda i: (scores.get(i, 0.0), -i))
-        return self.index.chunks[best]
+        return index.chunks[best]
 
     @staticmethod
     def _make_room(out: list[Chunk], added: list[Chunk], k: int) -> bool:

@@ -59,6 +59,7 @@ from dg_link_helper.engine.docs_index import (  # noqa: E402
     estimate_tokens,
     load_docs_index,
 )
+from dg_link_helper.engine.docs_refresh import REFRESH_DEADLINE_S, refresh_docs  # noqa: E402
 from dg_link_helper.engine.faq import FaqHintRetriever, faq_chunks, faq_hints  # noqa: E402
 from dg_link_helper.engine.guards import check_card  # noqa: E402
 from dg_link_helper.engine.llm import AnthropicLlm, LlmClient  # noqa: E402
@@ -204,6 +205,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="docs page cache (default: ./.cache/sources)")
     parser.add_argument("--refresh-sources", action="store_true",
                         help="refetch every docs page instead of using the cache")
+    parser.add_argument("--no-auto-refresh", dest="auto_refresh", action="store_false",
+                        default=None,
+                        help="don't refresh a docs cache older than 7 days in the background "
+                             "(default: profile setting auto_refresh, else on)")
     parser.add_argument("--fetch-deadline", metavar="SECONDS", type=positive_seconds,
                         default=None,
                         help="stop fetching docs pages after this long at startup; pages not "
@@ -294,6 +299,8 @@ def apply_profile(
         args.cache_ttl = settings.get("cache_ttl", DEFAULT_CACHE_TTL)
     if args.fetch_deadline is None:
         args.fetch_deadline = settings.get("fetch_deadline", DEFAULT_FETCH_DEADLINE_S)
+    if getattr(args, "auto_refresh", None) is None:
+        args.auto_refresh = settings.get("auto_refresh", True)
     args.keyterms = list(settings.get("keyterms", ()))
     args.routing = profile.routing  # team list for no_answer cards (engine gets it as an arg)
     args.writer_model = _env_model(
@@ -571,6 +578,49 @@ def has_internal(args: argparse.Namespace, index: DocsIndex) -> bool:
     return args.notes_dir is not None or any(is_faq_chunk(c) for c in index.chunks)
 
 
+def start_docs_refresh(
+    args: argparse.Namespace,
+    sources: list[Source],
+    index: DocsIndex,
+    swap: Callable[[DocsIndex], None],
+    status: Callable[[str], None],
+) -> asyncio.Task[Any] | None:
+    """Refresh a stale docs cache in the background, then `swap(new_index)`, unless off.
+
+    Skipped with --refresh-sources (already refreshed at startup) or --no-auto-refresh. Nothing
+    waits on it, so its fetch deadline is REFRESH_DEADLINE_S (or --fetch-deadline if longer).
+    """
+    if args.refresh_sources or not getattr(args, "auto_refresh", True):
+        return None
+    return asyncio.create_task(refresh_docs(
+        sources, cache_dir=args.cache_dir, current=index, swap=swap, status=status,
+        deadline_s=max(args.fetch_deadline, REFRESH_DEADLINE_S), load=load_docs_index,
+    ))
+
+
+def index_swapper(*targets: Any) -> Callable[[DocsIndex], None]:
+    """A `swap(index)` that calls `swap_index` on every target that has one (each once).
+
+    All targets swap in one synchronous call on the event loop, so no search runs in between.
+    """
+    unique = list({id(t): t for t in targets if hasattr(t, "swap_index")}.values())
+
+    def swap(index: DocsIndex) -> None:
+        for target in unique:
+            target.swap_index(index)
+
+    return swap
+
+
+async def stop_task(task: asyncio.Task[Any] | None) -> None:
+    """Cancel a background task and wait for it (it never waits on a slow fetch)."""
+    if task is None:
+        return
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError, Exception):
+        await task
+
+
 def make_retriever(
     index: DocsIndex,
     notes: bool,
@@ -635,6 +685,7 @@ async def run(
     capture = _make_capture(args)  # validates the WAV / devices before any network work
     if args.mic_as_customer:
         display.status("solo test mode: mic → customer channel (rep channel silent)")
+    refresh_task: asyncio.Task[Any] | None = None
     try:
         index = await load_index(args, sources, display.status)
         search, retriever = make_retriever(
@@ -665,6 +716,9 @@ async def run(
         )
         source = f"replaying {args.replay}" if args.replay is not None else "listening"
         display.status(f"{source} (Ctrl-C to stop)", state="listening")
+        refresh_task = start_docs_refresh(
+            args, sources, index, index_swapper(search, retriever), display.status
+        )
         async with contextlib.aclosing(stt.stream(capture.chunks())) as transcripts:
             if on_transcript is not None:
                 transcripts = tee_finals(transcripts, on_transcript)
@@ -677,6 +731,7 @@ async def run(
         raise
     finally:
         capture.close()
+        await stop_task(refresh_task)
     display.status(_finished_status(args), state="stopped")
 
 

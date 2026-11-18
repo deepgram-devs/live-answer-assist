@@ -80,6 +80,9 @@ DOC_FETCH_FAILED_CACHED = "fetch_failed (cached)"
 DOC_LINK_ONLY = "link_only"
 DOC_FETCH_TIMEOUT = "fetch_timeout"
 
+# Written into the page cache after a full refresh; its `refreshed_at` is the cache's age.
+MANIFEST_FILE = "manifest.json"
+
 # Reference breadcrumb topics -> docs topics, so reference and docs pages share labels.
 # Keys are lowercase; values are topic names used in sources.csv.
 TOPIC_ALIASES: dict[str, str] = {
@@ -156,7 +159,7 @@ _NON_WORD_RE = re.compile(r"[^a-z0-9]+")
 # "ums and uhs": filler plurals too short for the plural rule.
 _FILLER_PLURALS = {"ums": "um", "uhs": "uh"}
 # Temp files written by DocsCache._atomic_write: 16-hex-char key + ".md.tmp" / ".failed.tmp".
-_TEMP_NAME_RE = re.compile(r"[0-9a-f]{16}\.(?:md|failed)\.tmp")
+_TEMP_NAME_RE = re.compile(r"(?:[0-9a-f]{16}\.(?:md|failed)|manifest\.json)\.tmp")
 # "um"/"uh" are not stopwords: they are content words in the docs (filler words feature), and
 # Deepgram strips them from transcripts unless `filler_words=true`, so they rarely reach a query
 # as noise.
@@ -466,11 +469,16 @@ class DocsIndex:
 
 @dataclass(frozen=True)
 class LoadedDocs:
-    """The built index plus per-source load status (url -> DOC_* value)."""
+    """The built index plus per-source load status (url -> DOC_* value).
+
+    `timed_out` lists the pages whose fetch was cut by the deadline (status DOC_FETCH_TIMEOUT,
+    or DOC_STALE when a cached copy was used).
+    """
 
     index: DocsIndex
     statuses: dict[str, str] = field(default_factory=dict)
     elapsed_s: float = 0.0
+    timed_out: frozenset[str] = frozenset()
 
 
 class DocsCache:
@@ -524,6 +532,29 @@ class DocsCache:
     def write_failure(self, url: str, reason: str) -> None:
         entry = {"url": url, "failed_at": self._clock(), "reason": reason}
         self._atomic_write(self.failure_path(url), json.dumps(entry))
+
+    def write_manifest(self, refreshed_at: float, statuses: Mapping[str, str]) -> None:
+        """Record a finished refresh (wall-clock time + status counts) in `manifest.json`."""
+        counts = Counter(statuses.values())
+        entry = {"refreshed_at": refreshed_at, "pages": len(statuses), "statuses": dict(counts)}
+        self._atomic_write(self.dir / MANIFEST_FILE, json.dumps(entry))
+
+    def refreshed_at(self) -> float | None:
+        """When the cache was last refreshed (wall clock), or None if it holds no pages.
+
+        The manifest's `refreshed_at` if there is a valid one; otherwise the oldest page's
+        write time (mtime): a cache filled by normal startups is as old as its oldest page.
+        """
+        try:
+            entry = json.loads((self.dir / MANIFEST_FILE).read_text(encoding="utf-8"))
+            return float(entry["refreshed_at"])
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        try:
+            mtimes = [path.stat().st_mtime for path in self.dir.glob("*.md")]
+        except OSError:
+            return None
+        return min(mtimes) if mtimes else None
 
     def remove_stray_temp_files(self) -> int:
         """Delete leftover `<key>.md.tmp` / `<key>.failed.tmp` files; return how many.
@@ -666,8 +697,11 @@ async def _load_pages(
     refresh: bool,
     deadline_at: float | None,
     progress: Callable[[int, int], None] | None,
-) -> dict[str, tuple[str | None, str]]:
-    """url -> (markdown or None, DOC_* status); fetches stop at `deadline_at` (monotonic)."""
+) -> tuple[dict[str, tuple[str | None, str]], frozenset[str]]:
+    """url -> (markdown or None, DOC_* status), plus the urls cut by the deadline.
+
+    Fetches stop at `deadline_at` (monotonic).
+    """
     state = await asyncio.to_thread(_read_cache, cache, urls, refresh)
     pages: dict[str, tuple[str | None, str]] = {}
     to_fetch: list[str] = []
@@ -681,7 +715,7 @@ async def _load_pages(
         else:
             to_fetch.append(url)
     if not to_fetch:
-        return pages
+        return pages, frozenset()
     semaphore = asyncio.Semaphore(max(concurrency, 1))
     done = [0]
 
@@ -704,10 +738,31 @@ async def _load_pages(
         for task in pending:
             task.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
+    timed_out: set[str] = set()
     for url, task in tasks.items():
         fetched = None if task in pending or task.cancelled() else task.result()
+        if fetched is None:
+            timed_out.add(url)
         pages[url] = _page_result(state[url][0], fetched, url)
-    return pages
+    return pages, frozenset(timed_out)
+
+
+def _build_index(
+    sources: Sequence[SourceLike],
+    pages: Mapping[str, tuple[str | None, str]],
+    max_chunk_tokens: int,
+    topic_aliases: Mapping[str, str],
+) -> tuple[DocsIndex, dict[str, str]]:
+    """Chunk every source and build the index (CPU-bound: run it in a worker thread)."""
+    chunks: list[Chunk] = []
+    statuses: dict[str, str] = {}
+    for source in sources:
+        if source.url in statuses:  # duplicate row: index the page once
+            continue
+        markdown, status = pages.get(source.url, (None, DOC_LINK_ONLY))
+        statuses[source.url] = status
+        chunks.extend(build_chunks(source, markdown, max_chunk_tokens, topic_aliases))
+    return DocsIndex(chunks), statuses  # ~0.5 s for ~4k chunks
 
 
 def build_chunks(
@@ -755,7 +810,9 @@ async def load_docs_index(
     each page fetch that finished (deadline-cancelled fetches are not counted). Stray temp files
     from an interrupted earlier run are removed from the cache first. Cache reads run
     in a worker thread; fetches (and their cache writes) run in daemon threads, so a deadline
-    or Ctrl-C never waits for a slow request.
+    or Ctrl-C never waits for a slow request; chunking and the index build also run in a worker
+    thread. A refresh that fetched at least one page and had no page cut by the deadline writes
+    the cache manifest (see `DocsCache.refreshed_at`, used for the auto-refresh age check).
     """
     started = time.monotonic()
     if fetch is None:
@@ -767,20 +824,19 @@ async def load_docs_index(
     )
     await asyncio.to_thread(cache.remove_stray_temp_files)
     urls = list(dict.fromkeys(s.url for s in sources if is_docs_url(s.url, docs_hosts)))
-    pages = await _load_pages(
+    pages, timed_out = await _load_pages(
         urls, cache, fetch, concurrency=concurrency, refresh=refresh,
         deadline_at=None if deadline_s is None else started + deadline_s, progress=progress,
     )
-    chunks: list[Chunk] = []
-    statuses: dict[str, str] = {}
-    for source in sources:
-        if source.url in statuses:  # duplicate row: index the page once
-            continue
-        markdown, status = pages.get(source.url, (None, DOC_LINK_ONLY))
-        statuses[source.url] = status
-        chunks.extend(build_chunks(source, markdown, max_chunk_tokens, topic_aliases))
-    index = await asyncio.to_thread(DocsIndex, chunks)  # ~0.5 s for ~4k chunks
-    return LoadedDocs(index=index, statuses=statuses, elapsed_s=time.monotonic() - started)
+    index, statuses = await asyncio.to_thread(
+        _build_index, sources, pages, max_chunk_tokens, topic_aliases
+    )
+    # Only a complete refresh resets the cache age: pages cut by the deadline weren't refreshed
+    # (a real fetch failure counts as done; its cached copy is kept and retried later).
+    if refresh and not timed_out and DOC_FETCHED in statuses.values():
+        await asyncio.to_thread(cache.write_manifest, clock(), statuses)
+    return LoadedDocs(index=index, statuses=statuses, elapsed_s=time.monotonic() - started,
+                      timed_out=timed_out)
 
 
 # ---------- retrieval for the card pipeline ----------

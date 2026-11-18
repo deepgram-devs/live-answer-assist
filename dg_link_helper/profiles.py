@@ -36,8 +36,11 @@ NUMBER_SETTINGS = frozenset({"fetch_deadline"})
 SCORE_SETTINGS = frozenset({"min_score"})
 # Lists of strings (Deepgram keyterm prompting); validated by the STT adapter's own rules.
 LIST_SETTINGS = frozenset({"keyterms"})
+# true/false switches (auto_refresh: refresh a docs cache older than 7 days in the background).
+BOOL_SETTINGS = frozenset({"auto_refresh"})
 SETTING_KEYS = (
     STRING_SETTINGS | set(CHOICE_SETTINGS) | NUMBER_SETTINGS | LIST_SETTINGS | SCORE_SETTINGS
+    | BOOL_SETTINGS
 )
 ROUTING_KEYS = frozenset({"teams", "default"})
 TEAM_KEYS = frozenset({"name", "covers"})
@@ -101,6 +104,10 @@ def _check_setting(key: str, value: Any, where: str) -> Any:
             raise ProfileError(
                 f"{where}: settings.{key} must be an integer from 1 to 10"
             ) from None
+    if key in BOOL_SETTINGS:
+        if not isinstance(value, bool):
+            raise ProfileError(f"{where}: settings.{key} must be true or false")
+        return value
     if key in LIST_SETTINGS:
         if not isinstance(value, list):
             raise ProfileError(f"{where}: settings.{key} must be a list of strings")

@@ -195,6 +195,8 @@ dg-link-helper --replay call.wav | --live | --list-devices | --list-profiles | -
   --mic-as-customer        solo test mode (--live only): mic is the customer channel
   --cache-dir PATH         docs page cache (default: ./.cache/sources)
   --refresh-sources        refetch every docs page instead of using the cache
+  --no-auto-refresh        don't refresh a docs cache older than 7 days in the background
+                           (default: profile auto_refresh, else on)
   --fetch-deadline SECONDS stop fetching docs pages after this long at startup
                            (default: profile setting, else 60)
   --prompts-dir PATH       prompt files (default: the repo's prompts/)
@@ -374,6 +376,7 @@ writer_effort = "low"     # low | medium | high
 critic_effort = "low"
 cache_ttl = "5m"          # 5m | 1h
 fetch_deadline = 60       # seconds
+auto_refresh = true       # refresh a docs cache older than 7 days in the background
 keyterms = ["async", "SDK", "WebSocket", "Nova-3"]   # Deepgram keyterm prompting
 min_score = 8             # critic score threshold, 1-10
 
@@ -583,6 +586,20 @@ indexed by title and `notes` only.
 
 When the docs change, run once with `--refresh-sources` to refetch every page (a page that fails
 to refetch keeps its cached copy). Deleting the cache folder has the same effect.
+
+You rarely need to: when the cache is older than 7 days (since its last complete refresh,
+recorded in `manifest.json` in the cache folder; a cache from before this feature is as old as
+its oldest page, so the first start after upgrading usually refreshes), the app starts on the
+cached pages right away and refetches them in the background once it is listening (`docs cache
+is N days old — refreshing in background…`). The new search index is swapped in only when it is
+fully built (`docs refreshed: X pages (Y changed, Z failed)`); a card already being written keeps
+the index it started with, the first card never waits for it, and internal notes and FAQ rows
+carry over. The background refresh has its own 5-minute fetch budget; pages it couldn't reach
+in time are reported as `not refreshed (deadline)` and the cache stays stale, so the next start
+tries again. If nothing could be fetched, the app keeps the old cache (`docs refresh failed:
+<reason>; using cache from <date>`). Rebuilding the index takes about a second of CPU in a
+background thread, which can briefly slow a card that is being written at that moment. Turn it
+off with `--no-auto-refresh` or `auto_refresh = false` in the profile's `[settings]`.
 
 The first (uncached) start can take a while. After 2 seconds a `fetching docs pages: N/M` line shows
 progress. Fetching stops after `--fetch-deadline` seconds (default 60): pages not loaded by then use

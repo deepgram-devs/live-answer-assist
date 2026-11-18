@@ -15,6 +15,11 @@
   chunks that are already lexically close to its best match, so a clearly different question
   ("how do I get word timestamps?" after an SDK question) is not pulled back to the old topic.
 
+- Index swap: `swap_index` replaces the index mid-call (background docs refresh). Every method
+  reads `self.index` once and uses that object throughout, so a search sees the old or the new
+  index, never a mix. Interim candidates are chunk positions, so they are kept with the index
+  they came from and dropped if it changed; topic scores (topic names) carry over.
+
 No env reads, no global state; one `CallSearch` per call.
 """
 
@@ -95,9 +100,16 @@ class CallSearch:
         self._last_run: float | None = None
         self._last_text = ""
         self._candidates: dict[int, float] = {}
-        # Finished customer utterance text -> its interim candidates, until it is searched.
-        self._prepared: OrderedDict[str, dict[int, float]] = OrderedDict()
+        self._candidates_index = index  # the index `_candidates` positions refer to
+        # Finished customer utterance text -> (its index, its interim candidates), until searched.
+        self._prepared: OrderedDict[str, tuple[DocsIndex, dict[int, float]]] = OrderedDict()
         self.interim_searches = 0
+        self.swaps = 0
+
+    def swap_index(self, index: DocsIndex) -> None:
+        """Use `index` from now on (one attribute assignment; in-flight searches keep theirs)."""
+        self.index = index
+        self.swaps += 1
 
     # ---------- state (read-only views) ----------
 
@@ -108,7 +120,10 @@ class CallSearch:
 
     def candidate_chunks(self) -> list[Chunk]:
         """Candidate chunks for the current utterance, best first."""
-        return [chunk for chunk, _ in self.index.top(self._candidates, CANDIDATE_K)]
+        index, candidates = self._candidates_index, self._candidates
+        if index is not self.index:  # the index was swapped: positions no longer apply
+            return []
+        return [chunk for chunk, _ in index.top(candidates, CANDIDATE_K)]
 
     def topic_scores(self) -> dict[str, float]:
         """Current decayed topic scores."""
@@ -134,7 +149,8 @@ class CallSearch:
             if event.speaker == "customer":
                 self._finish_customer(text)
             elif text:
-                self._note_turn(self.index.top(self.index.score(text), TOPIC_TURN_CHUNKS),
+                index = self.index
+                self._note_turn(index.top(index.score(text), TOPIC_TURN_CHUNKS),
                                 REP_TURN_WEIGHT)
             return
         if event.speaker != "customer" or not text:
@@ -163,16 +179,18 @@ class CallSearch:
         if text == self._last_text:
             return
         self._last_run, self._last_text = now, text
-        scores = self.index.score(text, topics=self.current_topics(), **self._boost_for(text))
-        ranked = self.index.rank(scores, CANDIDATE_K)
+        index = self.index
+        scores = index.score(text, topics=self.current_topics(), **self._boost_for(text))
+        ranked = index.rank(scores, CANDIDATE_K)
         best = ranked[0][1] if ranked else 0.0
         self._candidates = {i: value / best for i, value in ranked} if best > 0 else {}
+        self._candidates_index = index
         self.interim_searches += 1
 
     def _finish_customer(self, text: str) -> None:
         """Freeze the utterance's candidates for its final search; reset interim state."""
         if text and self._candidates:
-            self._prepared[text] = self._candidates
+            self._prepared[text] = (self._candidates_index, self._candidates)
             self._prepared.move_to_end(text)
             while len(self._prepared) > MAX_PREPARED:
                 self._prepared.popitem(last=False)
@@ -221,14 +239,17 @@ class CallSearch:
         recorded for this exact utterance are merged in with a small weight, but only if the
         final query itself matches something (candidates never stand in for a miss).
         """
+        index = self.index  # read once: a concurrent swap never mixes two indexes
         hints = list(dict.fromkeys([*topics, *self.current_topics()]))
-        scores = self.index.score(query, context=context, topics=hints, **self._boost_for(query))
-        candidates = self._prepared.pop(query.strip(), None)
+        scores = index.score(query, context=context, topics=hints, **self._boost_for(query))
+        prepared_index, candidates = self._prepared.pop(query.strip(), (None, None))
+        if prepared_index is not index:  # recorded against a swapped-out index
+            candidates = None
         if candidates and scores:
             best = max(scores.values())
             for i, value in candidates.items():
                 scores[i] = scores.get(i, 0.0) + self.candidate_weight * best * value
-        ranked = self.index.top(scores, k)
+        ranked = index.top(scores, k)
         self._note_turn(ranked, CUSTOMER_TURN_WEIGHT)
         log.debug("search: topics=%s candidates=%d results=%d",
                   hints, len(candidates or ()), len(ranked))

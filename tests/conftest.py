@@ -4,17 +4,25 @@ Knowledge packages: the real `packages/<name>/data/` holds internal FAQ content 
 the FAQ is synced. Tests must never read it, and their output must not depend on whether it
 exists, so every test sees a copy of the committed `package.toml` files with no data.
 Tests that need FAQ data build their own fixture package.
+
+Background docs refresh: no test starts it unless it requests `allow_auto_refresh`, so a stale
+docs cache can never make a test fetch pages over the network.
 """
 
 from __future__ import annotations
 
 import shutil
+import wave
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from dg_link_helper import cli, packages
+from dg_link_helper.engine.docs_index import Chunk, DocsIndex, LoadedDocs
 from dg_link_helper.eval import scorecard
+from dg_link_helper.events import TranscriptEvent
+from tests.fakes import FakeLlm, critic_json
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -34,3 +42,86 @@ def _no_real_package_data(monkeypatch: pytest.MonkeyPatch, committed_packages_di
     """Point every packages-dir lookup at the data-free copy."""
     for module in (cli, packages, scorecard):
         monkeypatch.setattr(module, "default_packages_dir", lambda: committed_packages_dir)
+
+
+# ---------- background docs refresh (T36) ----------
+
+@pytest.fixture(autouse=True)
+def _no_background_docs_refresh(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Replace `cli.start_docs_refresh` with a no-op unless the test requests
+    `allow_auto_refresh`."""
+    if "allow_auto_refresh" not in request.fixturenames:
+        monkeypatch.setattr(cli, "start_docs_refresh", lambda *args, **kwargs: None)
+
+
+@pytest.fixture
+def allow_auto_refresh() -> None:
+    """Opt in to the real `cli.start_docs_refresh` (use with a fake loader/fetcher)."""
+
+
+class ScriptedStt:
+    """Stands in for DeepgramStt: drains the audio, awaits `action` (if set), yields `events`."""
+
+    events: list[TranscriptEvent] = []
+    action: Any = None
+
+    def __init__(self, **kwargs: Any) -> None:
+        self.kwargs = kwargs
+
+    async def stream(self, audio):
+        async for _ in audio:
+            pass
+        if ScriptedStt.action is not None:
+            await ScriptedStt.action()
+        for event in ScriptedStt.events:
+            yield event
+
+
+CLI_DIAR = "https://developers.deepgram.com/docs/diarization"
+CLI_QUESTION = "Can you send me the diarization docs?"
+CLI_CARD = (f"QUESTION: {CLI_QUESTION}\nSAY THIS: Turn on diarization with diarize=true.\n"
+            f"DETAILS:\nLINKS:\n- Speaker Diarization — {CLI_DIAR}\nCONFIDENCE: High — none")
+
+
+@pytest.fixture
+def cli_replay(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
+    """A `cli.main` replay with fake keys, LLM, STT and docs loader (no network, no audio).
+
+    State: `argv(*extra)` builds replay args, `index_kwargs` records the docs loader call,
+    `stt` is the STT class (set `.action` / `.events`), `question` is the scripted question.
+    """
+    monkeypatch.setenv("DEEPGRAM_API_KEY", "dg-test-key")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "an-test-key")
+    for name in ("WRITER_MODEL", "CRITIC_MODEL", "WRITER_EFFORT", "CRITIC_EFFORT",
+                 "MIN_CRITIC_SCORE"):
+        monkeypatch.delenv(name, raising=False)
+    llm = FakeLlm(handler=lambda call: (
+        critic_json() if "# Card to review" in call.user else CLI_CARD))
+    state: dict[str, Any] = {"question": CLI_QUESTION, "stt": ScriptedStt}
+
+    async def fake_load_docs_index(sources, **kw):
+        state["index_kwargs"] = kw
+        chunk = Chunk(url=CLI_DIAR, title="Speaker Diarization", text="Set diarize=true.",
+                      topic="Speech-to-text")
+        return LoadedDocs(index=DocsIndex([chunk]),
+                          statuses={s.url: "cached" for s in sources}, elapsed_s=0.0)
+
+    ScriptedStt.action = None
+    ScriptedStt.events = [TranscriptEvent(speaker="customer", text=CLI_QUESTION,
+                                          is_final=True, utterance_end=True)]
+    monkeypatch.setattr(cli, "AnthropicLlm", lambda api_key, **kw: llm)
+    monkeypatch.setattr(cli, "load_docs_index", fake_load_docs_index)
+    monkeypatch.setattr(cli, "DeepgramStt", ScriptedStt)
+    wav = tmp_path / "call.wav"
+    with wave.open(str(wav), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(16000)
+        handle.writeframes(b"\x00\x00" * 3200)  # 0.2 s
+    state["argv"] = lambda *extra: [
+        "--replay", str(wav), "--sources", str(REPO / "sources.csv"),
+        "--cache-dir", str(tmp_path / "cache"), "--no-warmup", *extra,
+    ]
+    return state
