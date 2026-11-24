@@ -19,6 +19,16 @@ it is indexed from there.
 is never an approved URL, so the URL allowlist guard (unchanged) drops any card linking it. The
 retrieved block shows where the page is as a breadcrumb hint, not a URL (`page_hint`), labeled
 "not linkable" (see `answer.format_retrieved`). Linkable pages come only from sources.csv (customer_safe=yes).
+A page listed in sources.csv with customer_safe other than yes is excluded: someone decided it
+is not customer-safe, so it is not indexed from here either (`blocked_urls`).
+
+**Third-party text.** Extra chunk text is neutralized line by line (`neutralize_extra_text`):
+a line that starts like a retrieved-block header (`#`, `[S1]`, `URL:`, `Source:`, `Topic:`,
+...), also inside code fences, gets a leading backslash, so it can't pass for a section header
+or a source URL line. Every Unicode line break (`\r`, `\v`, `\f`, `\x1c`-`\x1e`, `\x85`,
+U+2028, U+2029: whatever `str.splitlines` splits on) becomes `\n` first, so no line hides behind
+another kind of break. Section headings are neutralized the same way, per heading level.
+Titles and topics are single lines (`one_line`). Docs chunks are untouched.
 
 No env reads, no module-level paths, no global state: cache dir, fetcher and clock are arguments.
 A failed fetch keeps the last good cached copy; nothing here raises on network errors.
@@ -93,6 +103,20 @@ _LINK_RE = re.compile(r"\[([^\]\n]{1,300})\]\(\s*<?([^)\s>]{1,2000})>?(?:\s+\"[^
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 # A Source: line must follow its page heading within this many non-blank lines.
 _SOURCE_LOOKAHEAD = 3
+# A line that could pass for structure in the retrieved block (see `answer._page_header`,
+# `answer._retrieved_block`): a Markdown heading or comment ('#'), a source tag ('[S3]'), a
+# speaker tag ('[Customer]', '[Deepgram - Rep]'), or a header label ('URL:', 'Source:',
+# 'Topic:', 'Page overview (', 'Extra source (', 'internal note:', 'internal FAQ:', ...),
+# optionally after indentation and bold/italic markers. Group 1 is the indentation.
+_HEADER_LIKE_RE = re.compile(
+    r"^(\s*)(?=[*_]*\s*(?:#"
+    r"|\[\s*(?:s\s*\d+|customer|deepgram\b[^\]\n]*)\s*\]"
+    r"|(?:urls?|sources?|topic|page overview|extra source|internal note|internal faq)\s*[:(]"
+    r"|reference material from|knowledge sources))",
+    re.IGNORECASE,
+)
+# Every line break `str.splitlines` honours, other than a plain "\n".
+_OTHER_BREAKS_RE = re.compile("\r\n|[\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]")
 
 
 @dataclass(frozen=True)
@@ -130,6 +154,7 @@ class LoadedExtras:
     """Extra-source chunks plus counts for the status line.
 
     `pages`: pages that produced chunks; `skipped`: pages already in the approved sources;
+    `excluded`: pages listed in sources.csv as not customer-safe (not indexed);
     `failed`: files with no copy (fetch failed or deadline, nothing cached); `stale`: files whose
     refetch failed, last good copy used.
     """
@@ -138,6 +163,7 @@ class LoadedExtras:
     sources: int = 0
     pages: int = 0
     skipped: int = 0
+    excluded: int = 0
     failed: int = 0
     stale: int = 0
     statuses: dict[str, str] = field(default_factory=dict)
@@ -194,6 +220,52 @@ def page_key(url: str) -> str:
     return urlunparse((parts.scheme.lower(), parts.netloc.lower(), path, "", "", ""))
 
 
+def one_line(text: str) -> str:
+    """`text` as one line: newlines and other whitespace runs become single spaces."""
+    return " ".join((text or "").split())
+
+
+def normalize_breaks(text: str) -> str:
+    """`text` with every line break `str.splitlines` knows (CRLF, CR, VT, FF, FS/GS/RS, NEL,
+    U+2028, U+2029) turned into "\n"; nothing else changes."""
+    return _OTHER_BREAKS_RE.sub("\n", text)
+
+
+def neutralize_line(line: str) -> str:
+    """`line` with a backslash before its first character if it looks like a retrieved-block
+    header (see `_HEADER_LIKE_RE`); other lines unchanged. Idempotent.
+
+    Escaping instead of stripping (as `brief.neutralize_line` does for the rep's brief) keeps
+    the text intact: extra pages are docs-like content with code comments ('# install') and
+    labels the answer may need, and the backslash alone stops the line passing for structure.
+    """
+    return _HEADER_LIKE_RE.sub(r"\1\\", line, count=1)
+
+
+def neutralize_extra_text(text: str) -> str:
+    """Third-party chunk text with all line breaks made "\n" (`normalize_breaks`) and every
+    header-like line neutralized (`neutralize_line`), code fences included."""
+    return "\n".join(neutralize_line(line) for line in normalize_breaks(text).split("\n"))
+
+
+def neutralize_heading(heading: str) -> str:
+    """A section heading path ("A > B") as one line, each level neutralized."""
+    return " > ".join(neutralize_line(part) for part in one_line(heading).split(" > "))
+
+
+def blocked_key(url: str) -> str:
+    """`page_key` that also treats http/https and a leading `www.` as the same page, for the
+    not-customer-safe check (fails closed: more spellings match)."""
+    key = page_key(url)
+    try:
+        parts = urlparse(key)
+    except ValueError:
+        return key
+    netloc = parts.netloc.removeprefix("www.")
+    scheme = "https" if parts.scheme in ("http", "https") else parts.scheme
+    return urlunparse((scheme, netloc, parts.path, "", "", ""))
+
+
 def _host(url: str) -> str:
     try:
         return (urlparse(url).hostname or "").lower()
@@ -221,12 +293,13 @@ def parse_llms_index(
 
     Only https list-item links on the index's own host are kept, pointing at a `.md`
     file or an extension-less page (whose `.md` is fetched); spec files (`.yaml`, `.json`,
-    `.txt`, ...) are skipped. Links inside code fences are ignored.
+    `.txt`, ...) are skipped. Links inside code fences are ignored. Every line break counts
+    (`normalize_breaks`).
     """
     host = _host(base_url)
     entries: list[IndexEntry] = []
     seen: set[str] = set()
-    for _, line, fenced in _outside_fences(text.replace("\r\n", "\n").split("\n")):
+    for _, line, fenced in _outside_fences(normalize_breaks(text).split("\n")):
         if fenced or not _LIST_ITEM_RE.match(line):
             continue
         match = _LINK_RE.search(line)
@@ -285,9 +358,10 @@ def split_llms_full(text: str, base_url: str) -> list[FullPage]:
     If any page heading is followed by a `Source: <url>` line, only such headings start a page
     (a `# ` heading inside a page stays part of it) and the Source line gives the page URL
     (removed from the text). Otherwise every level-1 heading starts a page. Pages without a
-    Source URL get `<file url>#<title slug>`. Text before the first page is dropped.
+    Source URL get `<file url>#<title slug>`. Text before the first page is dropped. Every line
+    break counts (`normalize_breaks`), so no page boundary hides behind a CR or U+2028.
     """
-    lines = text.replace("\r\n", "\n").split("\n")
+    lines = normalize_breaks(text).split("\n")
     fenced = [f for _, _, f in _outside_fences(lines)]
     heads: list[tuple[int, int | None]] = []
     for i, line in enumerate(lines):
@@ -341,15 +415,24 @@ def split_sections(
     min_tokens: int = MIN_SECTION_TOKENS,
 ) -> list[Chunk]:
     """Chunks of one extra page: heading-split like the docs, tiny sections merged, numbered
-    in page order, each with the page overview; keys are `extra:<url>` (never linkable)."""
+    in page order, each with the page overview; keys are `extra:<url>` (never linkable).
+
+    All line breaks become "\n" before splitting; chunk text and headings are neutralized
+    (`neutralize_extra_text`, `neutralize_heading`) after it, so real headings still split the
+    page; title and topic are single lines.
+    """
     max_chars = max(max_tokens * CHARS_PER_TOKEN, 200)
-    chunks = chunk_markdown(markdown, url=EXTRA_URL_PREFIX + url, title=title or url,
-                            topic=topic, max_tokens=max_tokens, drop_quoted_preamble=True)
+    markdown = normalize_breaks(markdown)
+    chunks = chunk_markdown(markdown, url=EXTRA_URL_PREFIX + url, title=one_line(title or url),
+                            topic=one_line(topic), max_tokens=max_tokens,
+                            drop_quoted_preamble=True)
     chunks = _merge_tiny(chunks, min_tokens, max_chars)
     if not chunks:
         return []
-    summary = page_summary(chunks, description)
-    return [replace(chunk, seq=i, page_summary=summary) for i, chunk in enumerate(chunks)]
+    summary = page_summary(chunks, one_line(description))
+    return [replace(chunk, seq=i, page_summary=summary, text=neutralize_extra_text(chunk.text),
+                    heading=neutralize_heading(chunk.heading))
+            for i, chunk in enumerate(chunks)]
 
 
 # ---------- fetching ----------
@@ -433,18 +516,23 @@ def _plan(
     files: dict[str, tuple[str | None, str]],
     known: set[str],
     topic_aliases: Mapping[str, str],
-) -> tuple[list[_Page], int]:
-    """Pages to index from the top-level files (llms.txt entries still need a fetch) and the
-    number skipped as already approved (or listed twice)."""
+    blocked: frozenset[str] = frozenset(),
+) -> tuple[list[_Page], int, int]:
+    """Pages to index from the top-level files (llms.txt entries still need a fetch), the
+    number skipped as already approved (or listed twice) and the number excluded as not
+    customer-safe (`blocked`, normalized with `blocked_key`)."""
     pages: list[_Page] = []
     seen = set(known)
-    skipped = 0
+    skipped = excluded = 0
 
     def add(page: _Page) -> None:
-        nonlocal skipped
+        nonlocal skipped, excluded
         key = page_key(page.url)
         if key in seen:
             skipped += 1
+            return
+        if blocked_key(page.url) in blocked:
+            excluded += 1
             return
         seen.add(key)
         pages.append(page)
@@ -453,7 +541,7 @@ def _plan(
         text, _ = files.get(source.url, (None, ""))
         if not text:
             continue
-        topic = canonical_topic(source.topic, topic_aliases)
+        topic = canonical_topic(one_line(source.topic), topic_aliases)
         if source.kind == KIND_MARKDOWN:
             add(_Page(title=source.title or source.url, url=source.url, topic=topic,
                       markdown=text))
@@ -464,7 +552,7 @@ def _plan(
             for entry in parse_llms_index(text, source.url, max_pages=source.max_pages):
                 add(_Page(title=entry.title, url=entry.url, topic=topic,
                           description=entry.description, md_url=entry.md_url))
-    return pages, skipped
+    return pages, skipped, excluded
 
 
 def _chunk_pages(pages: Sequence[_Page], max_tokens: int, min_tokens: int) -> list[Chunk]:
@@ -483,6 +571,7 @@ async def load_extra_sources(
     *,
     cache_dir: Path,
     known_urls: Iterable[str] = (),
+    blocked_urls: Iterable[str] = (),
     refresh: bool = False,
     fetch: Callable[[str], str | FetchResult] | None = None,
     concurrency: int = FETCH_CONCURRENCY,
@@ -500,7 +589,9 @@ async def load_extra_sources(
     as-is unless `refresh`; a refetch that fails keeps the last good copy; recent failures are
     not retried. llms.txt indexes are read first, then their pages, all within `deadline_s`.
     Pages whose URL (normalized, see `page_key`) is in `known_urls` (the approved sources) are
-    skipped. Chunking runs in a worker thread.
+    skipped; pages in `blocked_urls` (sources.csv rows not customer-safe, matched more loosely,
+    see `blocked_key`) are excluded: never indexed, and llms.txt pages not even fetched.
+    Chunking runs in a worker thread.
     """
     started = time.monotonic()
     if not sources:
@@ -515,7 +606,9 @@ async def load_extra_sources(
                                    refresh=refresh, deadline_at=deadline_at, progress=None)
     statuses = {url: status for url, (_, status) in files.items()}
     known = {page_key(url) for url in known_urls}
-    pages, skipped = await asyncio.to_thread(_plan, sources, files, known, topic_aliases)
+    blocked = frozenset(blocked_key(url) for url in blocked_urls)
+    pages, skipped, excluded = await asyncio.to_thread(_plan, sources, files, known,
+                                                       topic_aliases, blocked)
     pending = [page for page in pages if page.markdown is None]
     if pending:
         md_urls = list(dict.fromkeys(page.md_url for page in pending))
@@ -531,6 +624,7 @@ async def load_extra_sources(
         sources=len(top),
         pages=indexed,
         skipped=skipped,
+        excluded=excluded,
         failed=sum(1 for value in statuses.values() if value in _MISSING),
         stale=sum(1 for value in statuses.values() if value.startswith("stale")),
         statuses=statuses,
@@ -541,6 +635,8 @@ async def load_extra_sources(
 def extras_status(loaded: LoadedExtras) -> str:
     """One status line: sources, pages, sections, skipped/failed counts, retrieval-only note."""
     parts = [f"{loaded.skipped} already approved, skipped"] if loaded.skipped else []
+    if loaded.excluded:
+        parts.append(f"{loaded.excluded} not customer-safe in sources.csv, excluded")
     if loaded.failed:
         parts.append(f"{loaded.failed} failed")
     if loaded.stale:

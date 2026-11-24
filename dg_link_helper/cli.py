@@ -75,6 +75,7 @@ from dg_link_helper.engine.docs_refresh import REFRESH_DEADLINE_S, refresh_docs 
 from dg_link_helper.engine.extra_sources import (  # noqa: E402
     LoadedExtras,
     extras_status,
+    is_extra_chunk,
     load_extra_sources,
 )
 from dg_link_helper.engine.faq import FaqHintRetriever, faq_chunks, faq_hints  # noqa: E402
@@ -99,6 +100,7 @@ from dg_link_helper.engine.sources import (  # noqa: E402
     Source,
     SourcesError,
     load_sources,
+    load_unsafe_urls,
 )
 from dg_link_helper.engine.flux import FLUX_MODEL, FLUX_MODEL_PREFIX, FluxStt  # noqa: E402
 from dg_link_helper.engine.stt import DEFAULT_MODEL as DEFAULT_STT_MODEL  # noqa: E402
@@ -779,16 +781,24 @@ def extra_sources_loader(
     deadline_s: float | None = None,
 ) -> Callable[[], Awaitable[LoadedExtras]] | None:
     """`load()` for the package's extra sources (same cache and deadline as the docs), or
-    None when the package lists none (the default: nothing changes)."""
+    None when the package lists none (the default: nothing changes).
+
+    Pages listed in the sources file with customer_safe other than yes are excluded (read when
+    `load()` runs; if that read fails, `load()` raises and the caller runs on the docs only).
+    """
     extra = tuple(getattr(args, "extra_sources", ()) or ())
     if not extra:
         return None
     known = [source.url for source in sources]
     deadline = args.fetch_deadline if deadline_s is None else deadline_s
+    sources_path = getattr(args, "sources", None)
 
-    def load() -> Awaitable[LoadedExtras]:
-        return load_extra_sources(extra, cache_dir=args.cache_dir, known_urls=known,
-                                  refresh=refresh, deadline_s=deadline)
+    async def load() -> LoadedExtras:
+        blocked = (await asyncio.to_thread(load_unsafe_urls, sources_path)
+                   if sources_path is not None else [])
+        return await load_extra_sources(extra, cache_dir=args.cache_dir, known_urls=known,
+                                        blocked_urls=blocked, refresh=refresh,
+                                        deadline_s=deadline)
 
     return load
 
@@ -892,10 +902,17 @@ def make_semantic(
 
 
 def _chunk_counts(index: DocsIndex) -> str:
-    """`N docs chunks`, or `N docs + M FAQ/notes chunks` (what the semantic index covers)."""
+    """`N docs chunks`, or `N docs + M FAQ/notes chunks` (what the semantic index covers);
+    extra-source chunks, if any, are counted on their own (`+ E extra-source`)."""
     internal = sum(1 for chunk in index.chunks if is_internal_chunk(chunk))
-    docs = len(index.chunks) - internal
-    return f"{docs} docs + {internal} FAQ/notes chunks" if internal else f"{docs} docs chunks"
+    extra = sum(1 for chunk in index.chunks if is_extra_chunk(chunk))
+    docs = len(index.chunks) - internal - extra
+    parts = [f"{docs} docs"]
+    if extra:
+        parts.append(f"{extra} extra-source")
+    if internal:
+        parts.append(f"{internal} FAQ/notes")
+    return " + ".join(parts) + " chunks"
 
 
 async def prepare_semantic(

@@ -711,6 +711,32 @@ them as docs excerpts marked "not linkable", with where the page is as a breadcr
 `sources.csv` with `customer_safe=yes`; the URL allowlist guard drops any other link (that card
 becomes a "No approved answer" redirect). **You decide what is customer-safe**: only add public sources whose content you are happy
 to have a card repeat to a customer. To make a page linkable, add it to `sources.csv` instead.
+A page listed in `sources.csv` with `customer_safe` other than `yes` is **excluded** from the
+extra sources too (matched ignoring `.md`, a trailing slash, `#fragment`, `?query`, host
+case, `http`/`https` and a leading `www.`); the startup line then says `N not customer-safe in sources.csv, excluded`. If the
+sources file can't be read at that point, the app runs on the docs only.
+
+Extra text is third-party text: a line in it that looks like part of the retrieved block's
+structure (a `#` line, also inside code blocks, an `[S3]` tag, `URL:`, `Source:`, `Topic:`,
+...) gets a leading backslash, so it can't pass for a section header or a source URL line
+(section headings too). Every kind of line break (CR, U+2028, form feed, ...) is made a plain
+newline first, so no line hides behind an unusual break. Titles and topics from `package.toml` are kept to one line. Docs pages are not changed. With
+extra sources on, the semantic search line counts them on their own
+(`… (5011 docs + 96 extra-source chunks, …)`).
+
+**Cost (measured, T48b, Apple M5).** With developers.deepgram.com's `llms.txt` (7 pages not
+already in `sources.csv`, 96 sections) the knowledge load took 1.3 s on the first start (pages
+fetched) and 0.57 s afterwards (cached), against 0.31 s without extras; embedding the 96 new
+sections took about 6 s once, in the background. Its `llms-full.txt` is currently an index of
+links, not page text (1 page, 55 sections of link lists), so it adds little.
+
+**Measured effect: neutral to mixed, so it stays off.** In the T48 scorecard (3 runs, semantic
+search, small samples) adding developers.deepgram.com's `llms.txt` moved held-out from 66.7% to
+71.8% correct but outside from 61.0% to 58.5%. Extra sources can also turn a good answer into a
+redirect: the writer sometimes links an extra page, and the allowlist guard drops that card.
+**Before enabling extra sources in a shipped package**, the tester must run a fresh held-out +
+outside scorecard with them on (the T48 held-out numbers were seen during tuning, so they don't
+count), and keep them only if both sets improve.
 
 ### Internal notes (Notion)
 
@@ -813,7 +839,8 @@ extra the app prints one line (`semantic search off: install with pip install -e
   is embedded: a few minutes of CPU (about 5 minutes for ~5,000 chunks). The app doesn't wait:
   it prints `semantic search loading in background (N chunks to embed, first run takes a few
   minutes; keyword search until then)`, answers with keyword search meanwhile, and prints
-  `semantic search ready in Xs (N docs + M FAQ/notes chunks, K newly embedded)` when done.
+  `semantic search ready in Xs (N docs + M FAQ/notes chunks, K newly embedded)` when done
+  (with package extra sources: `N docs + E extra-source + M FAQ/notes chunks`).
   Progress is saved about every 30 seconds (and on quit when possible), so a short first call keeps what
   it embedded and the next start only embeds the rest. The model uses at most half the CPU
   cores, so audio, transcription and the UI keep running smoothly. You can also run a replay

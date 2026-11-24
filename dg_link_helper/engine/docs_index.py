@@ -643,19 +643,28 @@ class DocsCache:
         entry = {"refreshed_at": refreshed_at, "pages": len(statuses), "statuses": dict(counts)}
         self._atomic_write(self.dir / MANIFEST_FILE, json.dumps(entry))
 
-    def refreshed_at(self) -> float | None:
+    def refreshed_at(self, urls: Iterable[str] | None = None) -> float | None:
         """When the cache was last refreshed (wall clock), or None if it holds no pages.
 
         The manifest's `refreshed_at` if there is a valid one; otherwise the oldest page's
         write time (mtime): a cache filled by normal startups is as old as its oldest page.
+        With `urls`, only those pages count for the fallback (e.g. the docs pages, not extra
+        source files sharing the cache, which a docs refresh doesn't rewrite).
         """
         try:
             entry = json.loads((self.dir / MANIFEST_FILE).read_text(encoding="utf-8"))
             return float(entry["refreshed_at"])
         except (OSError, ValueError, KeyError, TypeError):
             pass
+        paths = (self.dir.glob("*.md") if urls is None
+                 else (self.page_path(url) for url in dict.fromkeys(urls)))
+        mtimes: list[float] = []
         try:
-            mtimes = [path.stat().st_mtime for path in self.dir.glob("*.md")]
+            for path in paths:
+                try:
+                    mtimes.append(path.stat().st_mtime)
+                except FileNotFoundError:
+                    continue  # a listed page that isn't cached
         except OSError:
             return None
         return min(mtimes) if mtimes else None

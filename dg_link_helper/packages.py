@@ -34,6 +34,7 @@ from dg_link_helper.engine.extra_sources import (
     MAX_PAGES_LIMIT,
     ExtraSource,
     infer_kind,
+    one_line,
 )
 from dg_link_helper.profiles import Profile, ProfileError, available_profiles, load_profile
 
@@ -157,8 +158,10 @@ def parse_extra_source(entry: Any, where: str) -> ExtraSource:
     if (not isinstance(max_pages, int) or isinstance(max_pages, bool)
             or not 1 <= max_pages <= MAX_PAGES_LIMIT):
         raise PackageError(f"{where}: max_pages must be an integer from 1 to {MAX_PAGES_LIMIT}")
-    return ExtraSource(url=url, kind=kind, title=_optional_str(entry, "title", where),
-                       topic=_optional_str(entry, "topic", where), max_pages=max_pages)
+    # Title and topic are shown as one header line each: newlines can't start a new line.
+    return ExtraSource(url=url, kind=kind, title=one_line(_optional_str(entry, "title", where)),
+                       topic=one_line(_optional_str(entry, "topic", where)),
+                       max_pages=max_pages)
 
 
 def parse_extra_sources(value: Any, where: str) -> tuple[ExtraSource, ...]:

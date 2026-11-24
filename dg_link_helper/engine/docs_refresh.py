@@ -1,7 +1,7 @@
 """Background docs refresh: a stale page cache is refetched after startup and the index swapped.
 
 The app starts on the cached pages right away. `refresh_docs` then checks the cache's age (its
-manifest, else its oldest page; see `DocsCache.refreshed_at`); if it is older than
+manifest, else its oldest docs page; see `DocsCache.refreshed_at`); if it is older than
 `stale_after_s` it refetches every docs page with the normal loader (`load_docs_index` with
 `refresh=True`: same fetch code, bounded concurrency and failure cache), builds the new index off
 the event loop and hands it to `swap` in one call. Readers keep whichever index they started with
@@ -126,8 +126,10 @@ async def refresh_docs(
     reloads the extra sources with refresh on (see module docstring).
     """
     cache = DocsCache(cache_dir, version=cache_version, clock=clock)
+    # The age fallback (no manifest) looks at the docs pages only, never extra-source files.
+    docs_urls = [s.url for s in sources if is_docs_url(s.url, docs_hosts)]
     try:
-        refreshed_at = await run_in_daemon_thread(cache.refreshed_at)
+        refreshed_at = await run_in_daemon_thread(cache.refreshed_at, docs_urls)
     except Exception as exc:
         log.warning("docs cache age check failed: %s", type(exc).__name__)
         return None
@@ -149,6 +151,20 @@ async def refresh_docs(
         log.warning("docs refresh failed: %s", type(exc).__name__)
         status(f"docs refresh failed: {type(exc).__name__}; using cache from {since}")
         return None
+
+
+async def _reload_extra(
+    load_extra: Callable[[], Awaitable[LoadedExtras]] | None,
+) -> tuple[LoadedExtras | None, str]:
+    """The reloaded extra sources (None if not configured or failed) and the error type name
+    ("" if none). A failure never stops the docs refresh: the current extras are kept."""
+    if load_extra is None:
+        return None, ""
+    try:
+        return await load_extra(), ""
+    except Exception as exc:
+        log.warning("extra sources refresh failed: %s", type(exc).__name__)
+        return None, type(exc).__name__
 
 
 async def _refresh(
@@ -177,7 +193,7 @@ async def _refresh(
         docs_hosts=docs_hosts,
     )
     old_extra = [chunk for chunk in current.chunks if is_extra_chunk(chunk)]
-    extra = await load_extra() if load_extra is not None else None
+    extra, extra_error = await _reload_extra(load_extra)
     new_extra = extra.chunks if extra is not None and extra.chunks else old_extra
     extra_changed = new_extra != old_extra
     timed_out = len(loaded.timed_out)
@@ -203,6 +219,9 @@ async def _refresh(
     if extra is not None:
         summary += (f"; extra sources: {len(new_extra)} sections"
                     f"{' changed' if extra_changed else ', no changes'}")
+    elif extra_error:
+        summary += (f"; extra sources: refresh failed ({extra_error}), "
+                    f"kept {len(old_extra)} sections")
     retry = "" if timed_out or refresh_complete(loaded.statuses, loaded.timed_out) else (
         "; too many pages failed, retried next start")
     status(f"docs refreshed: {len(fetched)} pages ({summary}, {_counts(failed, timed_out)})"

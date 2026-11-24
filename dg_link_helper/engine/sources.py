@@ -71,6 +71,25 @@ def load_sources(path: str | Path) -> list[Source]:
     return sources
 
 
+def load_unsafe_urls(path: str | Path) -> list[str]:
+    """URLs of the rows in a sources CSV whose customer_safe is not ``yes`` (in file order).
+
+    Same file and columns as `load_sources`, same errors. These pages must not reach a card
+    any other way (e.g. as package extra sources).
+    """
+    path = Path(path)
+    if not path.is_file():
+        raise SourcesError(f"sources file not found: {path}")
+    with path.open(newline="", encoding="utf-8") as f:
+        reader = csv.DictReader(f)
+        reader.fieldnames = [(name or "").strip() for name in (reader.fieldnames or [])]
+        missing = [c for c in REQUIRED_COLUMNS if c not in reader.fieldnames]
+        if missing:
+            raise SourcesError(f"sources file {path} is missing column(s) {', '.join(missing)}")
+        return [url for row in reader
+                if (url := _cell(row, "url")) and _cell(row, "customer_safe").lower() != "yes"]
+
+
 class Allowlist:
     """Exact-match URL allowlist built from approved sources."""
 
