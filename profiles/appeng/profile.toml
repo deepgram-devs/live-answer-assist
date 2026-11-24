@@ -21,6 +21,8 @@ keyterms = [
 # auto_refresh = true          # refresh a docs cache older than 7 days in the background
 # semantic = false             # hybrid keyword + embedding search (needs the semantic extra)
 # min_score = 8                # critic score threshold, 1-10 (--min-score / MIN_CRITIC_SCORE win)
+# quote_check = false          # experimental, off: answer cards must quote the retrieved docs
+#                              # (lowered correct answers in the scorecard; --[no-]quote-check wins)
 # flux_eager_eot_threshold = 0.5  # Flux early end-of-turn confidence, 0.3-0.9 (stt flux only)
 
 [routing]

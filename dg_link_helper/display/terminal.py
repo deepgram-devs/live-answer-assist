@@ -146,6 +146,9 @@ def render_debug(event: DebugEvent, *, color: bool = False, width: int = 80) -> 
     lines += _wrap_labeled("Draft: ", defang_text(_clean(event.draft_say)).strip() or "(none)",
                            width,
                            False, "")
+    quote = defang_text(_clean(event.quote)).strip()
+    if quote:  # the writer's supporting quote (quote check); never on the card itself
+        lines += _wrap_labeled("Quote: ", quote, width, False, "")
     for link in event.draft_links:
         # Rejected URLs are defanged so the terminal can't turn them into clickable links.
         title, url = _clean(link.title), _clean(link.url)

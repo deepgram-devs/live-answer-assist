@@ -231,6 +231,13 @@ dg-link-helper --replay call.wav | --live | --list-devices | --list-profiles | -
   --debug                  testing only: also show each draft (not approved) with its score
   --min-score N            critic score a card needs, 1-10 (default: env MIN_CRITIC_SCORE,
                            else profile min_score, else 8)
+  --quote-check/--no-quote-check
+                           answer cards must quote the retrieved docs text that supports
+                           them; no matching quote -> "No approved answer" card (default:
+                           profile quote_check, else off; the quote shows only in --debug).
+                           Experimental and off by default: in the scorecard it lowered
+                           correct answers (many correct drafts had no exact quote and
+                           became redirects)
   --no-redirect-log        don't log unanswered questions to ./.cache/redirects/ (see
                            Reviewing redirects)
   -v/--verbose             log per-card timings and pipeline decisions

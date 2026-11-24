@@ -150,6 +150,10 @@ EMBEDDINGS_DIR = Path(".cache") / "embeddings"
 # `semantic` extra installed it is one status line and keyword search, never an error.
 DEFAULT_SEMANTIC = True
 SEMANTIC_INSTALL_HINT = "pip install -e '.[semantic]'"
+# Quote-backed answers (T50): a fact card needs a QUOTE copied from the retrieved docs, checked
+# in code. --quote-check/--no-quote-check and the profile setting `quote_check` win. Experimental
+# and off: the T50 scorecard gate failed (fewer correct answers on held-out + outside).
+DEFAULT_QUOTE_CHECK = False
 # ONNX threads for the embedding model: half the cores, so a first-run build (minutes of
 # embedding during a call) leaves CPU for audio, STT and the UI.
 EMBED_THREADS = max(1, (os.cpu_count() or 2) // 2)
@@ -307,6 +311,11 @@ def build_parser() -> argparse.ArgumentParser:
                              "end-of-turn signal (shown only once the turn is committed; "
                              "extra LLM calls when the customer keeps talking); default: "
                              "profile setting speculative, else off")
+    parser.add_argument("--quote-check", action=argparse.BooleanOptionalAction, default=None,
+                        help="answer cards must quote the retrieved docs text that supports "
+                             "them (checked in code; no quote found -> redirect card); "
+                             "default: profile setting quote_check, else "
+                             f"{'on' if DEFAULT_QUOTE_CHECK else 'off'}")
     parser.add_argument("--min-score", metavar="N", default=None,
                         help="critic score a card needs, 1-10 (default: env MIN_CRITIC_SCORE, "
                              f"else profile setting, else {DEFAULT_MIN_SCORE})")
@@ -379,6 +388,8 @@ def apply_profile(
         args.auto_refresh = settings.get("auto_refresh", True)
     if getattr(args, "semantic", None) is None:
         args.semantic = settings.get("semantic", DEFAULT_SEMANTIC)
+    if getattr(args, "quote_check", None) is None:
+        args.quote_check = settings.get("quote_check", DEFAULT_QUOTE_CHECK)
     args.keyterms = list(settings.get("keyterms", ()))
     args.routing = profile.routing  # team list for no_answer cards (engine gets it as an arg)
     args.writer_model = _env_model(
@@ -1082,6 +1093,7 @@ def build_pipeline(
         routing=args.routing,
         min_score=args.min_score,
         debug=args.debug,
+        quote_check=bool(getattr(args, "quote_check", False)),
     )
 
 

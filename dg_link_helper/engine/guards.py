@@ -433,6 +433,106 @@ def _is_deflection(text: str, match: re.Match[str]) -> bool:
     return all(_is_opener(seg) or _is_handoff(seg) for seg in others)
 
 
+# ---------- deflection cards (quote-check exemption, T50) ----------
+# A card that only deflects a commercial, roadmap or SLA ask states no fact, so it needs no
+# supporting quote. Closed vocabularies, fail closed: every word of every segment must come from
+# them, so any product claim, number or offer word ("free", "included", "ships", "99.9")
+# makes the card non-exempt. The commitment guard still runs on these cards first.
+_DEFLECT_LEAD_RE = re.compile(
+    rf"{_LEAD_PREFIX}(?:{_DEFLECT_VERB}|quote|provide|give|go over|cover|answer|address)"
+    r"(?P<rest>(?:\s+[\w'’-]+)*)\s*$",
+    re.IGNORECASE,
+)
+# The deflected topics, as a class: commercial terms, roadmap and dates, service levels.
+_DEFLECT_TOPICS = frozenset(
+    "pricing price prices priced cost costs fee fees rate rates discount discounts discounting"
+    " billing bill bills invoice invoices invoicing payment payments spend budget budgets"
+    " tier tiers tiered volume volumes commercial commercials contract contracts contractual"
+    " terms agreement agreements commitment commitments quote quotes deal deals renewal"
+    " renewals procurement licensing license licenses enterprise plan plans packaging"
+    " roadmap roadmaps release releases launch launches timeline timelines date dates eta"
+    " future upcoming sla slas uptime availability"
+    .split()
+)
+# Words with no claim in them: articles, prepositions, pronouns and scope words.
+_DEFLECT_FILLER = _GAP_WORDS | frozenset(
+    "the a an any of on about for in to or and with around regarding related your our their"
+    " my us you me that this these those it here today now right yet at point call calls"
+    " specific specifics exact details detail more other custom individual questions question"
+    " options option policy policies figures numbers info information level levels"
+    .split()
+)
+# Hand-off words (who to ask and how they follow up); never offer or value words.
+_HANDOFF_WHO = frozenset(
+    "account team teams ae aes executive executives manager managers sales rep reps csm"
+    " customer success representative contact".split()
+)
+_HANDOFF_WORDS = _HANDOFF_WHO | frozenset(
+    "can could will would may happy follow follows up reach out help walk through connect"
+    " connected get back share go over cover answer loop bring set touch let please i i'll"
+    " i'd we we'll they them who someone best person ask have after by email next steps"
+    " be in with what's what"
+    .split()
+)
+_WORD_RE = re.compile(r"[\w'’]+")
+_ACRONYM_RE = re.compile(r"[A-Z]{2,6}s?")
+
+
+def _deflect_words(text: str) -> list[str] | None:
+    """Lowercased words, or None if there is a digit. All-caps acronyms (e.g. contract-type
+    abbreviations) become "<acronym>": they name a topic but carry no claim."""
+    if any(ch.isdigit() for ch in text):
+        return None
+    words = []
+    for token in _WORD_RE.findall(text):
+        token = token.replace("’", "'")
+        words.append("<acronym>" if _ACRONYM_RE.fullmatch(token) else token.lower())
+    return words
+
+
+def _topic_words_only(words: list[str]) -> bool:
+    allowed = _DEFLECT_TOPICS | _DEFLECT_FILLER | {"<acronym>"}
+    return bool(words) and all(word in allowed for word in words)
+
+
+def _loose_handoff(segment: str) -> bool:
+    """A hand-off in free word order: names who to ask, every other word a hand-off, topic or
+    filler word (e.g. "your account team can follow up with details on volume tiers"). No
+    acronyms: "your account team can get you a BAA" offers something, it doesn't deflect."""
+    words = _deflect_words(segment)
+    if not words or not set(words) & _HANDOFF_WHO:
+        return False
+    allowed = _HANDOFF_WORDS | _DEFLECT_TOPICS | _DEFLECT_FILLER
+    return all(word in allowed for word in words)
+
+
+def is_deflection(say: str) -> bool:
+    """True if SAY THIS only deflects a commercial, roadmap or SLA ask: at least one
+    "<negation> <deflect verb> <topic words>" segment (e.g. "I can't speak to contract terms"),
+    further topic-only list items ("SLAs", "or volume tiers"), openers and hand-offs. Fails
+    closed: any other word (a product claim, an offer, a number) makes it False."""
+    if not isinstance(say, str):
+        return False
+    text = _normalize(say)
+    found = topic = False
+    for start, stop in _segments(text):
+        segment = text[start:stop].strip()
+        if _is_opener(segment) or _is_handoff(segment) or _loose_handoff(segment):
+            continue
+        match = _DEFLECT_LEAD_RE.match(segment)
+        words = _deflect_words(match.group("rest") if match else segment)
+        if words is None:
+            return False
+        if match is not None and (not words or _topic_words_only(words)):
+            found = True
+        elif match is None and found and _topic_words_only(words):
+            pass  # a further list item of the deflected topics
+        else:
+            return False
+        topic = topic or bool(set(words) & _DEFLECT_TOPICS)
+    return found and topic
+
+
 def check_commitments(text: str) -> list[str]:
     """Return reasons the text promises pricing, roadmap or SLAs (empty list = OK)."""
     if not isinstance(text, str):

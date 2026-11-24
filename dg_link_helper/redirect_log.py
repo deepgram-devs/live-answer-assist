@@ -6,8 +6,9 @@ files with `scripts/redirects_report.py`.
 
 Privacy: records hold the card's question line (already sanitized and URL-redacted by the
 engine), reason codes, the team, critic numbers and the package/FAQ/docs versions. Never keys,
-raw utterances or draft links; the draft SAY (display-sanitized) only in debug mode. Files are
-local only (`.cache/` is gitignored), mode 0600 in a 0700 folder, and pruned after 30 days.
+raw utterances or draft links; the draft SAY and QUOTE (display-sanitized, URLs and emails as
+[link]) only in debug mode. Files are local only (`.cache/` is gitignored), mode 0600 in a 0700
+folder, and pruned after 30 days.
 
 A write failure never affects the call: one warning, then the log disables itself.
 
@@ -248,13 +249,15 @@ class RedirectLog:
         }
 
     def _add_debug(self, record: dict[str, Any], debug: DebugEvent) -> None:
-        """Reason code, critic numbers, guard codes and the sanitized draft SAY (no links)."""
+        """Reason code, critic numbers, guard codes, and the sanitized draft SAY and QUOTE
+        (no links)."""
         record["reason"] = reason_code(debug.reason)
         record["critic_score"] = debug.critic_score
         record["threshold"] = debug.threshold
         record["failed_checks"] = [clean(name) for name in debug.failed_checks]
         record["guard_reasons"] = [guard_code(reason) for reason in debug.guard_reasons]
         record["draft_say"] = redact_links(debug.draft_say)  # never a URL from the draft
+        record["quote"] = redact_links(debug.quote)  # the writer's QUOTE line, same redaction
 
     def _card_record(self, card: CardEvent, debug: DebugEvent | None) -> dict[str, Any]:
         record = self._base("no_answer", card.id, card.question, card.ask)

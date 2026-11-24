@@ -513,7 +513,9 @@ class Harness:
             capture.retrieved_urls = list(getattr(recording.result, "retrieved_urls", []))
         if recording.inputs:
             capture.transcript_hash = input_hash(recording.inputs)
-            capture.retrieval_hash = input_hash(recorder.blocks)
+            # No retrieved block seen (e.g. the run never reached the writer): unknown, not
+            # the hash of an empty list (which would look like a known, identical input).
+            capture.retrieval_hash = input_hash(recorder.blocks) if recorder.blocks else ""
         return capture
 
 
@@ -988,7 +990,8 @@ def print_report(report: dict[str, Any], out: Any = sys.stdout) -> None:
     faq = meta.get("package_faq") or {}
     print(f"package {meta.get('package')} | FAQ {faq.get('version') or 'none'} | "
           f"runs/question {meta.get('runs')} | retrieval {meta.get('retrieval') or '-'} | "
-          f"min_score {meta.get('min_score')} | git {meta.get('git', {}).get('commit')}"
+          f"min_score {meta.get('min_score')} | quote check "
+          f"{'on' if meta.get('quote_check') else 'off'} | git {meta.get('git', {}).get('commit')}"
           f"{' (dirty)' if meta.get('git', {}).get('dirty') else ''}", file=out)
     cost = meta["cost"]
     unpriced = cost["unpriced_models"]
@@ -1063,6 +1066,9 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--prompts-dir", type=Path, default=None,
                      help="prompt files (default: the repo's prompts/); e.g. an older copy to "
                           "compare prompt versions on the same sets")
+    run.add_argument("--quote-check", action=argparse.BooleanOptionalAction, default=None,
+                     help="answer cards must quote the retrieved docs (default: profile/app "
+                          "default, like the app); compare before/after with both values")
     run.add_argument("--semantic", action=argparse.BooleanOptionalAction, default=None,
                      help="hybrid BM25 + embedding search (default: profile/app default, like "
                           "the app); the model and chunk vectors are ready before any question")
@@ -1204,6 +1210,8 @@ def cmd_run(args: argparse.Namespace, environ: Mapping[str, str] = os.environ) -
         settings = _load_profile_args(args.package, args.min_score)
         if getattr(args, "semantic", None) is not None:
             settings.semantic = args.semantic
+        if getattr(args, "quote_check", None) is not None:
+            settings.quote_check = args.quote_check
         if getattr(args, "prompts_dir", None) is not None:
             settings.prompts_dir = args.prompts_dir
         settings.models_dir = repo_root() / ".cache" / "models"
@@ -1236,6 +1244,7 @@ def cmd_run(args: argparse.Namespace, environ: Mapping[str, str] = os.environ) -
         # which prompts ran (no path: the baseline is committed)
         "prompts": "custom" if getattr(args, "prompts_dir", None) else "repo",
         "semantic": bool(getattr(settings, "semantic", False)),
+        "quote_check": bool(getattr(settings, "quote_check", False)),
         "runs": args.runs,
         "concurrency": args.concurrency,
         "limit": args.limit,

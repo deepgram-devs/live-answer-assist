@@ -167,6 +167,8 @@
     box.append(el("h3", "label", "DEBUG — draft, not approved"));
     box.append(debugLine("Q", event.question));
     box.append(debugLine("Draft", event.draft_say || "(none)"));
+    // The writer's supporting quote (quote check): plain text, never on the card itself.
+    if (event.quote) box.append(debugLine("Quote", event.quote));
     if ((event.draft_links || []).length) {
       const list = el("ul");
       event.draft_links.forEach((link) => {

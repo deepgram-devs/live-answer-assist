@@ -271,7 +271,7 @@ class DebugEvent:
     why it was or wasn't shown. Never built unless the engine runs with debug on.
 
     ``id`` equals the id of the CardEvent emitted for the same utterance (answer or no_answer),
-    so a display can pair them. ``question``, ``draft_say``, draft link titles/urls,
+    so a display can pair them. ``question``, ``draft_say``, ``quote``, draft link titles/urls,
     ``guard_reasons`` and ``reason`` are display-sanitized by the engine; ``utterance`` is the
     raw customer text and, like ``CardEvent.utterance``, is NOT display-safe.
     """
@@ -290,6 +290,8 @@ class DebugEvent:
     outcome: str = "error"
     reason: str = ""
     timings: dict[str, float] = field(default_factory=dict)
+    # The writer's QUOTE line (T50 quote check), display-sanitized; never on a CardEvent.
+    quote: str = ""
     type: str = "debug"
     v: int = SCHEMA_VERSION
 
@@ -299,7 +301,7 @@ class DebugEvent:
         _check_header(self, self.TYPE)
         if not isinstance(self.id, str) or not self.id:
             raise EventError("debug id must be a non-empty string")
-        for name in ("question", "utterance", "draft_say", "ask", "reason"):
+        for name in ("question", "utterance", "draft_say", "ask", "reason", "quote"):
             if not isinstance(getattr(self, name), str):
                 raise EventError(f"{name} must be a string")
         if self.outcome not in DEBUG_OUTCOMES:
