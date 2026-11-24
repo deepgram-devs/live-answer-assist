@@ -30,6 +30,9 @@ NO_ANSWER_LABEL = "No approved answer — ask: "
 # Debug blocks: draft text the engine did NOT approve, for testing only.
 DEBUG_HEADER = "DEBUG — draft, not approved"
 REJECTED_MARK = "  REJECTED"
+# Answer cards reused from the answer cache (no new writer or critic call).
+CACHED_LABEL = "cached"
+CACHED_DEBUG_LINE = "cached — reused approved card, no new draft or critic call"
 
 _WHITESPACE_CONTROLS_RE = re.compile(r"[\t\n\r\v\f]+")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
@@ -101,8 +104,10 @@ def _wrap_labeled(label: str, text: str, width: int, color: bool, code: str) -> 
 
 
 def _footer(card: CardEvent) -> str:
-    """Format confidence and latency, e.g. ``confidence 0.9 · 1.8s``."""
-    return f"confidence {card.confidence:g} · {card.latency_ms / 1000:.1f}s"
+    """Format confidence and latency, e.g. ``confidence 0.9 · 1.8s`` (``· cached`` when the
+    card was reused from the answer cache)."""
+    footer = f"confidence {card.confidence:g} · {card.latency_ms / 1000:.1f}s"
+    return footer + (f" · {CACHED_LABEL}" if card.cached else "")
 
 
 def render_card(card: CardEvent, *, color: bool = False, width: int = 80) -> str:
@@ -157,6 +162,8 @@ def render_debug(event: DebugEvent, *, color: bool = False, width: int = 80) -> 
         mark = "" if link.allowlisted else REJECTED_MARK
         lines.append(f"  • {title} — {url}{mark}")
     lines.append(_score_line(event))
+    if event.cached:
+        lines.append(CACHED_DEBUG_LINE)
     if event.failed_checks:
         lines += _wrap_labeled("Failed checks: ", ", ".join(map(_clean, event.failed_checks)),
                                width, False, "")

@@ -227,6 +227,7 @@ svg {
 .link .host { margin-left: auto; color: var(--faint); font-size: 12px; }
 
 .meta { display: flex; gap: 10px; color: var(--faint); font-size: 12px; }
+.meta .cached, .debug .cached { color: var(--faint); font-size: 12px; letter-spacing: 0.04em; }
 
 .card.no-answer { background: var(--amber-bg); border-color: rgba(245, 184, 65, 0.45); }
 .no-answer .redirect { margin: 0 0 8px; color: var(--amber); }

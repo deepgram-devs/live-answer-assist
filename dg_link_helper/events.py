@@ -175,6 +175,9 @@ class CardEvent:
     # Why a no_answer card has no approved answer, as a short code only (e.g. "not_covered",
     # "critic_rejected", "checks_failed", "timeout"); never draft text. "" on answer cards.
     reason: str = ""
+    # True if this approved answer card was reused from the answer cache (no new writer or
+    # critic call). Additive: omitted from JSON when false, so older output is unchanged.
+    cached: bool = False
     type: str = "card"
     v: int = SCHEMA_VERSION
 
@@ -198,12 +201,18 @@ class CardEvent:
             raise EventError(f"at most {MAX_LINKS} links allowed, got {len(self.links)}")
         if self.kind == CARD_NO_ANSWER and (self.say or self.links):
             raise EventError("a no_answer card must have empty say and no links")
+        if not isinstance(self.cached, bool):
+            raise EventError("cached must be a boolean")
+        if self.cached and self.kind != CARD_ANSWER:
+            raise EventError("only answer cards can be cached")
         self.confidence = _to_float(self.confidence, "confidence")
         self.latency_ms = _to_float(self.latency_ms, "latency_ms")
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
         data["links"] = [link.to_dict() for link in self.links]
+        if not self.cached:
+            del data["cached"]
         return data
 
     def to_json(self) -> str:
@@ -292,6 +301,9 @@ class DebugEvent:
     timings: dict[str, float] = field(default_factory=dict)
     # The writer's QUOTE line (T50 quote check), display-sanitized; never on a CardEvent.
     quote: str = ""
+    # True if the card came from the answer cache (T51): no draft or critic call this time.
+    # Additive: omitted from JSON when false.
+    cached: bool = False
     type: str = "debug"
     v: int = SCHEMA_VERSION
 
@@ -311,6 +323,8 @@ class DebugEvent:
             raise EventError(f"threshold must be an integer from {MIN_SCORE} to {MAX_SCORE}")
         if self.critic_passes is not None and not isinstance(self.critic_passes, bool):
             raise EventError("critic_passes must be a boolean or null")
+        if not isinstance(self.cached, bool):
+            raise EventError("cached must be a boolean")
         self.critic_score = _optional_score(self.critic_score)
         if not isinstance(self.draft_links, list):
             raise EventError("draft_links must be a list")
@@ -325,6 +339,8 @@ class DebugEvent:
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
         data["draft_links"] = [link.to_dict() for link in self.draft_links]
+        if not self.cached:
+            del data["cached"]
         return data
 
     def to_json(self) -> str:

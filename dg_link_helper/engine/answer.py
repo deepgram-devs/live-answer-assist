@@ -22,6 +22,10 @@ Link-only cards and pricing/roadmap/SLA deflections are exempt. Off, prompts and
 exactly as before.
 
 `warm_up` makes one writer + one critic call at startup so the first card reads the cache.
+
+With an `answer_cache` (T51, engine.answer_cache) an approved card is stored under its key
+(question + retrieved block + prompts/models/threshold) and served again, without LLM calls,
+when the same self-contained question comes in with the same inputs (marked `cached`).
 """
 
 from __future__ import annotations
@@ -37,6 +41,15 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence
 
+from dg_link_helper.engine.answer_cache import (
+    CARD_FIELDS,
+    AnswerCache,
+    AnswerCacheStats,
+    answer_key,
+    context_dependent,
+    normalize_question,
+    scope_hash,
+)
 from dg_link_helper.engine.brief import clean_brief
 from dg_link_helper.engine.docs_index import Chunk, estimate_tokens, retrieval_context
 from dg_link_helper.engine.guards import is_deflection, reason_code
@@ -288,6 +301,7 @@ class _Trace:
     # The parsed draft had no real QUESTION: if it is then dropped (guard, critic, not
     # covered), the writer did not judge it a question, so debug reports "no_card", not "error".
     no_question: bool = False
+    cached: bool = False  # the card came from the answer cache (no writer or critic call)
 
 
 @dataclass
@@ -882,6 +896,7 @@ class CardPipeline:
         deadline_s: float | None = 8.0,
         cache_ttl: str = DEFAULT_CACHE_TTL,
         quote_check: bool = False,
+        answer_cache: AnswerCache | None = None,
     ) -> None:
         check_min_score(min_score)
         if quote_check and not (prompts.writer_quote.strip() and prompts.critic_quote.strip()):
@@ -928,6 +943,28 @@ class CardPipeline:
         self.debug = debug
         self._clock = clock
         self.deadline_s = deadline_s
+        # Approved-card reuse (T51); None = off. Storage belongs to the caller.
+        self.answer_cache = answer_cache
+        self.answer_cache_stats = AnswerCacheStats()
+        self._cache_scope = scope_hash({
+            "writer_system": self._writer_system,
+            "critic_system": self._critic_system,
+            "writer_faq": prompts.writer_faq,
+            "critic_faq": prompts.critic_faq,
+            "writer_quote": prompts.writer_quote,
+            "critic_quote": prompts.critic_quote,
+            "quote_check": quote_check,
+            "writer_model": writer_model,
+            "critic_model": critic_model,
+            "writer_max_tokens": self.writer_max_tokens,
+            "critic_max_tokens": critic_max_tokens,
+            "writer_thinking": self.writer_thinking,
+            "critic_thinking": self.critic_thinking,
+            "writer_effort": writer_effort,
+            "critic_effort": critic_effort,
+            "min_score": min_score,
+            "retrieval": [retrieval_k, retrieval_budget_tokens, retrieval_context_turns],
+        })
 
     async def run(
         self,
@@ -999,6 +1036,7 @@ class CardPipeline:
             failed_checks=list(trace.failed_checks),
             guard_reasons=list(trace.guard_reasons),
             quote=trace.quote,
+            cached=trace.cached,
             outcome=outcome,
             reason=sanitize_text(result.reason),
             timings=dict(result.timings),
@@ -1087,6 +1125,13 @@ class CardPipeline:
             if has_faq:  # FAQ rules only when an FAQ entry is actually in front of the model
                 writer_system += _instructions_block(self._prompts.writer_faq)
                 critic_system += _instructions_block(self._prompts.critic_faq)
+        else:
+            text = ""
+        cache_key = self._cache_key(utterance, text, brief)
+        if cache_key is not None and self._serve_cached(
+            cache_key, utterance, answered, result, trace
+        ):
+            return
         t0 = self._clock()
         written = await complete_with_meta(
             self._llm,
@@ -1186,6 +1231,90 @@ class CardPipeline:
             ask=ask,
         )
         result.reason = "card"
+        if cache_key is not None and not is_speculative():  # a speculative turn may change
+            self._store_cached(cache_key, result.card)
+
+    def _cache_key(self, utterance: str, retrieved: str, brief: str) -> str | None:
+        """The answer-cache key, or None if the cache is off or the question is
+        context-dependent (see engine.answer_cache.context_dependent)."""
+        if self.answer_cache is None:
+            return None
+        if context_dependent(utterance, brief=brief or ""):
+            self.answer_cache_stats.bypassed += 1
+            return None
+        return answer_key(utterance, retrieved, self._cache_scope)
+
+    def _serve_cached(
+        self,
+        key: str,
+        utterance: str,
+        answered: Sequence[str],
+        result: PipelineResult,
+        trace: _Trace,
+    ) -> bool:
+        """Set `result.card` from the cache if there is a usable entry; True on a hit.
+
+        Not used (a miss): no entry, an unreadable entry, a question already on a card in this
+        call, or cached text the code guards now reject (e.g. a link no longer allowlisted).
+        """
+        t0 = self._clock()
+        card = self._cached_card(key, utterance, answered)
+        result.timings["answer_cache_ms"] = self._ms_since(t0)
+        if card is None:
+            self.answer_cache_stats.misses += 1
+            return False
+        self.answer_cache_stats.hits += 1
+        result.card, result.reason = card, "card"
+        trace.question, trace.draft_say, trace.ask = card.question, card.say, card.ask
+        trace.draft_links = _draft_links(card.links, card.links)
+        trace.cached = True
+        log.info("answer cache: hit (no writer or critic call)")
+        return True
+
+    def _cached_card(
+        self, key: str, utterance: str, answered: Sequence[str]
+    ) -> CardEvent | None:
+        try:
+            entry = self.answer_cache.get(self._cache_scope, key)  # type: ignore[union-attr]
+            if entry is None:
+                return None
+            card = CardEvent.from_dict({
+                **{name: entry[name] for name in CARD_FIELDS if name in entry},
+                "id": uuid.uuid4().hex, "latency_ms": 0.0, "utterance": utterance,
+                "cached": True,
+            })
+            # Stored text is display-sanitized again, like fresh card text (the file is local
+            # but outside the engine); the team must still be on the run's list.
+            card.question = redact_urls(card.question)
+            card.say = sanitize_text(card.say)
+            card.links = [Link(title=sanitize_text(link.title) or link.url, url=link.url)
+                          for link in card.links]
+            card.ask = self.routing.resolve(card.ask)
+        except Exception as exc:  # a broken cache never breaks a card: run the pipeline
+            log.warning("answer cache: unusable entry (%s)", type(exc).__name__)
+            return None
+        if not card.question or not (card.say or card.links):
+            return None
+        done = {normalize_question(q) for q in answered}
+        if normalize_question(card.question) in done or normalize_question(utterance) in done:
+            return None
+        check = self._checker(card.say, list(card.links))
+        approved = [link.url for link in check.links]
+        if not check.ok or approved != [link.url for link in card.links]:
+            log.info("answer cache: cached card fails the code checks now; not used")
+            return None
+        return card
+
+    def _store_cached(self, key: str, card: CardEvent) -> None:
+        data = card.to_dict()
+        try:
+            self.answer_cache.put(  # type: ignore[union-attr]
+                self._cache_scope, key, {name: data[name] for name in CARD_FIELDS}
+            )
+        except Exception as exc:  # storage trouble never affects the card
+            log.warning("answer cache: could not store (%s)", type(exc).__name__)
+            return
+        self.answer_cache_stats.stored += 1
 
     @staticmethod
     def _quote_reason(draft: DraftCard, quotable: str) -> str | None:

@@ -146,6 +146,10 @@
       meta.append(el("span", null, "confidence " + Number(card.confidence)));
     }
     meta.append(el("span", null, seconds(card.latency_ms)));
+    // Reused from the answer cache (no new writer or critic call): a calm label, not a badge.
+    if (card.cached === true && card.kind !== "no_answer") {
+      meta.append(el("span", "cached", "cached"));
+    }
     box.append(meta);
     item.prepend(box);
   }
@@ -185,6 +189,9 @@
     const passes = event.critic_passes == null ? "—" : (event.critic_passes ? "yes" : "no");
     box.append(el("p", "score",
       "score " + score + " / threshold " + event.threshold + " · critic passes: " + passes));
+    if (event.cached === true) {
+      box.append(el("p", "cached", "cached — reused approved card, no new draft or critic call"));
+    }
     if ((event.failed_checks || []).length) {
       box.append(debugLine("Failed checks", event.failed_checks.join(", ")));
     }

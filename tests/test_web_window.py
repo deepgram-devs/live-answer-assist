@@ -45,6 +45,7 @@ from dg_link_helper.display.web.window import (
     save_prefs,
 )
 from dg_link_helper.events import CardEvent, DebugEvent, Link, StatusEvent, parse_event
+from tests.fakes import ends_stopped
 from tests.test_cli import (  # noqa: F401  (fixtures)
     DIAR,
     QUESTION,
@@ -710,7 +711,7 @@ def test_cli_ui_window_page_close_button_stops_the_app(fakes, monkeypatch, capsy
     code, module, _ = _window_cli(fakes, monkeypatch, tmp_path, None, page)
     out, err = capsys.readouterr()
     assert code == 0 and "Traceback" not in err
-    assert out.rstrip().endswith("stopping…\nstopped")
+    assert ends_stopped(out)
     assert fakes["closed"] and module.created[0].destroyed == 1
     assert module.created[0].hidden == 1  # hidden at once, destroyed after cleanup
 
@@ -728,7 +729,7 @@ def test_cli_ui_window_user_closes_window(fakes, monkeypatch, capsys, tmp_path):
 
     code, module, _ = _window_cli(fakes, monkeypatch, tmp_path, user, page)
     out, _ = capsys.readouterr()
-    assert code == 0 and out.rstrip().endswith("stopping…\nstopped")
+    assert code == 0 and ends_stopped(out)
     assert module.created[0].close_results == [False]
 
 

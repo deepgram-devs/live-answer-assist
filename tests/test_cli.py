@@ -23,7 +23,7 @@ from dg_link_helper.engine.stt import SttError
 from dg_link_helper.engine.toc import build_toc, toc_page_count
 from dg_link_helper.events import TranscriptEvent
 from dg_link_helper.profiles import load_profile
-from tests.fakes import FakeLlm, LlmCall, critic_json
+from tests.fakes import FakeLlm, LlmCall, critic_json, ends_stopped
 
 REPO = Path(__file__).resolve().parent.parent
 PACKAGE = REPO / "dg_link_helper"
@@ -689,7 +689,7 @@ def test_keyboard_interrupt_exits_0_and_closes_capture(fakes, capsys):
     code = cli.main(_replay_args(fakes))
     out, err = capsys.readouterr()
     assert code == 0
-    assert out.rstrip().endswith("stopping…\nstopped")
+    assert ends_stopped(out)
     assert "Traceback" not in err
     assert fakes["closed"]
 
@@ -704,7 +704,7 @@ def test_keyboard_interrupt_during_startup_prints_stopping(fakes, monkeypatch, c
     out, err = capsys.readouterr()
     assert code == 0
     assert "loading" in out
-    assert out.rstrip().endswith("stopping…\nstopped")
+    assert ends_stopped(out)
     assert not FakeStt.instances  # never got as far as STT
     assert fakes["closed"]
 

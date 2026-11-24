@@ -109,3 +109,14 @@ def is_redirect(card: Any) -> bool:
 def redirects_only(cards: list[Any]) -> bool:
     """True if `cards` is non-empty and every card is a no-draft-content redirect."""
     return bool(cards) and all(is_redirect(card) for card in cards)
+
+
+def ends_stopped(out: str) -> bool:
+    """True if the output ends with "stopping…" then "stopped". The answer cache's hit/miss
+    line (printed during shutdown, on by default since T51) may sit between them."""
+    lines = out.rstrip().splitlines()
+    if lines[-2:] == ["stopping…", "stopped"]:
+        return True
+    # At most one cache summary line, and only between "stopping…" and "stopped".
+    return (len(lines) >= 3 and lines[-3] == "stopping…"
+            and lines[-2].startswith("answer cache: ") and lines[-1] == "stopped")

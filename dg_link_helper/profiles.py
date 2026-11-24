@@ -41,8 +41,11 @@ LIST_SETTINGS = frozenset({"keyterms"})
 # true/false switches (auto_refresh: refresh a docs cache older than 7 days in the background;
 # semantic: hybrid BM25 + embedding search, needs the `semantic` extra; speculative: start the
 # card on Flux's early end-of-turn signal, needs stt flux; quote_check: answer cards must quote
-# the retrieved docs text that supports them).
-BOOL_SETTINGS = frozenset({"auto_refresh", "semantic", "speculative", "quote_check"})
+# the retrieved docs text that supports them; answer_cache: reuse approved answer cards for the
+# same self-contained question with the same inputs).
+BOOL_SETTINGS = frozenset(
+    {"auto_refresh", "semantic", "speculative", "quote_check", "answer_cache"}
+)
 # Numbers within a fixed range (flux_eager_eot_threshold: Flux's EagerEndOfTurn confidence,
 # range from the SDK docs; used only with stt flux).
 RANGE_SETTINGS = {"flux_eager_eot_threshold": EAGER_EOT_RANGE}

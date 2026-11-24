@@ -52,6 +52,14 @@ def _redirect_log_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) -> P
     return folder
 
 
+@pytest.fixture(autouse=True)
+def _answer_cache_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) -> Path:
+    """Every test's answer cache goes to a fresh temp folder, never the repo's .cache/."""
+    folder = tmp_path_factory.mktemp("answers") / "answers"
+    monkeypatch.setattr(cli, "ANSWERS_DIR", folder)
+    return folder
+
+
 # ---------- background docs refresh (T36) ----------
 
 @pytest.fixture(autouse=True)

@@ -238,6 +238,10 @@ dg-link-helper --replay call.wav | --live | --list-devices | --list-profiles | -
                            Experimental and off by default: in the scorecard it lowered
                            correct answers (many correct drafts had no exact quote and
                            became redirects)
+  --answer-cache/--no-answer-cache
+                           reuse an approved answer card when the same self-contained
+                           question comes in with the same inputs (default: profile
+                           answer_cache, else on; see Answer cache)
   --no-redirect-log        don't log unanswered questions to ./.cache/redirects/ (see
                            Reviewing redirects)
   -v/--verbose             log per-card timings and pipeline decisions
@@ -889,6 +893,44 @@ because each card within 5 minutes refreshes it, and 5-minute cache writes cost 
 writes. Use `1h` for calls with long stretches (over 5 minutes) without a customer question, so
 the next question still hits the cache.
 
+### Answer cache (`--answer-cache`)
+
+The writer and critic sample differently each time, so the same question can get an answer
+card once and a "No approved answer" card the next time. With the answer cache on, an
+**approved** answer card (passed the code guards and the critic) is saved and shown again,
+with no writer or critic call, when the same question comes in with the same inputs. Cards
+from the cache show a small `cached` label (next to the latency in the terminal and the window,
+and a `cached` line in the `--debug` panel) and carry `"cached": true` in their JSON; their
+`latency_ms` is the real time for this question.
+
+- **On by default** (since the T51 scorecard: more correct and more consistent cards, lower
+  latency). `--no-answer-cache` or profile setting `answer_cache = false` turns it off;
+  `--answer-cache` / `--no-answer-cache` win over the profile. The scorecard never uses the
+  app's saved answers (see Scorecard).
+- **Only approved answer cards** are saved: never "No approved answer" cards, NO_CARD, errors or
+  speculative runs. A saved card is checked again by the code guards before it is shown (a link
+  removed from `sources.csv` is never shown from the cache).
+- **Same inputs** = the same question (lowercase words, punctuation and leading fillers like
+  "um, so" ignored), the same retrieved docs chunks (content and order), the same docs version,
+  FAQ version and package, the same approved links (the `customer_safe=yes` URLs and titles in
+  `sources.csv`), the same prompts and addenda (including the quote check), the same routing
+  team list, the same writer/critic models and settings, the same search settings, and the same
+  `--min-score`. When any of these change, the saved answers are cleared.
+- **Questions that need the conversation are never cached**: anything with a pronoun or
+  demonstrative ("does *it* support *that*?"), a continuation ("and…", "what about…"), a
+  comparison ending ("…too", "…as well"), a very short follow-up ("speaker labels?"), or any
+  question when a `--brief` is loaded.
+- **What is stored**, per package in `./.cache/answers/<package>.json` (local only, mode 0600 in
+  a 0700 folder): for each approved card, the card's question line (it can include names or
+  other details the customer said), its answer text, links, confidence and team (`ask`), under
+  a sha256 key. No raw transcript, no conversation, no draft. Entries are kept up to 7 days, at
+  most 500, and an unreadable file is ignored. The app prints how many answers are saved at
+  startup and the hit/miss counts when it stops.
+- **A wrong first answer sticks.** If the critic approved an answer that is actually wrong, the
+  same question gets that same card again until one of the inputs above changes or the entry is
+  7 days old. To clear it: `rm .cache/answers/<package>.json` (e.g. `appeng.json`), or run with
+  `--no-answer-cache`.
+
 ### What a card looks like
 
 ```
@@ -1039,6 +1081,14 @@ by accident). The printed metadata line shows `retrieval hybrid` or `retrieval b
 --semantic` insists on it: if the model can't start, the run stops (exit 2) instead of
 measuring keyword search; `run --no-semantic` measures keyword search only.
 
+**Answer cache.** Every scorecard run starts with no answer cache (the app's
+`.cache/answers/` is never read or written), so runs are independent. `run --answer-cache`
+measures the cache: one fresh in-memory cache for the whole run, with the runs of each question
+one after another so later runs can reuse what an earlier run saved; the `cached` count is in
+each set's summary and every result has a `cached` flag. A cache hit makes no model call, so it
+gets the `retrieval_hash` of the run that saved the card (same key, same retrieved docs) and
+counts as "same input" in the consistency split, not "input unknown".
+
 **Cost:** about 3 model calls per question per run; a full run of every set (3 runs each) costs
 roughly $8–11. The run prints an approximate cost from token counts and list prices
 (`PRICES_PER_MTOK` in `dg_link_helper/eval/scorecard.py`). Use the per-set limit option for a
@@ -1103,7 +1153,8 @@ Every event is a dataclass with `to_json()` / `from_json()` and a schema version
  "confidence": 0.95, "latency_ms": 1200, "utterance": "Can you send me the diarization docs?"}
 ```
 
-`CardEvent.kind` is `"answer"` (default) or `"no_answer"`; `CardEvent.ask` is the team to ask
+`CardEvent.cached` is `true` on an answer card reused from the answer cache (omitted when
+false). `CardEvent.kind` is `"answer"` (default) or `"no_answer"`; `CardEvent.ask` is the team to ask
 (set on `no_answer` cards, which always have `say=""` and `links=[]`). `CardEvent.reason` is a
 short code saying why a `no_answer` card has no approved answer (`not_covered`, `checks_failed`,
 `critic_rejected`, `critic_error`, `critic_truncated`, `critic_stop`, `timeout`, `error`, or
@@ -1124,7 +1175,7 @@ committed turn, on the `utterance_end` event). Eager and resumed events are neve
 - `DebugEvent` (`type="debug"`, only with `--debug`): `id`, `question`, `utterance`, `draft_say`,
   `draft_links` (each with `allowlisted`), `ask`, `critic_score`, `threshold`, `critic_passes`,
   `failed_checks`, `guard_reasons`, `outcome` (`card`, `no_answer`, `no_card`, `error`), `reason`,
-  `timings`.
+  `timings`, and `cached` (`true` when the card came from the answer cache; omitted when false).
 - `StatusEvent` (`type="status"`): `message` and `state` (`info`, `listening`, `stopping`,
   `stopped`, `error`), for the window's status line.
 

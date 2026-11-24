@@ -45,6 +45,7 @@ from dg_link_helper.events import (
     TranscriptEvent,
     parse_event,
 )
+from tests.fakes import ends_stopped
 from tests.test_cli import (  # noqa: F401  (fixtures)
     DIAR,
     QUESTION,
@@ -666,7 +667,7 @@ def test_ui_browser_ctrl_c_stops_server_cleanly(fakes, monkeypatch, capsys):
     code = cli.main(_replay_args(fakes, "--ui", "browser"))
     out, err = capsys.readouterr()
     assert code == 0 and "Traceback" not in err
-    assert out.rstrip().endswith("stopping…\nstopped")
+    assert ends_stopped(out)
     assert fakes["closed"]
     with pytest.raises(OSError):
         asyncio.run(asyncio.open_connection(HOST, servers[0].port))

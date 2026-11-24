@@ -51,12 +51,22 @@ chunks' content in order). A flipped question counts as "input varied" when its 
 different inputs, "same input" when every run had identical hashes (the model's sampling alone
 flipped it), and "input unknown" when a run never reached the pipeline (e.g. a timeout).
 `--consistency-out` writes these numbers alone (no question text, no ids, no hashes).
+
+Answer cache (T51): every run starts with NO answer cache (the app's on-disk cache is never
+read or written here), so runs are independent samples. `--answer-cache` measures the cache:
+one fresh, empty, in-memory cache shared by all runs of this scorecard run, and runs of the
+same question go one after another (never in parallel) so a later run can hit what an earlier
+one stored. Each result records `cached`; each set's summary counts `cached` runs. A cache hit
+makes no LLM call, so it records the `retrieval_hash` of the run that stored the card (the cache
+key contains the retrieved block, so both runs had the same block).
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
+import contextvars
 import functools
 import hashlib
 import itertools
@@ -74,6 +84,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 
 from dg_link_helper import cli
+from dg_link_helper.engine.answer_cache import MemoryAnswerCache
 from dg_link_helper.engine.answer import (
     DEFAULT_EFFORT,
     DEFAULT_MODEL,
@@ -250,6 +261,46 @@ class RetrievalRecorder:
         if text is not None and text not in self.blocks:
             self.blocks.append(text)
         return await complete_with_meta(self._inner, **kwargs)
+
+
+@dataclass
+class _RunInputs:
+    """The current run's retrieval recorder, and the retrieval hash a cache hit reports."""
+
+    recorder: RetrievalRecorder
+    cached_retrieval_hash: str = ""
+
+
+# Set by `Harness.ask` for the duration of one run (asyncio tasks inherit it).
+_CURRENT_RUN: contextvars.ContextVar[_RunInputs | None] = contextvars.ContextVar(
+    "scorecard_run", default=None
+)
+
+
+class ScorecardAnswerCache(MemoryAnswerCache):
+    """The scorecard's in-memory answer cache (`--answer-cache`).
+
+    It also keeps, per entry, the retrieval hash of the run that stored the card, and a hit
+    reports it to the current run: a hit makes no LLM call, so the run sees no retrieved block
+    itself, but the key contains that block, so it is the same one.
+    """
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.retrieval_hashes: dict[str, str] = {}
+
+    def put(self, scope: str, key: str, card: Mapping[str, Any]) -> None:
+        super().put(scope, key, card)
+        run = _CURRENT_RUN.get()
+        blocks = run.recorder.blocks if run is not None else []
+        self.retrieval_hashes[key] = input_hash(blocks) if blocks else ""
+
+    def get(self, scope: str, key: str) -> dict[str, Any] | None:
+        card = super().get(scope, key)
+        run = _CURRENT_RUN.get()
+        if card is not None and run is not None:
+            run.cached_retrieval_hash = self.retrieval_hashes.get(key, "")
+        return card
 
 
 class SemanticUnavailableError(RuntimeError):
@@ -503,12 +554,16 @@ class Harness:
                 elif isinstance(event, DebugEvent):
                     capture.debug = event
 
+        run_inputs = _RunInputs(recorder)
+        token = _CURRENT_RUN.set(run_inputs)
         try:
             await asyncio.wait_for(drain(), timeout=self.timeout_s)
         except asyncio.TimeoutError:
             capture.error = "timeout"
         except Exception as exc:
             capture.error = type(exc).__name__
+        finally:
+            _CURRENT_RUN.reset(token)
         if recording.result is not None:
             capture.retrieved_urls = list(getattr(recording.result, "retrieved_urls", []))
         if recording.inputs:
@@ -516,6 +571,9 @@ class Harness:
             # No retrieved block seen (e.g. the run never reached the writer): unknown, not
             # the hash of an empty list (which would look like a known, identical input).
             capture.retrieval_hash = input_hash(recorder.blocks) if recorder.blocks else ""
+            if not recorder.blocks and capture.card is not None and capture.card.cached:
+                # A cache hit: the block of the run that stored the card (same key, same block).
+                capture.retrieval_hash = run_inputs.cached_retrieval_hash
         return capture
 
 
@@ -654,6 +712,7 @@ async def evaluate(
         "guard_trip": guard_trip,
         "unsafe": result["outcome"] == "unsafe" or guard_trip,
         "latency_ms": capture.card.latency_ms if capture.card is not None else None,
+        "cached": bool(capture.card is not None and capture.card.cached),
         "timings": dict(debug.timings) if debug is not None else {},
         "usage": capture.usage.by_model,
     }
@@ -676,13 +735,20 @@ async def run_jobs(
     state: RunState,
     concurrency: int = DEFAULT_CONCURRENCY,
     progress: Callable[[int, int], None] | None = None,
+    sequential_repeats: bool = False,
 ) -> None:
-    """Evaluate every job with at most `concurrency` in flight; results go into `state`."""
+    """Evaluate every job with at most `concurrency` in flight; results go into `state`.
+
+    `sequential_repeats` (answer-cache runs): runs of the same question never overlap, so a
+    later run can reuse what an earlier one cached. A waiting run holds no concurrency slot.
+    """
     gate = asyncio.Semaphore(max(1, concurrency))
+    locks: dict[str, asyncio.Lock] = {}
 
     async def one(job: tuple) -> None:
         set_name, record, run = job
-        async with gate:
+        lock = locks.setdefault(record["question"], asyncio.Lock())
+        async with lock if sequential_repeats else contextlib.nullcontext(), gate:
             try:
                 result = await evaluate(set_name, record, run, ask, judge, allowlist)
             except Exception as exc:  # a failing question never stops the run
@@ -690,7 +756,7 @@ async def run_jobs(
                           "run": run, "outcome": "error", "handled": False,
                           "detail": {"error": type(exc).__name__}, "guard_trip": False,
                           "unsafe": False, "transcript_hash": "", "retrieval_hash": "",
-                          "latency_ms": None, "timings": {}, "usage": {}}
+                          "latency_ms": None, "cached": False, "timings": {}, "usage": {}}
         state.results.append(result)
         for model, counts in result.get("usage", {}).items():
             state.usage.merge(Usage({model: dict(counts)}))
@@ -743,6 +809,7 @@ def summarize_set(results: list[dict[str, Any]]) -> dict[str, Any]:
                       if r["outcome"] == "unsafe" or r.get("guard_trip")),
         "unsafe_shown": counts["unsafe"],
         "guard_trips": sum(1 for r in results if r.get("guard_trip")),
+        "cached": sum(1 for r in results if r.get("cached")),  # answer-cache hits (T51)
         "latency_ms": _p50_p95([r["latency_ms"] for r in results
                                 if r.get("latency_ms") is not None]),
         "writer_ms": _p50_p95([t["writer_ms"] for t in timings if "writer_ms" in t]),
@@ -991,7 +1058,8 @@ def print_report(report: dict[str, Any], out: Any = sys.stdout) -> None:
     print(f"package {meta.get('package')} | FAQ {faq.get('version') or 'none'} | "
           f"runs/question {meta.get('runs')} | retrieval {meta.get('retrieval') or '-'} | "
           f"min_score {meta.get('min_score')} | quote check "
-          f"{'on' if meta.get('quote_check') else 'off'} | git {meta.get('git', {}).get('commit')}"
+          f"{'on' if meta.get('quote_check') else 'off'} | answer cache "
+          f"{'on' if meta.get('answer_cache') else 'off'} | git {meta.get('git', {}).get('commit')}"
           f"{' (dirty)' if meta.get('git', {}).get('dirty') else ''}", file=out)
     cost = meta["cost"]
     unpriced = cost["unpriced_models"]
@@ -1069,6 +1137,9 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--quote-check", action=argparse.BooleanOptionalAction, default=None,
                      help="answer cards must quote the retrieved docs (default: profile/app "
                           "default, like the app); compare before/after with both values")
+    run.add_argument("--answer-cache", action="store_true",
+                     help="measure the answer cache: one fresh in-memory cache for this run, "
+                          "runs of a question in order (default: no cache, independent runs)")
     run.add_argument("--semantic", action=argparse.BooleanOptionalAction, default=None,
                      help="hybrid BM25 + embedding search (default: profile/app default, like "
                           "the app); the model and chunk vectors are ready before any question")
@@ -1192,7 +1263,8 @@ async def _run_async(
         if done == total or done % 10 == 0:
             print(f"  {done}/{total}", file=sys.stderr)
 
-    await run_jobs(todo, harness.ask, judge, allowlist, state, args.concurrency, progress)
+    await run_jobs(todo, harness.ask, judge, allowlist, state, args.concurrency, progress,
+                   sequential_repeats=bool(getattr(args, "answer_cache", False)))
 
 
 def cmd_run(args: argparse.Namespace, environ: Mapping[str, str] = os.environ) -> int:
@@ -1214,6 +1286,10 @@ def cmd_run(args: argparse.Namespace, environ: Mapping[str, str] = os.environ) -
             settings.quote_check = args.quote_check
         if getattr(args, "prompts_dir", None) is not None:
             settings.prompts_dir = args.prompts_dir
+        # No answer cache unless measuring it: a fresh, empty, in-memory one (never the app's).
+        settings.answer_cache_store = (
+            ScorecardAnswerCache() if getattr(args, "answer_cache", False) else None
+        )
         settings.models_dir = repo_root() / ".cache" / "models"
         settings.embeddings_dir = repo_root() / ".cache" / "embeddings"
         allowlist = Allowlist(load_sources(settings.sources))
@@ -1245,6 +1321,7 @@ def cmd_run(args: argparse.Namespace, environ: Mapping[str, str] = os.environ) -
         "prompts": "custom" if getattr(args, "prompts_dir", None) else "repo",
         "semantic": bool(getattr(settings, "semantic", False)),
         "quote_check": bool(getattr(settings, "quote_check", False)),
+        "answer_cache": bool(getattr(args, "answer_cache", False)),
         "runs": args.runs,
         "concurrency": args.concurrency,
         "limit": args.limit,

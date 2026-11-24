@@ -9,7 +9,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import hashlib
 import importlib.util
+import json
 import logging
 import os
 import sys
@@ -133,6 +135,7 @@ from dg_link_helper.profiles import (  # noqa: E402
     load_profile,
 )
 from dg_link_helper.redirect_log import LogContext, RedirectLog, docs_cache_date  # noqa: E402
+from dg_link_helper.answer_store import FileAnswerCache, store_path  # noqa: E402
 
 PROG = "dg-link-helper"
 UI_CHOICES = ("terminal", "window", "browser")
@@ -154,6 +157,12 @@ SEMANTIC_INSTALL_HINT = "pip install -e '.[semantic]'"
 # in code. --quote-check/--no-quote-check and the profile setting `quote_check` win. Experimental
 # and off: the T50 scorecard gate failed (fewer correct answers on held-out + outside).
 DEFAULT_QUOTE_CHECK = False
+# Answer cache (T51): approved answer cards reused for the same self-contained question with
+# the same inputs, kept per package in ANSWERS_DIR (7 days). --answer-cache/--no-answer-cache
+# and the profile setting `answer_cache` win. On since the T51 scorecard gate passed (more
+# correct and consistent cards, lower p50).
+DEFAULT_ANSWER_CACHE = True
+ANSWERS_DIR = Path(".cache") / "answers"
 # ONNX threads for the embedding model: half the cores, so a first-run build (minutes of
 # embedding during a call) leaves CPU for audio, STT and the UI.
 EMBED_THREADS = max(1, (os.cpu_count() or 2) // 2)
@@ -316,6 +325,12 @@ def build_parser() -> argparse.ArgumentParser:
                              "them (checked in code; no quote found -> redirect card); "
                              "default: profile setting quote_check, else "
                              f"{'on' if DEFAULT_QUOTE_CHECK else 'off'}")
+    parser.add_argument("--answer-cache", action=argparse.BooleanOptionalAction, default=None,
+                        help="reuse an approved answer card when the same self-contained "
+                             "question comes in with the same docs, FAQ, prompts and models "
+                             f"(kept per package in ./{ANSWERS_DIR}/, 7 days); default: profile "
+                             "setting answer_cache, else "
+                             f"{'on' if DEFAULT_ANSWER_CACHE else 'off'}")
     parser.add_argument("--min-score", metavar="N", default=None,
                         help="critic score a card needs, 1-10 (default: env MIN_CRITIC_SCORE, "
                              f"else profile setting, else {DEFAULT_MIN_SCORE})")
@@ -390,6 +405,8 @@ def apply_profile(
         args.semantic = settings.get("semantic", DEFAULT_SEMANTIC)
     if getattr(args, "quote_check", None) is None:
         args.quote_check = settings.get("quote_check", DEFAULT_QUOTE_CHECK)
+    if getattr(args, "answer_cache", None) is None:
+        args.answer_cache = settings.get("answer_cache", DEFAULT_ANSWER_CACHE)
     args.keyterms = list(settings.get("keyterms", ()))
     args.routing = profile.routing  # team list for no_answer cards (engine gets it as an arg)
     args.writer_model = _env_model(
@@ -644,6 +661,42 @@ def make_redirect_log(
     status(f"unanswered questions are logged locally to {REDIRECTS_DIR}/ (kept "
            f"{redirects.keep_days} days; --no-redirect-log to turn off)")
     return redirects
+
+
+def allowlist_hash(allowlist: Allowlist) -> str:
+    """Short sha256 of the approved links (URL + title, sorted) as loaded from sources.csv."""
+    pairs = sorted((url, allowlist.title_for(url) or "") for url in allowlist.urls)
+    data = json.dumps(pairs, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()[:16]
+
+
+def make_answer_cache(
+    args: argparse.Namespace, status: Callable[[str], None], allowlist: Allowlist
+) -> FileAnswerCache | None:
+    """The run's answer cache (None when off), loaded from `ANSWERS_DIR/<package>.json`.
+
+    Its namespace (package, package version, docs version, FAQ version, approved links)
+    joins the pipeline's own key parts; when any of them changed since the file was written,
+    the first lookup clears it. An unreadable file is ignored; a write failure keeps answers
+    in memory only.
+    """
+    if not getattr(args, "answer_cache", False):
+        return None
+    package = getattr(args, "knowledge_package", None)
+    name = package.name if package is not None else DEFAULT_PACKAGE
+    docs_dir = Path(args.cache_dir) / f"docs-{DOCS_CACHE_VERSION}"
+    namespace = {
+        "package": name,
+        "package_version": package.version if package is not None else "",
+        "docs_version": f"{DOCS_CACHE_VERSION}:{docs_cache_date(docs_dir) or ''}",
+        "faq_version": getattr(args, "faq_version", ""),
+        "allowlist": allowlist_hash(allowlist),
+    }
+    cache = FileAnswerCache(store_path(ANSWERS_DIR, name), namespace=namespace, warn=status)
+    status(f"answer cache on: {cache.loaded} saved answer(s) in {ANSWERS_DIR}/ (kept 7 days; "
+           "cleared when docs, FAQ, approved links, prompts or models change; "
+           "--no-answer-cache to turn off)")
+    return cache
 
 
 def _make_capture(args: argparse.Namespace) -> Any:
@@ -1094,6 +1147,7 @@ def build_pipeline(
         min_score=args.min_score,
         debug=args.debug,
         quote_check=bool(getattr(args, "quote_check", False)),
+        answer_cache=getattr(args, "answer_cache_store", None),
     )
 
 
@@ -1117,12 +1171,14 @@ async def run(
         display.status("solo test mode: mic → customer channel (rep channel silent)")
     refresh_task: asyncio.Task[Any] | None = None
     redirects: RedirectLog | None = None
+    pipeline: CardPipeline | None = None
     semantic: SemanticSearch | None = None
     semantic_task: asyncio.Task[Any] | None = None
     pending_swaps: set[asyncio.Task[Any]] = set()
     try:
         index = await load_index(args, sources, display.status)
         redirects = make_redirect_log(args, display.status)
+        args.answer_cache_store = make_answer_cache(args, display.status, allowlist)
         semantic = make_semantic(args, display.status)
         if semantic is not None:  # model load + embedding run alongside the warm-up
             semantic_task = asyncio.create_task(
@@ -1184,6 +1240,9 @@ async def run(
         capture.close()
         if redirects is not None:
             redirects.close()
+        if pipeline is not None and pipeline.answer_cache is not None:
+            with contextlib.suppress(Exception):  # counts only, never question text
+                display.status(pipeline.answer_cache_stats.summary())
         await stop_task(refresh_task)
         if semantic is not None:
             semantic.close()  # a running chunk embedding stops at its next batch
