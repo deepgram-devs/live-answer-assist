@@ -69,6 +69,7 @@ from dg_link_helper.engine.docs_index import (
     tokenize,
 )
 from dg_link_helper.engine.semantic import SemanticSearch, rrf_merge
+from dg_link_helper.engine.speculation import SPECULATIVE_EFFECTS
 from dg_link_helper.events import TranscriptEvent
 
 log = logging.getLogger(__name__)
@@ -274,6 +275,17 @@ class CallSearch:
             return
         self._prefetch(self.setting_query(growing))
 
+    def _commit_search(self, committed: str, ranked: Sequence[tuple[Chunk, float]]) -> None:
+        """A used speculative search's state changes, as the normal search of the committed
+        utterance makes them: its recorded candidates are consumed and the turn is noted."""
+        self._prepared.pop(committed.strip(), None)
+        self._note_turn(ranked, CUSTOMER_TURN_WEIGHT)
+
+    def _in_progress(self, query: str) -> bool:
+        """True if `query` is the customer utterance still in progress (no utterance end yet)."""
+        current = " ".join(self._segments + ([self._interim] if self._interim else []))
+        return bool(current.strip()) and _normalize(current) == _normalize(query)
+
     def _growing_text(self) -> str:
         """The current utterance so far, capped to its last `max_interim_words` words."""
         text = " ".join(self._segments + ([self._interim] if self._interim else []))
@@ -362,11 +374,24 @@ class CallSearch:
         Topic hints come from earlier turns only (plus any `topics` given). Interim candidates
         recorded for this exact utterance are merged in with a small weight, but only if the
         final query itself matches something (candidates never stand in for a miss).
+
+        Inside a speculative run (T46, `SPECULATIVE_EFFECTS` set) the search changes no call
+        state: consuming the recorded candidates and updating the call topic are deferred
+        until the core uses the run (then keyed by the committed utterance), and dropped if
+        the run is wasted.
         """
         index = self.index  # read once: a concurrent swap never mixes two indexes
+        deferred = SPECULATIVE_EFFECTS.get()
         hints = list(dict.fromkeys([*topics, *self.current_topics()]))
         scores = index.score(query, context=context, topics=hints, **self._boost_for(query))
-        prepared_index, candidates = self._prepared.pop(query.strip(), (None, None))
+        if deferred is None:
+            prepared_index, candidates = self._prepared.pop(query.strip(), (None, None))
+        else:
+            prepared_index, candidates = self._prepared.get(query.strip(), (None, None))
+        if prepared_index is None and self._in_progress(query):
+            # A speculative search (T46) before the utterance end: the same candidates its
+            # utterance end would have recorded.
+            prepared_index, candidates = self._candidates_index, dict(self._candidates)
         if prepared_index is not index:  # recorded against a swapped-out index
             candidates = None
         if candidates and scores:
@@ -378,7 +403,10 @@ class CallSearch:
             self._add_setting(index, scores, query, setting)
         fused = self._fuse(index, scores, query, context)
         ranked = index.top(scores if fused is None else fused, k)
-        self._note_turn(ranked, CUSTOMER_TURN_WEIGHT)
+        if deferred is None:
+            self._note_turn(ranked, CUSTOMER_TURN_WEIGHT)
+        else:
+            deferred.defer(lambda committed: self._commit_search(committed, ranked))
         log.debug("search: topics=%s candidates=%d setting=%d hybrid=%s results=%d",
                   hints, len(candidates or ()), len(setting), fused is not None, len(ranked))
         return [chunk for chunk, _ in ranked]

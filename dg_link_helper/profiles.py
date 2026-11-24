@@ -38,8 +38,9 @@ SCORE_SETTINGS = frozenset({"min_score"})
 # Lists of strings (Deepgram keyterm prompting); validated by the STT adapter's own rules.
 LIST_SETTINGS = frozenset({"keyterms"})
 # true/false switches (auto_refresh: refresh a docs cache older than 7 days in the background;
-# semantic: hybrid BM25 + embedding search, needs the `semantic` extra).
-BOOL_SETTINGS = frozenset({"auto_refresh", "semantic"})
+# semantic: hybrid BM25 + embedding search, needs the `semantic` extra; speculative: start the
+# card on Flux's early end-of-turn signal, needs stt flux).
+BOOL_SETTINGS = frozenset({"auto_refresh", "semantic", "speculative"})
 SETTING_KEYS = (
     STRING_SETTINGS | set(CHOICE_SETTINGS) | NUMBER_SETTINGS | LIST_SETTINGS | SCORE_SETTINGS
     | BOOL_SETTINGS

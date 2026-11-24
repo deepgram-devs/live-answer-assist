@@ -50,8 +50,8 @@ log = logging.getLogger(__name__)
 # From the installed SDK (deepgram/types/listen_v2model.py): "flux-general-en" | "flux-general-multi".
 FLUX_MODEL = "flux-general-en"
 FLUX_MODEL_PREFIX = "flux"
-# Enables EagerEndOfTurn / TurnResumed (valid 0.3-0.9, per the SDK docstring). The core ignores
-# them for now; T46 starts a speculative card on them.
+# Enables EagerEndOfTurn / TurnResumed (valid 0.3-0.9, per the SDK docstring). A speculative
+# Core (T46) starts the card on EagerEndOfTurn and cancels it on TurnResumed.
 DEFAULT_EAGER_EOT_THRESHOLD = 0.5
 EAGER_EOT_RANGE = (0.3, 0.9)
 EOT_THRESHOLD_RANGE = (0.5, 1.0)
@@ -230,9 +230,10 @@ class FluxTurnAssembler:
         text = " ".join(str(message.get("transcript") or "").split())
         start, end = _span(message)
         if event == "EndOfTurn":
-            if not text:
+            if not text:  # keep the turn's last known text (from an Update), if any
+                events = self.flush()
                 self._open, self._last_interim = None, ""
-                return []
+                return events
             return [self._end(text, start, end)]
         if event == "TurnResumed":
             return [self._event(text, start, end, TURN_RESUMED)]
@@ -398,8 +399,11 @@ class FluxStt:
         """Bridge audio pauses on one connection so Deepgram doesn't time it out."""
         if self._keepalive_s <= 0:
             return
-        while not pump.done():
-            await asyncio.sleep(self._keepalive_s / 2)
-            if not pump.done() and time.monotonic() - lane.last_send >= self._keepalive_s:
-                await lane.conn.keep_alive()
-                lane.last_send = time.monotonic()
+        try:
+            while not pump.done():
+                await asyncio.sleep(self._keepalive_s / 2)
+                if not pump.done() and time.monotonic() - lane.last_send >= self._keepalive_s:
+                    await lane.conn.keep_alive()
+                    lane.last_send = time.monotonic()
+        except Exception as exc:  # not fatal by itself, but never silent (type only)
+            log.warning("Flux %s keep-alive failed: %s", lane.speaker, type(exc).__name__)

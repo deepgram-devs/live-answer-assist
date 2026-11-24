@@ -295,6 +295,11 @@ def build_parser() -> argparse.ArgumentParser:
                              f"the semantic extra: {SEMANTIC_INSTALL_HINT}); default: profile "
                              f"setting semantic, else {'on' if DEFAULT_SEMANTIC else 'off'} "
                              "(keyword search only if the extra isn't installed)")
+    parser.add_argument("--speculative", action=argparse.BooleanOptionalAction, default=None,
+                        help="experimental, needs --stt flux: start the card on Flux's early "
+                             "end-of-turn signal (shown only once the turn is committed; "
+                             "extra LLM calls when the customer keeps talking); default: "
+                             "profile setting speculative, else off")
     parser.add_argument("--min-score", metavar="N", default=None,
                         help="critic score a card needs, 1-10 (default: env MIN_CRITIC_SCORE, "
                              f"else profile setting, else {DEFAULT_MIN_SCORE})")
@@ -385,7 +390,25 @@ def apply_profile(
     args.stt, args.model = resolve_stt(
         getattr(args, "stt", None), getattr(args, "model", None), settings.get("stt")
     )
+    args.speculative = resolve_speculative(
+        getattr(args, "speculative", None), settings.get("speculative"), args.stt
+    )
     return args
+
+
+def resolve_speculative(flag: bool | None, setting: bool | None, stt: str) -> bool:
+    """--speculative > profile speculative > off. Only Flux has the eager signal it needs:
+    `--speculative` with another engine raises SettingError; a profile setting is ignored
+    there (logged), so `--stt nova` still works with a Flux profile."""
+    if flag is not None:
+        if flag and stt != "flux":
+            raise SettingError("--speculative needs --stt flux (Nova has no early "
+                               "end-of-turn signal)")
+        return flag
+    if setting and stt != "flux":
+        log.warning("profile setting speculative ignored: it needs --stt flux")
+        return False
+    return bool(setting)
 
 
 def resolve_stt(stt: str | None, model: str | None, setting: str | None) -> tuple[str, str]:
@@ -947,13 +970,17 @@ def core_options() -> dict[str, float]:
     return {"hold_s": DEFAULT_HOLD_S, "merge_gap_s": DEFAULT_MERGE_GAP_S}
 
 
-def stt_core_options(stt: str) -> dict[str, float]:
+def stt_core_options(stt: str, speculative: bool = False) -> dict[str, float | bool]:
     """`core_options` for the STT engine. Flux's EndOfTurn is already a semantic end of turn,
     so a fragment without closing punctuation isn't held (hold_s 0); merging consecutive
-    customer turns stays on as a safety net for a turn Flux splits."""
-    options = core_options()
+    customer turns stays on as a safety net for a turn Flux splits. With `speculative`
+    (opt-in, Flux only: Nova has no eager signal) the card starts on Flux's EagerEndOfTurn
+    (T46; measured: no p50 gain on the test calls, so it stays an experiment)."""
+    options: dict[str, float | bool] = dict(core_options())
     if stt == "flux":
         options["hold_s"] = 0.0
+        if speculative:
+            options["speculative"] = True
     return options
 
 
@@ -1072,7 +1099,8 @@ async def run(
         brief = getattr(args, "brief_notes", "")
         core = Core(pipeline, observer=search.observe, debug=args.debug,
                     context=CallContext(brief=brief) if brief else None,
-                    **stt_core_options(getattr(args, "stt", DEFAULT_STT)))
+                    **stt_core_options(getattr(args, "stt", DEFAULT_STT),
+                                       getattr(args, "speculative", False)))
         if brief:  # only counts: the brief itself is never logged or displayed
             log.info("brief: %d lines", brief.count("\n") + 1)
             display.status(brief_status(brief, getattr(args, "brief_edits", BriefEdits())))
@@ -1083,6 +1111,9 @@ async def run(
         stt = make_stt(args, keys, capture)
         if getattr(args, "stt", DEFAULT_STT) == "flux":
             display.status(f"speech-to-text: Flux ({args.model}), one connection per speaker")
+        if core.speculative:
+            display.status("speculative cards on (experimental): cards start on Flux's early "
+                           "end-of-turn signal")
         source = f"replaying {args.replay}" if args.replay is not None else "listening"
         display.status(f"{source} (Ctrl-C to stop)", state="listening")
         swap = semantic_swapper(
@@ -1098,6 +1129,8 @@ async def run(
                     display.show(event)  # a card, or a DebugEvent with --debug
                     if redirects is not None:
                         redirects.observe(event)  # never raises
+        if core.speculative:  # counts and token totals only
+            display.status(core.spec_stats().summary())
     except asyncio.CancelledError:  # Ctrl-C: shutdown may still wait on network/threads
         display.status("stopping…", state="stopping")
         raise

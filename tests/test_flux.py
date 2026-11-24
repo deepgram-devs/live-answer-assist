@@ -494,13 +494,13 @@ def _core_cards(events: list[TranscriptEvent]) -> tuple[list, RecordingPipeline]
     return asyncio.run(go()), pipeline
 
 
-def test_core_ignores_eager_and_resumed():
+def test_core_eager_and_resumed_never_show_a_card_alone():
     q = "Does Nova-3 support diarization"
     cards, pipeline = _core_cards([
         TranscriptEvent(speaker="customer", text=q, turn="eager"),
         TranscriptEvent(speaker="customer", text=q, turn="resumed"),
     ])
-    assert cards == [] and pipeline.calls == []
+    assert cards == []  # a speculative run may start, but nothing is shown without a commit
     cards, pipeline = _core_cards([
         TranscriptEvent(speaker="customer", text=q, turn="eager"),
         TranscriptEvent(speaker="customer", text=q, is_final=True, utterance_end=True,
@@ -509,11 +509,71 @@ def test_core_ignores_eager_and_resumed():
     assert [u for _, u in pipeline.calls] == [q] and len(cards) == 1
 
 
-def test_flux_core_options_drop_hold_keep_merge():
+def _observed(speculative: bool) -> tuple[list[TranscriptEvent], list]:
+    seen: list[TranscriptEvent] = []
+    pipeline = RecordingPipeline()
+    core = Core(pipeline, observer=seen.append, speculative=speculative)
+    q = "Does Nova-3 support diarization"
+    events = [
+        TranscriptEvent(speaker="customer", text=q, turn="eager"),
+        TranscriptEvent(speaker="customer", text=q, turn="resumed"),
+        TranscriptEvent(speaker="rep", text="Sure", turn="eager"),
+        TranscriptEvent(speaker="customer", text=q + "?", is_final=True, utterance_end=True,
+                        start=1.0, end=2.0, turn="end"),
+    ]
+
+    async def go() -> list:
+        async def source():
+            for event in events:
+                yield event
+        return [c async for c in core.run(source())]
+
+    return seen, asyncio.run(go())
+
+
+def test_core_eager_resumed_reach_observer_only_when_speculative():
+    """Observer spy: without speculation the core skips eager/resumed entirely (T45); with it
+    they reach the observer (as interims, so the docs search sees the newest text)."""
+    seen, cards = _observed(speculative=False)
+    assert [e.turn for e in seen] == ["end"] and len(cards) == 1
+    seen, cards = _observed(speculative=True)
+    assert [e.turn for e in seen] == ["eager", "resumed", "eager", "end"] and len(cards) == 1
+
+
+def test_flux_core_options_drop_hold_keep_merge_speculate_only_opt_in():
     nova, flux_opts = cli.stt_core_options("nova"), cli.stt_core_options("flux")
-    assert nova == cli.core_options()
+    assert nova == cli.core_options() and "speculative" not in nova
     assert flux_opts == {**cli.core_options(), "hold_s": 0.0}
     assert flux_opts["merge_gap_s"] == cli.core_options()["merge_gap_s"]
+    assert cli.stt_core_options("flux", True) == {**flux_opts, "speculative": True}
+    assert cli.stt_core_options("nova", True) == nova
+
+
+def test_speculative_flag_and_profile_resolution(caplog):
+    parser = cli.build_parser()
+    assert parser.parse_args(["--live"]).speculative is None
+    assert parser.parse_args(["--live", "--speculative"]).speculative is True
+    assert parser.parse_args(["--live", "--no-speculative"]).speculative is False
+    assert cli.resolve_speculative(None, None, "flux") is False  # default off, even for Flux
+    assert cli.resolve_speculative(None, True, "flux") is True  # profile setting
+    assert cli.resolve_speculative(False, True, "flux") is False  # flag wins
+    assert cli.resolve_speculative(True, None, "flux") is True
+    assert cli.resolve_speculative(False, None, "nova") is False
+    with pytest.raises(cli.SettingError, match="--speculative needs --stt flux"):
+        cli.resolve_speculative(True, None, "nova")
+    with caplog.at_level(logging.WARNING, logger="dg_link_helper.cli"):
+        assert cli.resolve_speculative(None, True, "nova") is False  # profile: ignored
+    assert "speculative ignored" in caplog.text
+
+
+def test_profile_speculative_setting_validated(tmp_path):
+    base = {"description": "d", "audience_prompt": "a.md", "sources": "s.csv"}
+    (tmp_path / "a.md").write_text("x")
+    (tmp_path / "s.csv").write_text("x")
+    profile = parse_profile("p", tmp_path, {**base, "settings": {"speculative": True}})
+    assert profile.settings["speculative"] is True
+    with pytest.raises(ProfileError):
+        parse_profile("p", tmp_path, {**base, "settings": {"speculative": "yes"}})
 
 
 # ---------- cli ----------
@@ -570,13 +630,38 @@ def test_cli_flux_wires_flux_adapter(cli_replay, monkeypatch, capsys):
     assert f"speech-to-text: Flux ({FLUX_MODEL}), one connection per speaker" in out
     assert "dg-test-key" not in out
     assert seen["hold_s"] == 0.0 and seen["merge_gap_s"] == cli.core_options()["merge_gap_s"]
+    assert "speculative" not in seen and "speculative" not in out  # its own opt-in, off
     assert out.count("ANSWER:") == 1
+
+
+def test_cli_flux_speculative_opt_in_wires_core_and_status(cli_replay, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "FluxStt", cli_replay["stt"])
+    seen: dict[str, Any] = {}
+    real_core = cli.Core
+
+    def spy_core(*args: Any, **kwargs: Any) -> Core:
+        seen.update(kwargs)
+        return real_core(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "Core", spy_core)
+    assert cli.main(cli_replay["argv"]("--stt", "flux", "--speculative")) == 0
+    out = capsys.readouterr().out
+    assert seen["speculative"] is True
+    assert "speculative cards on (experimental)" in out
+    assert "speculative runs: started=0 used=0 wasted=0" in out  # end-of-run status line
+    assert out.count("ANSWER:") == 1
+
+
+def test_cli_speculative_with_nova_is_usage_error(cli_replay, capsys):
+    assert cli.main(cli_replay["argv"]("--speculative")) == 2
+    assert "--speculative needs --stt flux" in capsys.readouterr().err
 
 
 def test_cli_nova_default_has_no_flux_status(cli_replay, monkeypatch, capsys):
     monkeypatch.setattr(cli, "FluxStt", None)  # never constructed on the default path
     assert cli.main(cli_replay["argv"]()) == 0
-    assert "Flux" not in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "Flux" not in out and "speculative" not in out
 
 
 def test_cli_flux_with_nova_model_is_usage_error(cli_replay, capsys):

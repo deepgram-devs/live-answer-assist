@@ -219,6 +219,9 @@ dg-link-helper --replay call.wav | --live | --list-devices | --list-profiles | -
                            opt-in, see Speech-to-text engine
   --model NAME             Deepgram model (default: nova-3, or flux-general-en with
                            --stt flux)
+  --speculative/--no-speculative
+                           experimental, needs --stt flux: start the card on Flux's early
+                           end-of-turn signal (default: profile speculative, else off)
   --no-warmup              skip the startup writer + critic call that fills the prompt cache
   --cache-ttl 5m|1h        prompt cache lifetime (default: profile setting, else 5m)
   --ui terminal|window|browser
@@ -314,10 +317,24 @@ mono, so the app opens **one Flux connection per channel** (rep and customer; a 
 is customer-only, as with Nova). `mip_opt_out=true` and the profile's keyterms are sent on both
 connections. Flux's `EndOfTurn` becomes the final transcript the core acts on; because it is
 already a semantic end of turn, the core doesn't hold an unpunctuated fragment waiting for more
-(it still merges back-to-back customer turns). Flux's early signals (`EagerEndOfTurn`,
-`TurnResumed`) are passed along as `TranscriptEvent.turn` but not used yet. You can also set
-`stt = "flux"` in a profile's `[settings]`; `--stt` wins. `--model` must fit the engine (a
-`flux-*` model only with `--stt flux`).
+(it still merges back-to-back customer turns). You can also set `stt = "flux"` in a profile's
+`[settings]`; `--stt` wins. `--model` must fit the engine (a `flux-*` model only with
+`--stt flux`).
+
+**Speculative cards (`--speculative`, experimental, off by default).** With `--stt flux
+--speculative` (or `speculative = true` in the profile's `[settings]`; the flag wins) the
+writer and critic start on Flux's `EagerEndOfTurn` (the customer has probably finished) instead
+of waiting for `EndOfTurn`. `TurnResumed`, a rep reply or a committed turn with different text
+cancels that run (and its in-flight LLM calls). The card is only ever shown after Flux commits
+the turn with the same text (compared ignoring case, spacing and end punctuation), so a
+cancelled run never shows anything; guards, critic and threshold are unchanged, and a cancelled
+run leaves no trace in the call's docs-search state. Cancelled runs cost extra LLM calls: a
+status line at the end of the run counts them, with their token totals
+(`speculative runs: started=… used=… wasted=…`). `--speculative` with Nova is a usage error
+(Nova has no early signal); a profile's `speculative = true` is ignored with Nova.
+Measured on three replayed test calls (T46, one run each): the eager signal came only about
+0–300 ms before the end of turn, and card p50 did not improve, so this stays an opt-in
+experiment.
 
 To compare how fast each engine finalizes a customer turn on a recording (real Deepgram calls,
 needs `DEEPGRAM_API_KEY`; not part of pytest):
@@ -326,6 +343,9 @@ needs `DEEPGRAM_API_KEY`; not part of pytest):
 .venv/bin/python scripts/stt_latency.py call.wav            # Nova and Flux, p50/p95
 .venv/bin/python scripts/stt_latency.py call.wav --stt flux
 ```
+
+It measures from the customer's last word end (word timings) to the final event; turns without
+word timings are counted as "fallback" and left out of the percentiles.
 
 ### Replay a recording (no live call needed)
 
@@ -507,6 +527,7 @@ auto_refresh = true       # refresh a docs cache older than 7 days in the backgr
 keyterms = ["async", "SDK", "WebSocket", "Nova-3"]   # Deepgram keyterm prompting
 min_score = 8             # critic score threshold, 1-10
 stt = "nova"              # speech-to-text engine: nova | flux (optional)
+speculative = false       # experimental: start cards on Flux's early end-of-turn (needs flux)
 
 [routing]                 # teams for "No approved answer — ask: <team>" cards
 default = "Product / Engineering"

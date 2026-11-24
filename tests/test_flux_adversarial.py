@@ -143,13 +143,19 @@ def test_end_of_turn_with_empty_words_uses_window_or_zero():
     assert e.start == 3.0 and e.end >= e.start
 
 
-def test_empty_end_of_turn_after_update_closes_without_emitting():
-    """Documented behavior: an EndOfTurn with no transcript discards the open turn (no final
-    event, nothing left to flush)."""
+def test_empty_end_of_turn_after_update_commits_the_last_known_text():
+    """T46 follow-up: an EndOfTurn with no transcript after an Update with text commits the
+    Update's text (and its word span) instead of dropping the turn; nothing is left to flush."""
     asm = FluxTurnAssembler("customer")
-    assert len(asm.handle(turn("Update", "um", [("um", 1.0, 1.2)]))) == 1
-    assert asm.handle(turn("EndOfTurn", "", [])) == []
+    assert len(asm.handle(turn("Update", "um is it", [("um", 1.0, 1.2), ("it", 1.4, 1.6)]))) == 1
+    [final] = asm.handle(turn("EndOfTurn", "", [], window=(0.0, 9.0)))
+    assert (final.text, final.is_final, final.utterance_end, final.turn) == (
+        "um is it", True, True, "end")
+    assert (final.start, final.end) == (1.0, 1.6)
     assert asm.flush() == []
+    assert asm.handle(turn("EndOfTurn", "", [])) == []  # no open turn: still nothing
+    # the next turn's first Update is emitted again (interim dedup was reset)
+    assert len(asm.handle(turn("Update", "um is it", [("um", 2.0, 2.2)]))) == 1
 
 
 def test_update_after_end_of_turn_starts_a_fresh_turn():
@@ -382,7 +388,12 @@ def test_flux_stream_into_core_cards_only_customer_finals():
         return [c async for c in core.run(adapter.stream(chunks(_stereo([0], [0]))))]
 
     cards = asyncio.run(asyncio.wait_for(go(), 10))
-    assert [u for _, u in pipeline.calls] == ["Does Nova-3 diarize?"]
+    # T46: the eager signal starts a speculative run, TurnResumed wastes it, the committed
+    # turn runs again; only the committed run's card is shown.
+    calls = [u for _, u in pipeline.calls]
+    assert calls[-1] == "Does Nova-3 diarize?" and set(calls) == {"Does Nova-3 diarize?"}
+    stats = core.spec_stats()
+    assert len(calls) == 1 + stats.cancelled + stats.discarded and stats.used == 0
     assert len(cards) == 1
 
 

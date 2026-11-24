@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import logging
+from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Iterable, Protocol
 
 log = logging.getLogger("dg_link_helper.llm")
 
@@ -40,6 +41,54 @@ class LlmResult:
     def finished(self) -> bool:
         """True if the model finished normally (end_turn, stop_sequence or unknown)."""
         return self.stop_reason in FINISHED_STOP_REASONS
+
+
+@dataclass
+class LlmTally:
+    """LLM calls and token usage of one unit of work (counts only, never content).
+
+    `calls` counts calls started, `finished` those that returned a response; the difference
+    is calls cut off in flight (e.g. cancelled), whose tokens are unknown. Unknown token
+    counts (None, e.g. fakes) count as 0.
+    """
+
+    calls: int = 0
+    finished: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_creation_input_tokens: int = 0
+    cache_read_input_tokens: int = 0
+
+    @property
+    def in_flight(self) -> int:
+        """Calls started that never returned a response."""
+        return self.calls - self.finished
+
+    def record(self, result: LlmResult) -> None:
+        """Count one finished call and its token usage."""
+        self.finished += 1
+        self.input_tokens += result.input_tokens or 0
+        self.output_tokens += result.output_tokens or 0
+        self.cache_creation_input_tokens += result.cache_creation_input_tokens or 0
+        self.cache_read_input_tokens += result.cache_read_input_tokens or 0
+
+    @classmethod
+    def total(cls, tallies: Iterable[LlmTally]) -> LlmTally:
+        """The sum of `tallies`."""
+        out = cls()
+        for tally in tallies:
+            out.calls += tally.calls
+            out.finished += tally.finished
+            out.input_tokens += tally.input_tokens
+            out.output_tokens += tally.output_tokens
+            out.cache_creation_input_tokens += tally.cache_creation_input_tokens
+            out.cache_read_input_tokens += tally.cache_read_input_tokens
+        return out
+
+
+# The tally `complete_with_meta` counts into (None = not counted). Set it inside a task to
+# count that task's calls only, e.g. the core's speculative card runs (T46).
+LLM_TALLY: ContextVar[LlmTally | None] = ContextVar("dg_link_helper_llm_tally", default=None)
 
 
 class LlmClient(Protocol):
@@ -193,12 +242,19 @@ async def complete_with_meta(llm: LlmClient, **kwargs: Any) -> LlmResult:
     """Call `llm.complete_with_meta` if it exists, else `llm.complete` (stop_reason end_turn).
 
     Lets simple clients implement only `complete` and still work with callers that need
-    to know whether the output was truncated.
+    to know whether the output was truncated. Counts the call into `LLM_TALLY`, if set.
     """
+    tally = LLM_TALLY.get()
+    if tally is not None:
+        tally.calls += 1
     method = getattr(llm, "complete_with_meta", None)
     if method is not None:
-        return await method(**kwargs)
-    return LlmResult(text=await llm.complete(**kwargs))
+        result = await method(**kwargs)
+    else:
+        result = LlmResult(text=await llm.complete(**kwargs))
+    if tally is not None:
+        tally.record(result)
+    return result
 
 
 def _usage_counts(usage: Any) -> dict[str, Any]:

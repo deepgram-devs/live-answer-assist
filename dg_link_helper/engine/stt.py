@@ -48,7 +48,8 @@ DEFAULT_ENCODING = "linear16"
 DEFAULT_KEEPALIVE_S = 5.0
 STEREO_SPEAKERS = {0: "rep", 1: "customer"}
 MONO_SPEAKERS = {0: "customer"}
-# Keyterm prompting (Nova-3 only): a short list of product terms the customer is likely to say.
+# Keyterm prompting (Nova-3 here; Flux too, see engine.flux): a short list of product terms the
+# customer is likely to say.
 # Deepgram accepts more, but a short list keeps the request small and the boost focused.
 MAX_KEYTERMS = 50
 MAX_KEYTERM_CHARS = 60
