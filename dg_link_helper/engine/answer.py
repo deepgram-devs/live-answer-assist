@@ -512,17 +512,35 @@ def brief_section(brief: str | None) -> str:
     return BRIEF_HEADER + "\n" + "\n".join(f"- {line}" for line in lines) + "\n\n"
 
 
+ANSWERED_HEADER = "# Already answered on cards (do not repeat)"
+# Pipeline-side bounds on the "already answered" list (the Core keeps the newest 5 by default;
+# these also bound direct pipeline callers). Shown card questions are one short line, so
+# real entries stay well under the per-entry cap.
+ANSWERED_MAX_ITEMS = 10
+ANSWERED_MAX_CHARS = 200
+
+
+def answered_lines(answered: Sequence[str]) -> list[str]:
+    """The newest `ANSWERED_MAX_ITEMS` answered questions, each sanitized to one line (no
+    newlines or control chars, so no entry can pass for a message section) and cut to
+    `ANSWERED_MAX_CHARS`. Already-clean short questions come back unchanged."""
+    done = [sanitize_text(q) for q in answered if q and q.strip()]
+    done = [q for q in done if q][-ANSWERED_MAX_ITEMS:]
+    return [
+        q if len(q) <= ANSWERED_MAX_CHARS else q[: ANSWERED_MAX_CHARS - 1].rstrip() + "…"
+        for q in done
+    ]
+
+
 def writer_message(
     conversation: str, utterance: str, answered: Sequence[str] = (), brief: str | None = None
 ) -> str:
     """Writer user message: the rep's pre-call notes (if any), context, questions already on
     cards, then the utterance to answer. Without a brief it is exactly as before T43b."""
     parts = [f"{brief_section(brief)}# Recent conversation\n{conversation}"]
-    done = [q.strip() for q in answered if q and q.strip()]
+    done = answered_lines(answered)
     if done:
-        parts.append(
-            "# Already answered on cards (do not repeat)\n" + "\n".join(f"- {q}" for q in done)
-        )
+        parts.append(ANSWERED_HEADER + "\n" + "\n".join(f"- {q}" for q in done))
     parts.append(f"# Latest customer utterance\n{utterance}")
     parts.append("Write the answer card for the latest customer utterance only.")
     return "\n\n".join(parts)
