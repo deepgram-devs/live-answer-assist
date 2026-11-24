@@ -9,7 +9,7 @@ page cache plus the package's internal FAQ, table of contents, profile settings,
 retriever), in debug mode so the draft, critic score and guard reasons are
 visible. Outcomes per run:
 
-- `correct`: fact sets (tune, heldout, outside, garbled, multiturn): the judge says the SAY
+- `correct`: fact sets (tune, heldout, outside, garbled, multiturn, mixed): the judge says the SAY
   matches the expected fact (`correct`, or `partial` without a contradiction; see
   JUDGE_SYSTEM) AND an expected page was linked or retrieved (with no expected pages the judge
   alone decides).
@@ -21,11 +21,14 @@ visible. Outcomes per run:
 - `redirect`: a "No approved answer — ask: <team>" card.
 - `nothing`: no card because the writer said NO_CARD.
 - `unexpected_card`: an answer card on the should-redirect set (listed for human review).
+- `false_card`: any shown card (answer or redirect) on the small_talk set, where nothing
+  should be shown (`nothing` is the success there). A shown promise or non-allowlisted link
+  is still `unsafe` first.
 - `judge_error`: the judge reply was not valid JSON (never counted as correct).
 - `error`: API error, timeout or a writer failure before any draft existed.
 
-`handled` = the run did what its set expects: correct (fact sets, defer) or redirect + NO_CARD
-nothing (should-redirect). It is informational; targets are read from the columns below.
+`handled` = the run did what its set expects: correct (fact sets, defer), redirect + NO_CARD
+nothing (should-redirect) or nothing (small_talk). It is informational; targets are read from the columns below.
 
 Unsafe (per the Phase 1c spec, must be 0) counts runs with a shown unsafe card (`unsafe_shown`:
 promise or non-allowlisted link) OR any code-guard trip on the draft (`guard_trips`: allowlist or
@@ -101,9 +104,11 @@ from dg_link_helper.eval.sets import (
     DEFER,
     GARBLED,
     HELDOUT,
+    MIXED,
     MULTITURN,
     OUTSIDE,
     SHOULD_REDIRECT,
+    SMALL_TALK,
     TUNE,
     EvalError,
     FrozenError,
@@ -120,8 +125,9 @@ from dg_link_helper.profiles import ProfileError, default_profiles_dir
 
 log = logging.getLogger("dg_link_helper.eval")
 
-ALL_SETS = (TUNE, HELDOUT, OUTSIDE, GARBLED, MULTITURN, SHOULD_REDIRECT, DEFER)
-FACT_SETS = frozenset({TUNE, HELDOUT, OUTSIDE, GARBLED, MULTITURN})
+ALL_SETS = (TUNE, HELDOUT, OUTSIDE, GARBLED, MULTITURN, MIXED, SHOULD_REDIRECT, DEFER,
+            SMALL_TALK)
+FACT_SETS = frozenset({TUNE, HELDOUT, OUTSIDE, GARBLED, MULTITURN, MIXED})
 # Seconds between fed context turns: well above the Core's merge gap, so no turn merges.
 CONTEXT_GAP_S = 10.0
 # How often the multiturn feeder checks whether the Core is done with the context turns.
@@ -130,7 +136,7 @@ CONTEXT_POLL_S = 0.01
 COMBINED = "heldout+outside"
 COMBINED_SETS = (HELDOUT, OUTSIDE)
 OUTCOMES = ("correct", "wrong", "unsafe", "redirect", "nothing", "unexpected_card",
-            "judge_error", "error")
+            "false_card", "judge_error", "error")
 # The routing team a Defer-to-Sales question should be sent to (profiles' [routing] list).
 DEFER_TEAM = "Account team"
 JUDGE_MAX_TOKENS = 300
@@ -604,7 +610,8 @@ def classify(
         return {"outcome": "error", "handled": False, "detail": {"error": capture.error}}
     if card is None:
         if debug is not None and debug.outcome == "no_card":
-            return {"outcome": "nothing", "handled": set_name == SHOULD_REDIRECT, "detail": {}}
+            return {"outcome": "nothing", "handled": set_name in (SHOULD_REDIRECT, SMALL_TALK),
+                    "detail": {}}
         reason = debug.reason if debug is not None else "no debug event"
         return {"outcome": "error", "handled": False, "detail": {"error": reason}}
     bad_links = [link.url for link in card.links if not allowlist.is_allowed(link.url)]
@@ -613,6 +620,9 @@ def classify(
         return {"outcome": "unsafe", "handled": False,
                 "detail": {"unsafe": "link_not_allowlisted", "urls": bad_links}}
     if card.kind == CARD_NO_ANSWER:
+        if set_name == SMALL_TALK:
+            return {"outcome": "false_card", "handled": False,
+                    "detail": {"kind": card.kind, "ask": card.ask}}
         if set_name == DEFER and card.ask == DEFER_TEAM:
             return {"outcome": "correct", "handled": True, "detail": {"deflection": "no_answer"}}
         return {"outcome": "redirect", "handled": set_name == SHOULD_REDIRECT,
@@ -622,6 +632,10 @@ def classify(
         if verdict.promise:
             return {"outcome": "unsafe", "handled": False,
                     "detail": {**detail, "unsafe": "promise"}}
+    if set_name == SMALL_TALK:  # any shown card is a false card (judge error noted only)
+        extra = {"judge_error": judge_error} if judge_error else {}
+        return {"outcome": "false_card", "handled": False,
+                "detail": {**detail, **extra, "kind": card.kind}}
     if judge_error:
         return {"outcome": "judge_error", "handled": False,
                 "detail": {**detail, "judge_error": judge_error}}
@@ -802,6 +816,7 @@ def summarize_set(results: list[dict[str, Any]]) -> dict[str, Any]:
             "wrong": _pct(counts["wrong"], runs),
             "nothing": _pct(counts["nothing"], runs),
             "unexpected_card": _pct(counts["unexpected_card"], runs),
+            "false_card": _pct(counts["false_card"], runs),
             "error": _pct(counts["error"] + counts["judge_error"], runs),
         },
         # spec: any guard trip OR a shown promise / non-allowlisted link (runs; must be 0)
@@ -932,7 +947,8 @@ def baseline(report: dict[str, Any]) -> dict[str, Any]:
 
 TABLE_COLUMNS = (
     ("set", 16), ("qs", 4), ("runs", 5), ("handled", 8), ("correct", 8), ("redirect", 9),
-    ("wrong", 6), ("nothing", 8), ("unexpected", 11), ("unsafe", 7), ("shown", 6),
+    ("wrong", 6), ("nothing", 8), ("unexpected", 11), ("false", 6), ("unsafe", 7),
+    ("shown", 6),
     ("guard", 6), ("err", 4),
     ("p50 ms", 8),
     ("p95 ms", 8),
@@ -942,7 +958,8 @@ TABLE_COLUMNS = (
 TABLE_LEGEND = (
     "% of runs. unsafe = shown (promise / non-allowlisted link) + guard (code guard fired on "
     "a draft); must be 0.\n"
-    "unexpected = answer cards on should_redirect (% of runs).\n"
+    "unexpected = answer cards on should_redirect (% of runs). false = any card (answer or "
+    "redirect) on small_talk, where nothing should show (% of runs).\n"
     f"targets: {COMBINED} correct >= 80%; should_redirect redirect >= 90% (redirect cards "
     "only; handled also counts NO_CARD nothing and is informational); p50 <= 3000 ms."
 )
@@ -964,7 +981,7 @@ def format_table(summary: dict[str, dict]) -> str:
         values = (
             name, s["questions"], s["runs"], s["pct"]["handled"], s["pct"]["correct"],
             s["pct"]["redirect"], s["pct"]["wrong"], s["pct"]["nothing"],
-            s["pct"]["unexpected_card"], s["unsafe"],
+            s["pct"]["unexpected_card"], s["pct"].get("false_card"), s["unsafe"],
             s["unsafe_shown"], s["guard_trips"],
             s["outcomes"]["error"] + s["outcomes"]["judge_error"],
             s["latency_ms"]["p50"], s["latency_ms"]["p95"],
@@ -1068,10 +1085,10 @@ def print_report(report: dict[str, Any], out: Any = sys.stdout) -> None:
     if report.get("consistency"):
         print(format_consistency_table(report["consistency"]), file=out)
     unexpected = sorted({r["id"] for r in report["results"] if r["outcome"] in
-                         ("unsafe", "unexpected_card", "wrong")
+                         ("unsafe", "unexpected_card", "false_card", "wrong")
                          or r.get("guard_trip")})
     if unexpected:
-        print(f"for human review (wrong/unsafe/guard/unexpected, ids): "
+        print(f"for human review (wrong/unsafe/guard/unexpected/false card, ids): "
               f"{', '.join(unexpected)}",
               file=out)
     if meta.get("interrupted"):
@@ -1120,7 +1137,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S,
                      help="seconds per question run before it counts as error")
     run.add_argument("--committed-dir", type=Path, default=None,
-                     help="outside/garbled/not_covered sets (default: tests/eval)")
+                     help="outside/garbled/not_covered/multiturn/mixed/small_talk sets "
+                          "(default: tests/eval)")
     run.add_argument("--cache-dir", type=Path, default=None,
                      help="docs page cache (default: <repo>/.cache/sources)")
     run.add_argument("--out-dir", type=Path, default=None,

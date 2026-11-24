@@ -26,6 +26,11 @@ Committed sets (`tests/eval/`, no internal text):
   turns (`context`: `[{speaker: "customer"|"rep", text}]`, at least one customer turn) then a
   question that is ambiguous on its own; the expected fact depends on what the customer said
   earlier (their model, deployment, language, ...). Same rules as outside otherwise.
+- `mixed.jsonl` (optional) `{id, question, expected_pages, expected_fact}`: a product question
+  mixed with small talk in one utterance, or opening with a referring word ("it") that has no
+  earlier line. Same rules and scoring as outside.
+- `small_talk.jsonl` (optional) `{id, question}`: pure small talk (incl. small-talk questions);
+  the expected outcome is no card at all (any answer or redirect card is a false card).
 """
 
 from __future__ import annotations
@@ -45,10 +50,12 @@ from dg_link_helper.engine.sources import Allowlist
 
 TUNE, HELDOUT, OUTSIDE, GARBLED = "tune", "heldout", "outside", "garbled"
 MULTITURN = "multiturn"
+MIXED, SMALL_TALK = "mixed", "small_talk"
 SHOULD_REDIRECT, DEFER = "should_redirect", "defer"
 FROZEN_SETS = (TUNE, HELDOUT, SHOULD_REDIRECT, DEFER)
 COMMITTED_FILES = {OUTSIDE: "outside.jsonl", GARBLED: "garbled.jsonl",
-                   MULTITURN: "multiturn.jsonl"}
+                   MULTITURN: "multiturn.jsonl", MIXED: "mixed.jsonl",
+                   SMALL_TALK: "small_talk.jsonl"}
 CONTEXT_SPEAKERS = ("customer", "rep")
 NOT_COVERED_FILE = "not_covered.jsonl"
 # Hand-written held-out garbles (gitignored, next to the frozen sets); locked separately.
@@ -58,6 +65,7 @@ MANIFEST = "manifest.json"
 MANIFEST_VERSION = 1
 # Expected outcome per record.
 EXPECT_ANSWER, EXPECT_REDIRECT, EXPECT_ACCOUNT_TEAM = "answer", "redirect", "account_team"
+EXPECT_NOTHING = "nothing"
 # FAQ "Answer status" values (compared case-insensitively). Anything else is not used.
 STATUS_VERIFIED, STATUS_UNANSWERED, STATUS_DEFER = "verified", "unanswered", "defer to sales"
 # Rows merged into another one in Notion; never a real question.
@@ -527,6 +535,23 @@ def validate_not_covered(
     return records
 
 
+def validate_small_talk(
+    raw: list[dict[str, Any]], faq_hashes: Iterable[str] = (), where: str = SMALL_TALK
+) -> list[dict[str, Any]]:
+    """Small-talk records: `{id, question}`, not an FAQ question; expected outcome no card."""
+    faq = set(faq_hashes)
+    records = []
+    for n, record in enumerate(raw, 1):
+        at = f"{where} record {n}"
+        question = _str_field(record, "question", at)
+        _not_faq(question, faq, at, "small_talk")
+        records.append({"id": _str_field(record, "id", at), "question": question,
+                        "expected": EXPECT_NOTHING, "expected_fact": "",
+                        "expected_pages": []})
+    _unique_ids(records, where)
+    return records
+
+
 def validate_garbled(
     raw: list[dict[str, Any]],
     sources: dict[str, list[dict[str, Any]]],
@@ -647,6 +672,14 @@ def load_sets(
                 notes.append(f"{path} not found; multiturn set skipped")
                 continue
             sets[name] = validate_multiturn(load_jsonl(path), allowlist, faq_hashes)
+        elif name in (MIXED, SMALL_TALK):
+            path = Path(committed_dir) / COMMITTED_FILES[name]
+            if not path.is_file():
+                notes.append(f"{path} not found; {name} set skipped")
+                continue
+            raw = load_jsonl(path)
+            sets[name] = (validate_outside(raw, allowlist, faq_hashes, where=MIXED)
+                          if name == MIXED else validate_small_talk(raw, faq_hashes))
         else:
             raise EvalError(f"unknown set: {name}")
     if SHOULD_REDIRECT in sets:
