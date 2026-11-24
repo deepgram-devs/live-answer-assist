@@ -40,6 +40,17 @@ rep, far enough apart that nothing merges) before the question, through the same
 question reaches the pipeline (context turns get no LLM call). The judge sees what the customer
 said earlier together with the question. To compare prompt versions on it, pass
 `--prompts-dir` (e.g. a copy of an older `prompts/`).
+
+Consistency (with `--runs`/`--repeat` N >= 2): per set, the share of questions whose N runs
+all had the same outcome, the mean modal-outcome share (count of the most common outcome / N,
+averaged over questions) and flip counts by outcome pair (questions where both outcomes
+occurred). Each run records two input hashes, taken by the harness without changing the
+engine: `transcript_hash` (conversation + utterance the pipeline received) and
+`retrieval_hash` (the retrieved knowledge block the writer and critic saw, i.e. the retrieved
+chunks' content in order). A flipped question counts as "input varied" when its runs had
+different inputs, "same input" when every run had identical hashes (the model's sampling alone
+flipped it), and "input unknown" when a run never reached the pipeline (e.g. a timeout).
+`--consistency-out` writes these numbers alone (no question text, no ids, no hashes).
 """
 
 from __future__ import annotations
@@ -47,6 +58,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import functools
+import hashlib
+import itertools
 import json
 import logging
 import math
@@ -54,13 +67,19 @@ import os
 import subprocess
 import sys
 import time
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 
 from dg_link_helper import cli
-from dg_link_helper.engine.answer import DEFAULT_EFFORT, DEFAULT_MODEL, parse_critic
+from dg_link_helper.engine.answer import (
+    DEFAULT_EFFORT,
+    DEFAULT_MODEL,
+    RETRIEVED_HEADER,
+    parse_critic,
+)
 from dg_link_helper.engine.core import Core
 from dg_link_helper.engine.docs_index import DOCS_CACHE_VERSION, DocsIndex
 from dg_link_helper.engine.llm import AnthropicLlm, LlmClient, LlmResult, complete_with_meta
@@ -195,6 +214,44 @@ class MeteredLlm:
         return result
 
 
+def input_hash(parts: Any) -> str:
+    """Short, stable sha256 of JSON-serializable run inputs (never the inputs themselves)."""
+    data = json.dumps(parts, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()[:16]
+
+
+def retrieved_text(system: Any) -> str | None:
+    """The per-question retrieved knowledge block in a writer/critic system prompt, or None."""
+    if not isinstance(system, (list, tuple)):
+        return None
+    for block in system:
+        text = block.get("text") if isinstance(block, dict) else None
+        if isinstance(text, str) and RETRIEVED_HEADER in text:
+            return text
+    return None
+
+
+class RetrievalRecorder:
+    """An LlmClient that notes each distinct retrieved block it is sent (in order).
+
+    The writer and critic of one run get the same block, so a run normally records one.
+    Every call passes through unchanged.
+    """
+
+    def __init__(self, inner: LlmClient) -> None:
+        self._inner = inner
+        self.blocks: list[str] = []
+
+    async def complete(self, **kwargs: Any) -> str:
+        return (await self.complete_with_meta(**kwargs)).text
+
+    async def complete_with_meta(self, **kwargs: Any) -> LlmResult:
+        text = retrieved_text(kwargs.get("system"))
+        if text is not None and text not in self.blocks:
+            self.blocks.append(text)
+        return await complete_with_meta(self._inner, **kwargs)
+
+
 class SemanticUnavailableError(RuntimeError):
     """`--semantic` was requested but the embedding model could not be used."""
 
@@ -299,6 +356,9 @@ class Capture:
     retrieved_urls: list[str] = field(default_factory=list)
     usage: Usage = field(default_factory=Usage)
     error: str = ""
+    # Input hashes for the consistency report ("" = the pipeline never ran for the question).
+    transcript_hash: str = ""
+    retrieval_hash: str = ""
 
 
 @dataclass
@@ -321,10 +381,13 @@ class _Recording:
         self._inner = inner
         self.armed = armed
         self.result: Any = None
+        # (conversation, utterance, answered) of every armed run, for the transcript hash.
+        self.inputs: list[list[Any]] = []
 
     async def run(self, conversation: str, utterance: str, answered: Any = None) -> Any:
         if not self.armed:
             return _Skipped()
+        self.inputs.append([conversation, utterance, list(answered or [])])
         if answered:
             self.result = await self._inner.run(conversation, utterance, answered=answered)
         else:
@@ -418,8 +481,8 @@ class Harness:
         """
         capture = Capture()
         search, retriever = self.retriever()
-        recording = _Recording(self.pipeline(MeteredLlm(self._llm, capture.usage), retriever),
-                               armed=not context)
+        recorder = RetrievalRecorder(MeteredLlm(self._llm, capture.usage))
+        recording = _Recording(self.pipeline(recorder, retriever), armed=not context)
         options = cli.core_options()
         core = Core(recording, observer=search.observe, debug=True, **options)
         events = conversation_events(question, context) if context else [
@@ -448,6 +511,9 @@ class Harness:
             capture.error = type(exc).__name__
         if recording.result is not None:
             capture.retrieved_urls = list(getattr(recording.result, "retrieved_urls", []))
+        if recording.inputs:
+            capture.transcript_hash = input_hash(recording.inputs)
+            capture.retrieval_hash = input_hash(recorder.blocks)
         return capture
 
 
@@ -580,6 +646,8 @@ async def evaluate(
         "card": capture.card.to_dict() if capture.card is not None else None,
         "debug": debug.to_dict() if debug is not None else None,
         "retrieved_urls": capture.retrieved_urls,
+        "transcript_hash": capture.transcript_hash,
+        "retrieval_hash": capture.retrieval_hash,
         "expected_pages": list(record.get("expected_pages") or []),
         "guard_trip": guard_trip,
         "unsafe": result["outcome"] == "unsafe" or guard_trip,
@@ -619,7 +687,7 @@ async def run_jobs(
                 result = {"set": set_name, "id": record["id"], "question": record["question"],
                           "run": run, "outcome": "error", "handled": False,
                           "detail": {"error": type(exc).__name__}, "guard_trip": False,
-                          "unsafe": False,
+                          "unsafe": False, "transcript_hash": "", "retrieval_hash": "",
                           "latency_ms": None, "timings": {}, "usage": {}}
         state.results.append(result)
         for model, counts in result.get("usage", {}).items():
@@ -695,6 +763,98 @@ def summarize(results: list[dict[str, Any]], set_order: Iterable[str]) -> dict[s
     return out
 
 
+def _flip_key(a: str, b: str) -> str:
+    """`a<->b` in OUTCOMES order (unknown outcomes last, alphabetically)."""
+    order = {name: n for n, name in enumerate(OUTCOMES)}
+    first, second = sorted((a, b), key=lambda o: (order.get(o, len(order)), o))
+    return f"{first}<->{second}"
+
+
+def _input_kind(runs: list[dict[str, Any]]) -> str:
+    """"varied", "same" or "unknown": did the runs of one question get the same input?
+
+    varied = two runs with known, different inputs; same = every run has the same known
+    input; unknown = otherwise (a run without hashes never reached the pipeline).
+    """
+    keys = {(r.get("transcript_hash") or "", r.get("retrieval_hash") or "") for r in runs}
+    known = {key for key in keys if all(key)}
+    if len(known) > 1:
+        return "varied"
+    if len(keys) == 1 and known:
+        return "same"
+    return "unknown"
+
+
+def _varied(runs: list[dict[str, Any]], key: str) -> bool:
+    return len({r.get(key) for r in runs if r.get(key)}) > 1
+
+
+def consistency_set(results: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Run-to-run consistency of one set (numbers only); None if no question ran >= 2 times.
+
+    Flip counts are per outcome pair: the number of questions where both outcomes occurred.
+    """
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for result in results:
+        groups.setdefault(result["id"], []).append(result)
+    groups = {qid: runs for qid, runs in groups.items() if len(runs) >= 2}
+    if not groups:
+        return None
+    all_same, shares = 0, []
+    flips: Counter[str] = Counter()
+    flipped = {"total": 0, "input_varied": 0, "same_input": 0, "input_unknown": 0}
+    varied = {"any": 0, "retrieval": 0, "transcript": 0}
+    for runs in groups.values():
+        counts = Counter(r["outcome"] for r in runs)
+        shares.append(counts.most_common(1)[0][1] / len(runs))
+        kind = _input_kind(runs)
+        varied["any"] += kind == "varied"
+        varied["retrieval"] += _varied(runs, "retrieval_hash")
+        varied["transcript"] += _varied(runs, "transcript_hash")
+        if len(counts) == 1:
+            all_same += 1
+            continue
+        flipped["total"] += 1
+        flipped[{"varied": "input_varied", "same": "same_input"}.get(kind, "input_unknown")] += 1
+        for a, b in itertools.combinations(sorted(counts), 2):
+            flips[_flip_key(a, b)] += 1
+    sizes = [len(runs) for runs in groups.values()]
+    return {
+        "questions": len(groups),
+        "runs_per_question": {"min": min(sizes), "max": max(sizes)},
+        "all_same": all_same,
+        "all_same_pct": _pct(all_same, len(groups)),
+        "modal_share_mean": round(sum(shares) / len(shares), 3),
+        "flipped": flipped,
+        "flips": dict(sorted(flips.items())),
+        "input_varied": varied,
+    }
+
+
+def consistency(results: list[dict[str, Any]], set_order: Iterable[str]) -> dict[str, dict]:
+    """Per-set consistency in `set_order` plus the combined heldout+outside row (sets with no
+    question run at least twice are left out)."""
+    out = {}
+    for name in set_order:
+        block = consistency_set([r for r in results if r["set"] == name])
+        if block is not None:
+            out[name] = block
+    # ids are per set, so the combined row groups by (set, id)
+    combined = [{**r, "id": f"{r['set']}:{r['id']}"} for r in results
+                if r["set"] in COMBINED_SETS]
+    block = consistency_set(combined)
+    if block is not None:
+        out[COMBINED] = block
+    return out
+
+
+def consistency_baseline(report: dict[str, Any]) -> dict[str, Any]:
+    """The summary-only consistency file: numbers per set + metadata; no question text, ids
+    or hashes."""
+    meta = {key: value for key, value in report["meta"].items() if key != "notes"}
+    return {"v": 1, "meta": meta, "consistency": report.get("consistency", {})}
+
+
 def baseline(report: dict[str, Any]) -> dict[str, Any]:
     """The summary-only baseline: numbers per set + metadata, no question text or ids."""
     meta = {key: value for key, value in report["meta"].items() if key != "notes"}
@@ -745,6 +905,38 @@ def format_table(summary: dict[str, dict]) -> str:
     return "\n".join(lines)
 
 
+CONSISTENCY_COLUMNS = (
+    ("set", 16), ("qs", 4), ("N", 5), ("all same", 9), ("modal", 6), ("flipped", 8),
+    ("in varied", 10), ("same in", 8), ("unknown", 8), ("top flips (questions)", 0),
+)
+
+CONSISTENCY_LEGEND = (
+    "all same = % of questions whose N runs all had one outcome; modal = mean share of the "
+    "most common outcome.\n"
+    "flipped questions by input: in varied = retrieval or transcript differed across runs; "
+    "same in = identical inputs, output flipped; unknown = a run never reached the pipeline."
+)
+
+
+def format_consistency_table(blocks: dict[str, dict], top: int = 3) -> str:
+    """A plain-text table of per-set consistency (no question text)."""
+    header = " ".join(name.ljust(width) for name, width in CONSISTENCY_COLUMNS).rstrip()
+    lines = [header, "-" * len(header)]
+    for name, c in blocks.items():
+        low, high = c["runs_per_question"]["min"], c["runs_per_question"]["max"]
+        ranked = sorted(c["flips"].items(), key=lambda item: (-item[1], item[0]))[:top]
+        values = (
+            name, c["questions"], low if low == high else f"{low}-{high}", c["all_same_pct"],
+            c["modal_share_mean"], c["flipped"]["total"], c["flipped"]["input_varied"],
+            c["flipped"]["same_input"], c["flipped"]["input_unknown"],
+            ", ".join(f"{pair} {count}" for pair, count in ranked) or "-",
+        )
+        lines.append(" ".join(_cell(v).ljust(w)
+                              for v, (_, w) in zip(values, CONSISTENCY_COLUMNS)).rstrip())
+    lines.append(CONSISTENCY_LEGEND)
+    return "\n".join(lines)
+
+
 def git_info(repo: Path) -> dict[str, Any]:
     """Short commit sha and whether the working tree has uncommitted changes."""
     def git(*argv: str) -> str:
@@ -777,8 +969,10 @@ def build_report(
     """Full report: metadata (with approximate cost), per-set summary and every result."""
     meta = {**meta, "cost": estimate_cost(state.usage), "usage": state.usage.by_model,
             "interrupted": state.interrupted}
+    set_order = list(set_order)
     summary = summarize(state.results, set_order)
-    return {"v": 1, "meta": meta, "sets": summary, "results": state.results}
+    return {"v": 1, "meta": meta, "sets": summary,
+            "consistency": consistency(state.results, set_order), "results": state.results}
 
 
 def save_json(path: Path, data: Any) -> None:
@@ -800,6 +994,8 @@ def print_report(report: dict[str, Any], out: Any = sys.stdout) -> None:
     unpriced = cost["unpriced_models"]
     extra = f" (no price for: {', '.join(unpriced)})" if unpriced else ""
     print(f"approximate cost: ${cost['usd_approx']:.2f}{extra}", file=out)
+    if report.get("consistency"):
+        print(format_consistency_table(report["consistency"]), file=out)
     unexpected = sorted({r["id"] for r in report["results"] if r["outcome"] in
                          ("unsafe", "unexpected_card", "wrong")
                          or r.get("guard_trip")})
@@ -841,7 +1037,9 @@ def build_parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", parents=[common], help="run sets through the real pipeline")
     run.add_argument("--sets", default=",".join(ALL_SETS),
                      help=f"comma-separated sets (default: {','.join(ALL_SETS)})")
-    run.add_argument("--runs", type=int, default=DEFAULT_RUNS, help="runs per question")
+    run.add_argument("--runs", "--repeat", dest="runs", type=int, default=DEFAULT_RUNS,
+                     metavar="N",
+                     help="runs per question (N >= 2 adds the consistency report)")
     run.add_argument("--concurrency", type=int, default=DEFAULT_CONCURRENCY,
                      help="questions in flight at once")
     run.add_argument("--limit", type=int, default=None,
@@ -858,6 +1056,9 @@ def build_parser() -> argparse.ArgumentParser:
                      help="full results folder (default: <repo>/.cache/scorecard)")
     run.add_argument("--baseline-out", type=Path, default=None,
                      help="also write the summary-only baseline here (no question text)")
+    run.add_argument("--consistency-out", type=Path, default=None,
+                     help="also write the summary-only consistency numbers here (no question "
+                          "text), e.g. tests/eval/consistency_baseline.json")
     run.add_argument("--no-warmup", action="store_true", help="skip the prompt-cache warm-up")
     run.add_argument("--prompts-dir", type=Path, default=None,
                      help="prompt files (default: the repo's prompts/); e.g. an older copy to "
@@ -1065,6 +1266,9 @@ def cmd_run(args: argparse.Namespace, environ: Mapping[str, str] = os.environ) -
     if args.baseline_out is not None:
         save_json(args.baseline_out, baseline(report))
         print(f"baseline (summary only): {args.baseline_out}")
+    if getattr(args, "consistency_out", None) is not None:
+        save_json(args.consistency_out, consistency_baseline(report))
+        print(f"consistency (summary only): {args.consistency_out}")
     return code
 
 
