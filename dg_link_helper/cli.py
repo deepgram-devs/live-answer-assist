@@ -19,7 +19,7 @@ import warnings
 import webbrowser
 from collections.abc import AsyncIterator, Mapping
 from pathlib import Path
-from typing import Any, Callable, Protocol
+from typing import Any, Awaitable, Callable, Protocol
 
 # The Deepgram SDK imports websockets.legacy, which warns on import. Silence only that warning.
 warnings.filterwarnings(
@@ -72,6 +72,11 @@ from dg_link_helper.engine.docs_index import (  # noqa: E402
     run_in_daemon_thread,
 )
 from dg_link_helper.engine.docs_refresh import REFRESH_DEADLINE_S, refresh_docs  # noqa: E402
+from dg_link_helper.engine.extra_sources import (  # noqa: E402
+    LoadedExtras,
+    extras_status,
+    load_extra_sources,
+)
 from dg_link_helper.engine.faq import FaqHintRetriever, faq_chunks, faq_hints  # noqa: E402
 from dg_link_helper.engine.guards import check_card  # noqa: E402
 from dg_link_helper.engine.llm import AnthropicLlm, LlmClient  # noqa: E402
@@ -418,6 +423,7 @@ def apply_package(
     apply_profile(args, package.profile, environ)
     args.knowledge_package = package
     args.faq_path = package.faq_path
+    args.extra_sources = package.extra_sources
     return args
 
 
@@ -487,6 +493,8 @@ def list_packages(packages_dir: Path, profiles_dir: Path) -> int:
             continue
         faq = "docs only" if package.faq_path is None else (
             "docs + FAQ" if package.faq_path.is_file() else "docs + FAQ (not synced yet)")
+        if package.extra_sources:
+            faq += f" + {len(package.extra_sources)} extra source(s)"
         print(f"{name:<12}  v{package.version}  {package.description}  [{faq}]")
     return EXIT_OK
 
@@ -696,7 +704,8 @@ def build_prompts(args: argparse.Namespace) -> Prompts:
 async def load_index(
     args: argparse.Namespace, sources: list[Source], status: Callable[[str], None]
 ) -> DocsIndex:
-    """Load the docs index from the page cache (fetching as needed), plus notes if set."""
+    """Load the docs index from the page cache (fetching as needed), plus the package's extra
+    sources (after the docs: they share the page cache) and notes if set."""
     status(f"loading {len(sources)} approved sources…")
     docs = await load_docs_index(
         sources,
@@ -710,15 +719,55 @@ async def load_index(
     if timeout_line:
         status(timeout_line)
     index = docs.index
-    internal: list[Chunk] = []
+    added: list[Chunk] = []  # extra sources, then internal notes and FAQ rows
+    load_extra = extra_sources_loader(args, sources, refresh=args.refresh_sources)
+    if load_extra is not None:
+        added.extend(await extra_chunks(load_extra, status))
     if args.notes_dir is not None:
         notes = await asyncio.to_thread(load_notes, args.notes_dir)
         status(_notes_status(notes))
-        internal.extend(notes.chunks)
-    internal.extend(await load_faq(args, status))
-    if internal:
-        index = await asyncio.to_thread(with_notes, index, internal)
+        added.extend(notes.chunks)
+    added.extend(await load_faq(args, status))
+    if added:
+        index = await asyncio.to_thread(with_notes, index, added)
     return index
+
+
+async def extra_chunks(
+    load: Callable[[], Awaitable[LoadedExtras]], status: Callable[[str], None]
+) -> list[Chunk]:
+    """The extra sources' chunks (retrieval only, never linked) with one status line; an
+    unexpected error is one status line and no extra chunks, never a failed start."""
+    try:
+        loaded = await load()
+    except Exception as exc:
+        log.warning("extra sources failed: %s", type(exc).__name__)
+        status(f"extra sources unavailable ({type(exc).__name__}); docs only")
+        return []
+    status(extras_status(loaded))
+    return loaded.chunks
+
+
+def extra_sources_loader(
+    args: argparse.Namespace,
+    sources: list[Source],
+    *,
+    refresh: bool,
+    deadline_s: float | None = None,
+) -> Callable[[], Awaitable[LoadedExtras]] | None:
+    """`load()` for the package's extra sources (same cache and deadline as the docs), or
+    None when the package lists none (the default: nothing changes)."""
+    extra = tuple(getattr(args, "extra_sources", ()) or ())
+    if not extra:
+        return None
+    known = [source.url for source in sources]
+    deadline = args.fetch_deadline if deadline_s is None else deadline_s
+
+    def load() -> Awaitable[LoadedExtras]:
+        return load_extra_sources(extra, cache_dir=args.cache_dir, known_urls=known,
+                                  refresh=refresh, deadline_s=deadline)
+
+    return load
 
 
 async def load_faq(
@@ -768,6 +817,10 @@ def start_docs_refresh(
     return asyncio.create_task(refresh_docs(
         sources, cache_dir=args.cache_dir, current=index, swap=swap, status=status,
         deadline_s=max(args.fetch_deadline, REFRESH_DEADLINE_S), load=load_docs_index,
+        load_extra=extra_sources_loader(
+            args, sources, refresh=True,
+            deadline_s=max(args.fetch_deadline, REFRESH_DEADLINE_S),
+        ),
     ))
 
 

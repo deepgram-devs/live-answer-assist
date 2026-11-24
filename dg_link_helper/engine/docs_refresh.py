@@ -13,6 +13,11 @@ start tries again (`refresh_complete`). Any error is reported as a status line a
 the old index stays in use; the coroutine never raises except on cancellation (Ctrl-C), which
 returns promptly because fetches run in daemon threads.
 
+Extra sources (package `[[extra_sources]]`, see `engine/extra_sources.py`) live in the same page
+cache. With `load_extra`, a refresh refetches them too (a failed refetch keeps the last good
+copy) and the index is swapped if a docs page or an extra section changed; without it, or if
+no extra section could be loaded, the current extra chunks are carried over unchanged.
+
 No env reads, no global state: cache dir, loader, fetcher, clock and callbacks are arguments.
 """
 
@@ -41,6 +46,7 @@ from dg_link_helper.engine.docs_index import (
     refresh_complete,
     run_in_daemon_thread,
 )
+from dg_link_helper.engine.extra_sources import LoadedExtras, is_extra_chunk
 from dg_link_helper.engine.knowledge import DOCS_HOSTS, SourceLike, is_docs_url
 from dg_link_helper.engine.notes import is_internal_chunk, with_notes
 
@@ -76,6 +82,15 @@ def _page_hashes(cache: DocsCache, urls: Sequence[str]) -> dict[str, str | None]
     return hashes
 
 
+def _docs_only(index: DocsIndex) -> DocsIndex:
+    """`index` without its extra-source and internal chunks (same search settings)."""
+    return DocsIndex(
+        [c for c in index.chunks if not is_extra_chunk(c) and not is_internal_chunk(c)],
+        topic_boost=index.topic_boost, max_per_page=index.max_per_page,
+        synonyms=index.synonyms,
+    )
+
+
 def _cache_date(refreshed_at: float) -> str:
     return datetime.fromtimestamp(refreshed_at).strftime("%Y-%m-%d")
 
@@ -100,13 +115,15 @@ async def refresh_docs(
     cache_version: str = DOCS_CACHE_VERSION,
     concurrency: int = REFRESH_CONCURRENCY,
     docs_hosts: Sequence[str] = DOCS_HOSTS,
+    load_extra: Callable[[], Awaitable[LoadedExtras]] | None = None,
 ) -> RefreshOutcome | None:
     """Refresh the docs cache if it is stale and swap in the new index (None if fresh/empty).
 
     Status lines: "docs cache is N days old — refreshing in background…", then
     "docs refreshed: X pages (Y changed | no changes, Z failed[, N not refreshed (deadline)])" or
     "docs refresh failed: <reason>; using cache from <date>". The index is swapped only if a
-    page changed. `clock` is wall-clock time (age check and failure cache).
+    page changed. `clock` is wall-clock time (age check and failure cache). `load_extra()`
+    reloads the extra sources with refresh on (see module docstring).
     """
     cache = DocsCache(cache_dir, version=cache_version, clock=clock)
     try:
@@ -126,7 +143,7 @@ async def refresh_docs(
             sources, cache, current=current, swap=swap, status=status, since=since,
             deadline_s=deadline_s, load=load, fetch=fetch, clock=clock,
             cache_version=cache_version, concurrency=concurrency, docs_hosts=docs_hosts,
-            cache_dir=cache_dir,
+            cache_dir=cache_dir, load_extra=load_extra,
         )
     except Exception as exc:  # never crash the call: keep the old index
         log.warning("docs refresh failed: %s", type(exc).__name__)
@@ -150,6 +167,7 @@ async def _refresh(
     concurrency: int,
     docs_hosts: Sequence[str],
     cache_dir: Path,
+    load_extra: Callable[[], Awaitable[LoadedExtras]] | None = None,
 ) -> RefreshOutcome:
     urls = list(dict.fromkeys(s.url for s in sources if is_docs_url(s.url, docs_hosts)))
     before = await run_in_daemon_thread(_page_hashes, cache, urls)
@@ -158,27 +176,36 @@ async def _refresh(
         cache_version=cache_version, clock=clock, deadline_s=deadline_s,
         docs_hosts=docs_hosts,
     )
+    old_extra = [chunk for chunk in current.chunks if is_extra_chunk(chunk)]
+    extra = await load_extra() if load_extra is not None else None
+    new_extra = extra.chunks if extra is not None and extra.chunks else old_extra
+    extra_changed = new_extra != old_extra
     timed_out = len(loaded.timed_out)
     fetched = [url for url, value in loaded.statuses.items() if value == DOC_FETCHED]
     failed = sum(1 for url, value in loaded.statuses.items()
                  if value in FAILED_STATUSES and url not in loaded.timed_out)
-    if not fetched:
+    if not fetched and not extra_changed:
         status(f"docs refresh failed: no page could be fetched ({_counts(failed, timed_out)}); "
                f"using cache from {since}")
         return RefreshOutcome(pages=0, changed=0, failed=failed, swapped=False,
                               timed_out=timed_out)
     after = await run_in_daemon_thread(_page_hashes, cache, fetched)
     changed = sum(1 for url in fetched if after.get(url) != before.get(url))
-    if changed:
-        index = loaded.index
-        carried = [chunk for chunk in current.chunks if is_internal_chunk(chunk)]
-        if carried:  # internal knowledge (notes, FAQ rows): not part of the docs refresh
+    if changed or extra_changed:
+        # No docs page refetched (only extra sources changed): keep the current docs chunks.
+        index = loaded.index if fetched else await run_in_daemon_thread(_docs_only, current)
+        # Extra sources, then internal knowledge (notes, FAQ rows): not part of the docs pages.
+        carried = [*new_extra, *(c for c in current.chunks if is_internal_chunk(c))]
+        if carried:
             index = await run_in_daemon_thread(with_notes, index, carried)
         swap(index)  # one call on the event loop: readers see the old or the new index
     summary = f"{changed} changed" if changed else "no changes"
+    if extra is not None:
+        summary += (f"; extra sources: {len(new_extra)} sections"
+                    f"{' changed' if extra_changed else ', no changes'}")
     retry = "" if timed_out or refresh_complete(loaded.statuses, loaded.timed_out) else (
         "; too many pages failed, retried next start")
     status(f"docs refreshed: {len(fetched)} pages ({summary}, {_counts(failed, timed_out)})"
            f"{retry}")
     return RefreshOutcome(pages=len(fetched), changed=changed, failed=failed,
-                          swapped=bool(changed), timed_out=timed_out)
+                          swapped=bool(changed or extra_changed), timed_out=timed_out)

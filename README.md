@@ -653,6 +653,44 @@ build replaces each one (case-insensitive, whole word) with "a customer". Withou
 build prints a one-line note and continues. You have to fill this file yourself; no names are
 shipped in code, tests or docs.
 
+### Extra docs sources (optional, per package)
+
+A package can add more **public Markdown** to the search, for example a product's `llms.txt`.
+This is **off by default**: the shipped packages (`appeng`, `sales`) list none and behave
+exactly as before. Add one or more `[[extra_sources]]` tables to `packages/<name>/package.toml`:
+
+```toml
+[[extra_sources]]
+url = "https://developers.deepgram.com/llms.txt"   # an index of pages; each page's .md is fetched
+# kind = "llms_txt"     # inferred from the URL: llms.txt -> llms_txt, llms-full.txt -> llms_full,
+                        # *.md -> markdown; set it for any other URL
+# max_pages = 1000      # llms.txt / llms-full.txt: at most this many pages (1-5000)
+# topic = "Speech-to-text"   # optional topic label for every section
+# title = "..."              # optional page title (markdown kind)
+```
+
+- `llms_txt`: an index of page links (`- [Title](url): description`). Pages on the index's own
+  host are fetched as `.md`; spec files and links to other hosts are skipped.
+- `llms_full`: a whole site in one file. A page starts at a `# Title` heading, optionally
+  followed by a `Source: <url>` line (the page URL).
+- `markdown`: one `.md` page (https only).
+
+Each page is split by heading like the docs (heading path as the section title, headings in
+code blocks ignored, tiny sections merged, long ones split) and goes into the same keyword and
+semantic search, page cache (`.cache/docs-v1/`) and 7-day background refresh as the docs. A page
+already listed in `sources.csv` is skipped (it is indexed from there). Fetches have timeouts and
+size caps (2 MB per page/index, 20 MB for llms-full.txt), share the docs fetch deadline, and a
+failed refetch keeps the last good copy. Startup prints one line, e.g. `extra sources: 1
+source(s), 7 pages, 41 sections (~12k tokens); 398 already approved, skipped; retrieval only,
+never linked`.
+
+**Retrieval only, never links.** Extra sections help the writer and critic answer (they see
+them as docs excerpts marked "not linkable", with where the page is as a breadcrumb such as
+`developers.deepgram.com › docs › page`, not a URL), but a card can only link URLs in
+`sources.csv` with `customer_safe=yes`; the URL allowlist guard drops any other link (that card
+becomes a "No approved answer" redirect). **You decide what is customer-safe**: only add public sources whose content you are happy
+to have a card repeat to a customer. To make a page linkable, add it to `sources.csv` instead.
+
 ### Internal notes (Notion)
 
 Internal knowledge, such as Notion pages exported as Markdown, can inform answers. It is
@@ -976,6 +1014,7 @@ dg_link_helper/
     toc.py             table of contents of every approved page (prompt-cached)
     notes.py           internal notes (Notion Markdown export): chunks for search, never linked
     faq.py             internal FAQ rows (passed in, never read from disk) → chunks, never linked
+    extra_sources.py   optional package extra Markdown sources (llms.txt etc.): search only, never linked
     answer.py          writer + critic
     guards.py          URL allowlist, commitment guard
     llm.py             thin LLM interface (Anthropic in production, fakes in tests)

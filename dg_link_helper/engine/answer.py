@@ -34,6 +34,7 @@ from dg_link_helper.engine.brief import clean_brief
 from dg_link_helper.engine.docs_index import Chunk, estimate_tokens, retrieval_context
 from dg_link_helper.engine.guards import reason_code
 from dg_link_helper.engine.llm import LlmClient, LlmResult, complete_with_meta
+from dg_link_helper.engine.extra_sources import is_extra_chunk, page_hint
 from dg_link_helper.engine.notes import is_faq_chunk, is_internal_chunk, is_note_chunk
 from dg_link_helper.engine.routing import Routing
 from dg_link_helper.engine.text import sanitize_text
@@ -60,6 +61,8 @@ DEFAULT_RETRIEVAL_BUDGET_TOKENS = 3500
 NEIGHBOUR_HITS = 3
 # Label of the page-overview line in a docs page header (see `format_retrieved`).
 PAGE_OVERVIEW_LABEL = "Page overview (applies to the whole page): "
+# Header line of an extra-source page: where it is (a breadcrumb, not a URL), never a link.
+EXTRA_PAGE_LABEL = "Extra source (not linkable, no URL to cite): "
 NO_RETRIEVED = "(No approved docs matched this question.)"
 # Optional prompt files with the internal-FAQ rules (see Prompts.writer_faq).
 FAQ_WRITER_FILE = "live_faq_addendum.md"
@@ -665,6 +668,8 @@ def _page_header(index: int, url: str, chunks: Sequence[Chunk]) -> list[str]:
         lines = [f"[S{index}] internal note: {first.title}"]
     elif is_faq_chunk(first):
         lines = [f"[S{index}] internal FAQ: {first.title}"]
+    elif is_extra_chunk(first):  # retrieval only: where the page is (no URL), never a link
+        lines = [f"[S{index}] {first.title}", f"{EXTRA_PAGE_LABEL}{page_hint(first)}"]
     else:
         lines = [f"[S{index}] {first.title or url}", f"URL: {url}"]
     if first.topic:
@@ -693,6 +698,8 @@ def format_retrieved(
     lead chunk is shown. Returns the text and the page URLs it contains, in order. Internal
     note chunks are labeled "internal note: <title>" and internal FAQ rows "internal FAQ:
     <question>", both with no URL line or overview, and their keys are not returned as URLs.
+    Extra-source chunks (package extra sources) show where the page is as a breadcrumb, not a
+    URL (`EXTRA_PAGE_LABEL`), and are not returned as URLs either.
     """
     pages: dict[str, list[Chunk]] = {}
     for chunk in _select_chunks(chunks, budget_tokens, neighbours, neighbour_hits):
@@ -710,7 +717,8 @@ def format_retrieved(
             lines.append(f"## {chunk.heading}\n{chunk.text}" if chunk.heading else chunk.text)
         blocks.append("\n".join(lines))
     return "\n\n".join(blocks), [url for url, group in pages.items()
-                                  if not is_internal_chunk(group[0])]
+                                  if not is_internal_chunk(group[0])
+                                  and not is_extra_chunk(group[0])]
 
 
 def _instructions_block(text: str) -> list[dict[str, Any]]:

@@ -5,6 +5,11 @@ prompt, sources, settings, routing) and adds internal knowledge on top of the pu
 are always the base layer (a package can't remove them). Today that is an optional internal FAQ,
 `data/faq.json`, written by `scripts/build_package.py` from the central FAQ sync.
 
+A package may also list extra public Markdown sources (`[[extra_sources]]`: llms.txt,
+llms-full.txt or single `.md` URLs; off unless listed). They are retrieval only: the engine
+indexes them with the docs but never links them (see `engine/extra_sources.py`); the user
+decides which sources are fit to use.
+
 `--profile NAME` is an alias: a name with a package loads the package; a name with only a
 profile loads that profile as a docs-only package.
 
@@ -21,7 +26,15 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
+from dg_link_helper.engine.extra_sources import (
+    DEFAULT_MAX_PAGES,
+    KINDS,
+    MAX_PAGES_LIMIT,
+    ExtraSource,
+    infer_kind,
+)
 from dg_link_helper.profiles import Profile, ProfileError, available_profiles, load_profile
 
 PACKAGE_FILE = "package.toml"
@@ -29,7 +42,10 @@ DATA_DIR = "data"
 FAQ_FILE = "faq.json"
 DEFAULT_PACKAGE = "appeng"
 STALE_AFTER = timedelta(days=7)
-TOP_LEVEL_KEYS = frozenset({"name", "version", "description", "audience", "profile", "faq"})
+TOP_LEVEL_KEYS = frozenset(
+    {"name", "version", "description", "audience", "profile", "faq", "extra_sources"}
+)
+EXTRA_SOURCE_KEYS = frozenset({"url", "kind", "title", "topic", "max_pages"})
 REQUIRED_KEYS = ("name", "version", "description", "audience", "profile")
 # Fields of one faq.json row (written by scripts/build_package.py).
 FAQ_ROW_KEYS = ("id", "question", "current_answer", "doc_hints", "answer_status", "topic",
@@ -54,6 +70,8 @@ class Package:
     faq_path: Path | None = None
     # True when `--profile NAME` named a profile with no package (docs only).
     from_profile: bool = False
+    # Extra public Markdown sources (retrieval only, never linked); empty = docs only.
+    extra_sources: tuple[ExtraSource, ...] = ()
 
 
 @dataclass
@@ -108,6 +126,56 @@ def resolve_faq_path(package_dir: Path, value: Any, where: str) -> Path | None:
     return path
 
 
+def _optional_str(entry: dict[str, Any], key: str, where: str) -> str:
+    value = entry.get(key, "")
+    if not isinstance(value, str):
+        raise PackageError(f"{where}: {key} must be a string")
+    return value.strip()
+
+
+def parse_extra_source(entry: Any, where: str) -> ExtraSource:
+    """One `[[extra_sources]]` table: an https URL, a kind (inferred from the URL if left
+    out), optional title, topic and max_pages."""
+    if not isinstance(entry, dict):
+        raise PackageError(f"{where}: each extra source must be a table")
+    extra = sorted(set(entry) - EXTRA_SOURCE_KEYS)
+    if extra:
+        raise PackageError(f"{where}: unknown key(s) {', '.join(extra)}; "
+                           f"allowed: {', '.join(sorted(EXTRA_SOURCE_KEYS))}")
+    url = entry.get("url")
+    if not isinstance(url, str) or not url.strip():
+        raise PackageError(f"{where}: url must be a non-empty string")
+    url = url.strip()
+    parts = urlparse(url)
+    if parts.scheme != "https" or not parts.hostname or any(c.isspace() for c in url):
+        raise PackageError(f"{where}: url must be an https:// URL")
+    kind = _optional_str(entry, "kind", where) or infer_kind(url)
+    if kind not in KINDS:
+        raise PackageError(f"{where}: kind must be one of {', '.join(KINDS)} "
+                           "(or leave it out for llms.txt, llms-full.txt and .md URLs)")
+    max_pages = entry.get("max_pages", DEFAULT_MAX_PAGES)
+    if (not isinstance(max_pages, int) or isinstance(max_pages, bool)
+            or not 1 <= max_pages <= MAX_PAGES_LIMIT):
+        raise PackageError(f"{where}: max_pages must be an integer from 1 to {MAX_PAGES_LIMIT}")
+    return ExtraSource(url=url, kind=kind, title=_optional_str(entry, "title", where),
+                       topic=_optional_str(entry, "topic", where), max_pages=max_pages)
+
+
+def parse_extra_sources(value: Any, where: str) -> tuple[ExtraSource, ...]:
+    """The package's extra sources (none if the key is absent); duplicate URLs are an error."""
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        raise PackageError(f"{where}: extra_sources must be an array of tables "
+                           "([[extra_sources]])")
+    sources = tuple(parse_extra_source(entry, f"{where}: extra_sources[{i}]")
+                    for i, entry in enumerate(value))
+    urls = [source.url for source in sources]
+    if len(set(urls)) != len(urls):
+        raise PackageError(f"{where}: extra_sources lists the same url twice")
+    return sources
+
+
 def parse_package(
     name: str, package_dir: Path, data: dict[str, Any], profiles_dir: Path
 ) -> Package:
@@ -133,6 +201,7 @@ def parse_package(
         audience=data["audience"].strip(),
         profile=profile,
         faq_path=resolve_faq_path(package_dir, data.get("faq"), where),
+        extra_sources=parse_extra_sources(data.get("extra_sources"), where),
     )
 
 
