@@ -401,8 +401,7 @@ def test_flux_stream_into_core_cards_only_customer_finals():
 
 @pytest.mark.parametrize("kwargs", [
     {"sample_rate": 8000, "eager_eot_threshold": None},
-    {"sample_rate": 48000, "model": "flux-general-multi", "eot_threshold": 0.7,
-     "eot_timeout_ms": 5000},
+    {"sample_rate": 48000, "model": "flux-general-multi", "eager_eot_threshold": 0.3},
 ])
 def test_sdk_url_always_has_mip_opt_out(monkeypatch, kwargs):
     from deepgram import AsyncDeepgramClient

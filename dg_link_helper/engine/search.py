@@ -153,6 +153,8 @@ class CallSearch:
         self._candidates_index = index  # the index `_candidates` positions refer to
         # Finished customer utterance text -> (its index, its interim candidates), until searched.
         self._prepared: OrderedDict[str, tuple[DocsIndex, dict[int, float]]] = OrderedDict()
+        # Diagnostic counters. They include searches of speculative runs (T46) that were later
+        # wasted (cancelled or discarded); only call state is deferred, not these counts.
         self.interim_searches = 0
         self.hybrid_searches = 0
         self.setting_prefetch_misses = 0

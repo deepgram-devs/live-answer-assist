@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from dg_link_helper.engine.answer import CACHE_TTLS, check_min_score
+from dg_link_helper.engine.flux import EAGER_EOT_RANGE
 from dg_link_helper.engine.routing import DEFAULT_TEAM, DEFAULT_TEAMS, Routing, RoutingError, Team
 from dg_link_helper.engine.stt import STT_ENGINES, normalize_keyterms
 
@@ -41,9 +42,12 @@ LIST_SETTINGS = frozenset({"keyterms"})
 # semantic: hybrid BM25 + embedding search, needs the `semantic` extra; speculative: start the
 # card on Flux's early end-of-turn signal, needs stt flux).
 BOOL_SETTINGS = frozenset({"auto_refresh", "semantic", "speculative"})
+# Numbers within a fixed range (flux_eager_eot_threshold: Flux's EagerEndOfTurn confidence,
+# range from the SDK docs; used only with stt flux).
+RANGE_SETTINGS = {"flux_eager_eot_threshold": EAGER_EOT_RANGE}
 SETTING_KEYS = (
     STRING_SETTINGS | set(CHOICE_SETTINGS) | NUMBER_SETTINGS | LIST_SETTINGS | SCORE_SETTINGS
-    | BOOL_SETTINGS
+    | BOOL_SETTINGS | set(RANGE_SETTINGS)
 )
 ROUTING_KEYS = frozenset({"teams", "default"})
 TEAM_KEYS = frozenset({"name", "covers"})
@@ -119,6 +123,13 @@ def _check_setting(key: str, value: Any, where: str) -> Any:
         except ValueError as exc:
             raise ProfileError(f"{where}: settings.{key}: {exc}") from None
     is_number = isinstance(value, (int, float)) and not isinstance(value, bool)
+    if key in RANGE_SETTINGS:
+        low, high = RANGE_SETTINGS[key]
+        if not is_number or not low <= value <= high:
+            raise ProfileError(
+                f"{where}: settings.{key} must be a number from {low:g} to {high:g}"
+            )
+        return float(value)
     if not is_number or not value > 0 or math.isinf(value):
         raise ProfileError(f"{where}: settings.{key} must be a positive number of seconds")
     return float(value)

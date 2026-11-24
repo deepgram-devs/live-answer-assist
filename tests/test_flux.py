@@ -66,15 +66,22 @@ def test_flux_options_mono_mip_opt_out_and_keyterms():
     assert build_flux_options(sample_rate=8000, eager_eot_threshold=None)["mip_opt_out"] is True
     assert "eager_eot_threshold" not in build_flux_options(sample_rate=8000,
                                                            eager_eot_threshold=None)
-    tuned = build_flux_options(sample_rate=8000, eot_threshold=0.8, eot_timeout_ms=3000)
-    assert tuned["eot_threshold"] == 0.8 and tuned["eot_timeout_ms"] == 3000
+    assert build_flux_options(sample_rate=8000, eager_eot_threshold=0.3)[
+        "eager_eot_threshold"] == 0.3
+    tuned = build_flux_options(sample_rate=8000)
+    assert "eot_threshold" not in tuned and "eot_timeout_ms" not in tuned  # Deepgram defaults
+
+
+def test_flux_options_have_no_unreachable_eot_params():
+    """T46b: eot_threshold / eot_timeout_ms are not exposed (Deepgram's defaults apply)."""
+    with pytest.raises(TypeError):
+        build_flux_options(sample_rate=8000, eot_threshold=0.8)  # type: ignore[call-arg]
 
 
 @pytest.mark.parametrize("kwargs", [
     {"sample_rate": 0}, {"sample_rate": 16000, "model": "nova-3"},
     {"sample_rate": 16000, "eager_eot_threshold": 0.95},
-    {"sample_rate": 16000, "eot_threshold": 0.2},
-    {"sample_rate": 16000, "eot_timeout_ms": 100},
+    {"sample_rate": 16000, "eager_eot_threshold": 0.29},
     {"sample_rate": 16000, "keyterms": "one string"},
 ])
 def test_flux_options_validate(kwargs):
@@ -576,6 +583,59 @@ def test_profile_speculative_setting_validated(tmp_path):
         parse_profile("p", tmp_path, {**base, "settings": {"speculative": "yes"}})
 
 
+@pytest.mark.parametrize("value", [0.3, 0.45, 0.9, 1])
+def test_profile_flux_eager_eot_threshold_accepted(tmp_path, value):
+    base = {"description": "d", "audience_prompt": "a.md", "sources": "s.csv"}
+    (tmp_path / "a.md").write_text("x")
+    (tmp_path / "s.csv").write_text("x")
+    if value == 1:  # outside the SDK's 0.3-0.9
+        with pytest.raises(ProfileError, match="from 0.3 to 0.9"):
+            parse_profile("p", tmp_path, {**base, "settings": {"flux_eager_eot_threshold": 1}})
+        return
+    profile = parse_profile("p", tmp_path, {**base,
+                                            "settings": {"flux_eager_eot_threshold": value}})
+    assert profile.settings["flux_eager_eot_threshold"] == value
+
+
+@pytest.mark.parametrize("value", [0.29, 0.91, "0.5", True, float("nan"), float("inf"), None])
+def test_profile_flux_eager_eot_threshold_rejected(tmp_path, value):
+    base = {"description": "d", "audience_prompt": "a.md", "sources": "s.csv"}
+    (tmp_path / "a.md").write_text("x")
+    (tmp_path / "s.csv").write_text("x")
+    with pytest.raises(ProfileError, match="flux_eager_eot_threshold"):
+        parse_profile("p", tmp_path, {**base, "settings": {"flux_eager_eot_threshold": value}})
+
+
+def test_profile_has_no_other_flux_eot_settings(tmp_path):
+    """T46b: only the eager threshold is exposed; eot_threshold / eot_timeout_ms aren't."""
+    base = {"description": "d", "audience_prompt": "a.md", "sources": "s.csv"}
+    (tmp_path / "a.md").write_text("x")
+    (tmp_path / "s.csv").write_text("x")
+    for key in ("flux_eot_threshold", "flux_eot_timeout_ms"):
+        with pytest.raises(ProfileError, match="unknown key"):
+            parse_profile("p", tmp_path, {**base, "settings": {key: 0.7}})
+
+
+def test_eager_eot_threshold_resolution(caplog):
+    assert cli.resolve_eager_eot_threshold(None, "flux") == flux.DEFAULT_EAGER_EOT_THRESHOLD
+    assert cli.resolve_eager_eot_threshold(0.3, "flux") == 0.3
+    with caplog.at_level(logging.WARNING, logger="dg_link_helper.cli"):
+        assert cli.resolve_eager_eot_threshold(None, "nova") == 0.5
+        assert "ignored" not in caplog.text
+        assert cli.resolve_eager_eot_threshold(0.3, "nova") == 0.3  # unused by Nova
+    assert "flux_eager_eot_threshold ignored" in caplog.text
+
+
+def test_make_stt_passes_profile_eager_threshold_to_flux():
+    class Capture:
+        sample_rate, channels = 16000, 2
+
+    args = cli.build_parser().parse_args(["--live", "--stt", "flux"])
+    args.model, args.keyterms, args.eager_eot_threshold = FLUX_MODEL, [], 0.3
+    stt = cli.make_stt(args, {"DEEPGRAM_API_KEY": "k"}, Capture())
+    assert isinstance(stt, FluxStt) and stt.options["eager_eot_threshold"] == 0.3
+
+
 # ---------- cli ----------
 
 def test_stt_flag_parsing_and_resolution():
@@ -627,6 +687,7 @@ def test_cli_flux_wires_flux_adapter(cli_replay, monkeypatch, capsys):
     [stt] = instances
     assert stt.kwargs["model"] == FLUX_MODEL and stt.kwargs["channels"] == 2
     assert stt.kwargs["sample_rate"] == 16000 and stt.kwargs["api_key"] == "dg-test-key"
+    assert stt.kwargs["eager_eot_threshold"] == flux.DEFAULT_EAGER_EOT_THRESHOLD
     assert f"speech-to-text: Flux ({FLUX_MODEL}), one connection per speaker" in out
     assert "dg-test-key" not in out
     assert seen["hold_s"] == 0.0 and seen["merge_gap_s"] == cli.core_options()["merge_gap_s"]

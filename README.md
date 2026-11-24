@@ -334,7 +334,10 @@ status line at the end of the run counts them, with their token totals
 (Nova has no early signal); a profile's `speculative = true` is ignored with Nova.
 Measured on three replayed test calls (T46, one run each): the eager signal came only about
 0–300 ms before the end of turn, and card p50 did not improve, so this stays an opt-in
-experiment.
+experiment. How early Flux sends `EagerEndOfTurn` is set per profile with
+`flux_eager_eot_threshold` (0.3–0.9, default 0.5; no CLI flag): lower fires earlier but is
+resumed (wasted) more often. Flux's own `eot_threshold` / `eot_timeout_ms` stay at Deepgram's
+defaults.
 
 To compare how fast each engine finalizes a customer turn on a recording (real Deepgram calls,
 needs `DEEPGRAM_API_KEY`; not part of pytest):
@@ -528,6 +531,7 @@ keyterms = ["async", "SDK", "WebSocket", "Nova-3"]   # Deepgram keyterm promptin
 min_score = 8             # critic score threshold, 1-10
 stt = "nova"              # speech-to-text engine: nova | flux (optional)
 speculative = false       # experimental: start cards on Flux's early end-of-turn (needs flux)
+flux_eager_eot_threshold = 0.5   # Flux early end-of-turn confidence, 0.3-0.9 (needs flux)
 
 [routing]                 # teams for "No approved answer — ask: <team>" cards
 default = "Product / Engineering"

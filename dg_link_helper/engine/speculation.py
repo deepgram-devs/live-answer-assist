@@ -38,3 +38,8 @@ class DeferredEffects:
 SPECULATIVE_EFFECTS: ContextVar[DeferredEffects | None] = ContextVar(
     "dg_link_helper_speculative_effects", default=None
 )
+
+
+def is_speculative() -> bool:
+    """True inside a speculative run's task (e.g. to tag its log lines)."""
+    return SPECULATIVE_EFFECTS.get() is not None

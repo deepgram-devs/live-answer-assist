@@ -50,12 +50,12 @@ log = logging.getLogger(__name__)
 # From the installed SDK (deepgram/types/listen_v2model.py): "flux-general-en" | "flux-general-multi".
 FLUX_MODEL = "flux-general-en"
 FLUX_MODEL_PREFIX = "flux"
-# Enables EagerEndOfTurn / TurnResumed (valid 0.3-0.9, per the SDK docstring). A speculative
-# Core (T46) starts the card on EagerEndOfTurn and cancels it on TurnResumed.
+# Enables EagerEndOfTurn / TurnResumed (valid 0.3-0.9, per the SDK docstring in
+# deepgram/types/listen_v2eager_eot_threshold.py). A speculative Core (T46) starts the card on
+# EagerEndOfTurn and cancels it on TurnResumed. Tunable per profile (`flux_eager_eot_threshold`).
+# Flux's eot_threshold / eot_timeout_ms are left at Deepgram's defaults (not exposed, T46b).
 DEFAULT_EAGER_EOT_THRESHOLD = 0.5
 EAGER_EOT_RANGE = (0.3, 0.9)
-EOT_THRESHOLD_RANGE = (0.5, 1.0)
-EOT_TIMEOUT_MS_RANGE = (500, 60000)
 SAMPLE_WIDTH = 2  # bytes per 16-bit sample
 # listen v2 has no KeepAlive message (the SDK socket has no send_keep_alive), so a pause in
 # the audio is bridged with this much silence.
@@ -74,22 +74,18 @@ def build_flux_options(
     model: str = FLUX_MODEL,
     keyterms: Sequence[str] = (),
     eager_eot_threshold: float | None = DEFAULT_EAGER_EOT_THRESHOLD,
-    eot_threshold: float | None = None,
-    eot_timeout_ms: int | None = None,
 ) -> dict[str, Any]:
     """Keyword args for ``AsyncDeepgramClient().listen.v2.connect`` (no network).
 
     One mono stream per connection. ``mip_opt_out`` is always set (T41). Flux supports keyterm
     prompting (``keyterm``, one query parameter per term), so keyterms are passed as for Nova-3.
-    ``None`` thresholds are left to Deepgram's defaults.
+    ``eager_eot_threshold=None`` turns the eager signals off.
     """
     if sample_rate <= 0:
         raise ValueError("sample_rate must be positive")
     if not model.startswith(FLUX_MODEL_PREFIX):
         raise ValueError(f"not a Flux model: {model!r} (e.g. {FLUX_MODEL})")
     _in_range(eager_eot_threshold, EAGER_EOT_RANGE, "eager_eot_threshold")
-    _in_range(eot_threshold, EOT_THRESHOLD_RANGE, "eot_threshold")
-    _in_range(eot_timeout_ms, EOT_TIMEOUT_MS_RANGE, "eot_timeout_ms")
     options: dict[str, Any] = {
         "model": model,
         "encoding": encoding,
@@ -98,10 +94,6 @@ def build_flux_options(
     }
     if eager_eot_threshold is not None:
         options["eager_eot_threshold"] = eager_eot_threshold
-    if eot_threshold is not None:
-        options["eot_threshold"] = eot_threshold
-    if eot_timeout_ms is not None:
-        options["eot_timeout_ms"] = int(eot_timeout_ms)
     terms = normalize_keyterms(keyterms)
     if terms:
         options["keyterm"] = terms

@@ -4,8 +4,11 @@ FakeLlm-backed CardPipelines; no network."""
 from __future__ import annotations
 
 import asyncio
+import copy
+import dataclasses
 import json
 import logging
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -148,6 +151,38 @@ def final(text: str, start: float = 1.0, end: float = 2.0,
 def flux_core(pipe: Any, clock: Clock | None = None, **kw: Any) -> Core:
     opts = {**cli.stt_core_options("flux", speculative=True), **kw}
     return Core(pipe, clock=clock or Clock(), **opts)
+
+
+# Speculation bookkeeping that an eager/resumed signal itself changes (not intake state).
+SPEC_BOOKKEEPING = frozenset({"_spec", "_spec_stats", "_spec_tasks", "_wasted"})
+
+
+PLAIN_SCALARS = (type(None), bool, int, float, str, bytes)
+PLAIN_CONTAINERS = (list, tuple, set, frozenset, deque)
+
+
+def _plain(value: Any) -> bool:
+    """Plain data: scalars, containers and dataclass instances made only of plain data."""
+    if isinstance(value, PLAIN_SCALARS):
+        return True
+    if isinstance(value, PLAIN_CONTAINERS):
+        return all(_plain(item) for item in value)
+    if isinstance(value, dict):
+        return all(_plain(k) and _plain(v) for k, v in value.items())
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return all(_plain(getattr(value, f.name)) for f in dataclasses.fields(value))
+    return False
+
+
+def core_snapshot(core: Core, skip: frozenset[str] = frozenset()) -> dict[str, Any]:
+    """Every Core attribute (`vars(core)`) except `skip`, so a new attribute is covered
+    without editing this helper: its identity (not rebound) and, for plain data, a deep copy
+    of its contents. Collaborators (tasks, asyncio events, clocks, the pipeline, loggers) are
+    checked by identity only (the pipeline too: a speculative run legitimately uses it)."""
+    return {
+        name: (id(value), copy.deepcopy(value) if _plain(value) and name != "_pipeline" else None)
+        for name, value in vars(core).items() if name not in skip
+    }
 
 
 # ---------- normalization ----------
@@ -506,6 +541,96 @@ def test_prediction_leaves_state_and_logs_untouched(caplog) -> None:
             assert not logging.getLogger("dg_link_helper.core").disabled
             await h.send(resumed("and what about media streams?", 1.5, 2.5))
             await h.finish()
+
+    asyncio.run(go())
+
+
+async def _never(_s: float) -> None:
+    await asyncio.Event().wait()
+
+
+# Intake state `_predict` must restore; each must be compared by content, not identity only.
+INTAKE_STATE = ("_turns", "_earlier", "_turn", "_pending", "_seq", "_deadline", "_answered",
+                "_carded", "_dry")
+
+
+def _merged_turn_core() -> Core:
+    """Open customer turn of two merged fragments, a rep backchannel after it, and a small
+    window so earlier lines have been retired."""
+    core = flux_core(GatedPipe(), max_turns=3)
+    core._on_event(final("We are a call center.", 0.0, 0.5))
+    core._on_event(final("Hi there, welcome.", 0.6, 1.0, speaker="rep"))
+    core._on_event(final("Hello, thanks for having us.", 1.1, 1.5))
+    core._on_event(final("We use Twilio", 5.0, 6.0))  # retires the first customer line
+    core._on_event(final("and also Plivo for some calls", 6.2, 7.0))
+    core._on_event(final("Mm-hmm", 7.1, 7.2, speaker="rep"))  # backchannel: turn stays open
+    turn = core._turn
+    assert turn is not None and len(turn.fragments) == 2 and turn.after == 1
+    assert core.earlier() == ["We are a call center."] and core._pending
+    # The window is now [Hello..., merged turn, Mm-hmm]: a new turn retires "Hello...".
+    assert core._turns[0].endswith("Hello, thanks for having us.")
+    return core
+
+
+def _held_turn_core() -> Core:
+    """Open customer turn whose unpunctuated fragment is held (hold timer running)."""
+    core = Core(GatedPipe(), clock=Clock(), speculative=True, hold_s=1.0, merge_gap_s=2.0,
+                sleep=_never, max_turns=2)
+    core._on_event(final("Hi.", 0.0, 0.5, speaker="rep"))
+    core._on_event(final("Hello, how are you today?", 0.6, 1.0))
+    core._on_event(final("We record calls", 2.0, 3.0))
+    assert core._turn is not None and core._turn.held and core._timer is not None
+    return core
+
+
+@pytest.mark.parametrize("make, events", [
+    (_merged_turn_core, [eager("how do we redact names?", 7.3, 8.0),  # merges
+                         eager("New topic: what about SOC 2?", 30.0, 31.0),  # closes the turn
+                         eager("Hm", 7.3, 7.5, speaker="customer")]),
+    (_held_turn_core, [eager("and how do we redact names?", 3.2, 4.0),  # merges, sends
+                       eager("and also", 3.2, 3.5),  # would stay held: no job
+                       eager("Separately, is SOC 2 covered?", 30.0, 31.0)]),  # flushes held
+])
+def test_predict_restores_every_core_attribute(make: Any, events: list) -> None:
+    """`_predict` restores a hand-maintained list of attributes. The snapshot covers all of
+    `vars(core)`, so an attribute `_on_event` starts to change that the list misses fails
+    here (see the note in `Core._on_event`)."""
+    async def go() -> None:
+        core = make()
+        try:
+            before = core_snapshot(core)
+            for name in INTAKE_STATE:
+                assert before[name][1] is not None or getattr(core, name) is None, name
+            jobs = []
+            for event in events:
+                jobs.append(core._predict(event))
+                assert core_snapshot(core) == before
+            assert jobs[0] is not None and "redact names" in jobs[0].utterance
+            assert " ".join(core._turn.fragments) in jobs[0].utterance  # merged prediction
+        finally:
+            if core._timer is not None:
+                core._timer.cancel()
+                await asyncio.gather(core._timer, return_exceptions=True)
+
+    asyncio.run(go())
+
+
+def test_predict_snapshot_catches_a_forgotten_attribute(monkeypatch) -> None:
+    """Meta-check: if `_on_event` changed an attribute `_predict` doesn't save, the snapshot
+    used above would differ."""
+    original = Core._on_event
+
+    def on_event(self: Core, event: TranscriptEvent) -> None:
+        original(self, event)
+        self._new_intake_state = [*getattr(self, "_new_intake_state", []), event.text]
+
+    async def go() -> None:
+        core = _merged_turn_core()
+        monkeypatch.setattr(Core, "_on_event", on_event)
+        core._new_intake_state = []
+        before = core_snapshot(core)
+        assert core._predict(eager("how do we redact names?", 7.3, 8.0)) is not None
+        assert core_snapshot(core) != before
 
     asyncio.run(go())
 
@@ -887,3 +1012,21 @@ def test_speculative_pipeline_log_line_is_tagged(caplog) -> None:
     lines = [r.getMessage() for r in caplog.records if "card pipeline: reason" in r.getMessage()]
     assert len(lines) == 2
     assert lines[0].endswith(" speculative") and not lines[1].endswith("speculative")
+
+
+def test_is_speculative_only_inside_a_speculative_context() -> None:
+    from contextvars import copy_context
+
+    from dg_link_helper.engine.speculation import (
+        SPECULATIVE_EFFECTS,
+        DeferredEffects,
+        is_speculative,
+    )
+
+    def inside() -> bool:
+        SPECULATIVE_EFFECTS.set(DeferredEffects())
+        return is_speculative()
+
+    assert is_speculative() is False
+    assert copy_context().run(inside) is True
+    assert is_speculative() is False  # the set stayed in the copied context

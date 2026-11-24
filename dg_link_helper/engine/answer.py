@@ -37,7 +37,7 @@ from dg_link_helper.engine.llm import LlmClient, LlmResult, complete_with_meta
 from dg_link_helper.engine.extra_sources import is_extra_chunk, page_hint
 from dg_link_helper.engine.notes import is_faq_chunk, is_internal_chunk, is_note_chunk
 from dg_link_helper.engine.routing import Routing
-from dg_link_helper.engine.speculation import SPECULATIVE_EFFECTS
+from dg_link_helper.engine.speculation import is_speculative
 from dg_link_helper.engine.text import sanitize_text
 from dg_link_helper.events import (
     CARD_NO_ANSWER,
@@ -837,7 +837,7 @@ class CardPipeline:
         if result.card is not None and result.card.kind == CARD_NO_ANSWER:
             result.card = replace(result.card, reason=redirect_reason(result.reason))
         # A speculative run (T46) is tagged: it may yet be discarded, its card never shown.
-        tag = " speculative" if SPECULATIVE_EFFECTS.get() is not None else ""
+        tag = " speculative" if is_speculative() else ""
         log.info("card pipeline: reason=%s timings=%s%s", self._loggable(result), timings, tag)
         if self.debug:
             result.debug = self._debug_event(result, trace, utterance)

@@ -395,6 +395,8 @@ class SemanticSearch:
         embedder = self.embedder
         if not text or embedder is None or not self.enabled:
             return None
+        # The query cache and `query_ms` also see queries of wasted speculative runs (T46):
+        # a cached vector is harmless and the timings are diagnostics only.
         cached = self._queries.get(text)
         if cached is not None:
             self._queries.move_to_end(text)

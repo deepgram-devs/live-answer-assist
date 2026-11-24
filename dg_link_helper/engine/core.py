@@ -368,7 +368,9 @@ class Core:
         self._spec_stats = SpecStats()
         self._wasted: list[LlmTally] = []  # LLM tallies of wasted speculative runs
         self._spec_tasks: set[asyncio.Task] = set()  # every speculative run not yet finished
-        self._dry = False  # predicting a job (see `_predict`): no timers, no wake-ups
+        # Predicting a job (see `_predict`): no timers, no wake-ups. Intake state that
+        # `_on_event` changes must also be in `_predict`'s save/restore list.
+        self._dry = False
 
     # ---------- context ----------
 
@@ -459,6 +461,11 @@ class Core:
 
     def _on_event(self, event: TranscriptEvent) -> None:
         """Update context and the open customer turn; send finished turns to the pipeline."""
+        # NOTE (T46): `_predict` dry-runs this method and restores intake state from a
+        # hand-maintained save list (`_turns`, `_earlier`, `_turn`, `_pending`, `_seq`,
+        # `_deadline`). Any attribute this method or a helper it calls (`_add_turn`,
+        # `_close_turn`, `_submit`, `_retire`, ...) starts to change must be added there;
+        # `test_predict_restores_every_core_attribute` fails otherwise.
         text = event.text.strip()
         if event.speaker != "customer":
             if not text:
@@ -669,6 +676,8 @@ class Core:
         changing any state: a dry run of the normal intake on copies, logs muted. None if it
         would send nothing (e.g. held or too short) or the dry run fails."""
         final = replace(event, is_final=True, utterance_end=True, turn=TURN_END)
+        # Everything `_on_event` and its helpers may change (see the note in `_on_event`);
+        # `_timer` and `_wake` need no copy because `_dry` blocks both.
         saved = (self._turns, self._earlier, self._turn, self._pending, self._seq,
                  self._deadline)
         self._turns = deque(self._turns, maxlen=self._turns.maxlen)

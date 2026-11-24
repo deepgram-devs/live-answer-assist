@@ -21,6 +21,7 @@ keyterms = [
 # auto_refresh = true          # refresh a docs cache older than 7 days in the background
 # semantic = false             # hybrid keyword + embedding search (needs the semantic extra)
 # min_score = 8                # critic score threshold, 1-10 (--min-score / MIN_CRITIC_SCORE win)
+# flux_eager_eot_threshold = 0.5  # Flux early end-of-turn confidence, 0.3-0.9 (stt flux only)
 
 [routing]
 # Who the rep should ask when no approved answer can be shown ("No approved answer — ask: X").

@@ -102,7 +102,12 @@ from dg_link_helper.engine.sources import (  # noqa: E402
     load_sources,
     load_unsafe_urls,
 )
-from dg_link_helper.engine.flux import FLUX_MODEL, FLUX_MODEL_PREFIX, FluxStt  # noqa: E402
+from dg_link_helper.engine.flux import (  # noqa: E402
+    DEFAULT_EAGER_EOT_THRESHOLD,
+    FLUX_MODEL,
+    FLUX_MODEL_PREFIX,
+    FluxStt,
+)
 from dg_link_helper.engine.stt import DEFAULT_MODEL as DEFAULT_STT_MODEL  # noqa: E402
 from dg_link_helper.engine.stt import DEFAULT_STT, STT_ENGINES, DeepgramStt  # noqa: E402
 from dg_link_helper.engine.toc import build_toc, toc_page_count  # noqa: E402
@@ -395,7 +400,18 @@ def apply_profile(
     args.speculative = resolve_speculative(
         getattr(args, "speculative", None), settings.get("speculative"), args.stt
     )
+    args.eager_eot_threshold = resolve_eager_eot_threshold(
+        settings.get("flux_eager_eot_threshold"), args.stt
+    )
     return args
+
+
+def resolve_eager_eot_threshold(setting: float | None, stt: str) -> float:
+    """Flux's EagerEndOfTurn threshold: profile flux_eager_eot_threshold > 0.5 (profile only,
+    no flag; validated by the profile loader). Ignored (logged) with another STT engine."""
+    if setting is not None and stt != "flux":
+        log.warning("profile setting flux_eager_eot_threshold ignored: it needs --stt flux")
+    return DEFAULT_EAGER_EOT_THRESHOLD if setting is None else float(setting)
 
 
 def resolve_speculative(flag: bool | None, setting: bool | None, stt: str) -> bool:
@@ -1010,6 +1026,7 @@ def make_stt(args: argparse.Namespace, keys: Mapping[str, str], capture: Any) ->
             channels=capture.channels,
             model=args.model,
             keyterms=args.keyterms,
+            eager_eot_threshold=getattr(args, "eager_eot_threshold", DEFAULT_EAGER_EOT_THRESHOLD),
         )
     return DeepgramStt(
         api_key=keys["DEEPGRAM_API_KEY"],

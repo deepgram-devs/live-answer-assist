@@ -20,9 +20,11 @@ from dg_link_helper.events import CardEvent, DebugEvent, TranscriptEvent
 from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text
 from tests.test_answer import CARD_TEXT, PASS_JSON, WRITER_SYS, _pipeline
 from tests.test_speculative_t46 import (
+    SPEC_BOOKKEEPING,
     Clock,
     GatedPipe,
     Harness,
+    core_snapshot,
     eager,
     final,
     flux_core,
@@ -201,11 +203,10 @@ def test_eager_then_end_of_input_with_finished_run_emits_nothing() -> None:
 # ---------- dry-run prediction leaves no state ----------
 
 def _core_state(core: Core) -> Any:
-    return copy.deepcopy((
-        list(core._turns), list(core._earlier), repr(core._turn), [repr(j) for j in core._pending],
-        core._seq, core._deadline, list(core._answered), set(core._carded),
-        core._timer is None or core._timer.done(), core.conversation(), core.answered(),
-    ))
+    """All of `vars(core)` except the speculation bookkeeping the eager signal itself changes
+    (T46b: a new attribute is covered without editing this list), plus derived views."""
+    return (core_snapshot(core, skip=SPEC_BOOKKEEPING),
+            core._timer is None or core._timer.done(), core.conversation(), core.answered())
 
 
 def test_prediction_dry_run_changes_no_core_state_with_hold_and_merge() -> None:
