@@ -15,7 +15,7 @@ from typing import Any
 
 from dg_link_helper.engine.answer import CACHE_TTLS, check_min_score
 from dg_link_helper.engine.routing import DEFAULT_TEAM, DEFAULT_TEAMS, Routing, RoutingError, Team
-from dg_link_helper.engine.stt import normalize_keyterms
+from dg_link_helper.engine.stt import STT_ENGINES, normalize_keyterms
 
 PROFILE_FILE = "profile.toml"
 DEFAULT_PROFILE = "appeng"
@@ -30,6 +30,7 @@ CHOICE_SETTINGS = {
     "writer_effort": EFFORT_LEVELS,
     "critic_effort": EFFORT_LEVELS,
     "cache_ttl": CACHE_TTLS,
+    "stt": STT_ENGINES,
 }
 NUMBER_SETTINGS = frozenset({"fetch_deadline"})
 # Critic score threshold: an integer from 1 to 10.

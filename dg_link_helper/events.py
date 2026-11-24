@@ -28,6 +28,11 @@ MIN_SCORE, MAX_SCORE = 1, 10
 STATUS_STATES = ("info", "listening", "stopping", "stopped", "error")
 # CardEvent.reason: a short code (e.g. "critic_rejected", "timeout"), never draft text.
 REASON_CODE_RE = re.compile(r"[a-z0-9_]*")
+# TranscriptEvent.turn: turn-detection signal from STTs that report it (Flux). "" = none (Nova),
+# "eager" = the speaker has probably finished (a draft may start), "resumed" = they kept
+# talking after an eager signal, "end" = the turn is committed (on the utterance_end event).
+TURN_NONE, TURN_EAGER, TURN_RESUMED, TURN_END = "", "eager", "resumed", "end"
+TURN_STATES = (TURN_NONE, TURN_EAGER, TURN_RESUMED, TURN_END)
 
 
 class EventError(ValueError):
@@ -81,6 +86,7 @@ class TranscriptEvent:
     end: float = 0.0
     type: str = "transcript"
     v: int = SCHEMA_VERSION
+    turn: str = TURN_NONE  # additive; omitted from JSON when "" so Nova output is unchanged
 
     TYPE: ClassVar[str] = "transcript"
 
@@ -94,9 +100,14 @@ class TranscriptEvent:
             raise EventError("is_final and utterance_end must be booleans")
         self.start = _to_float(self.start, "start")
         self.end = _to_float(self.end, "end")
+        if self.turn not in TURN_STATES:
+            raise EventError(f"turn must be one of {TURN_STATES}, got {self.turn!r}")
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        if not self.turn:
+            del data["turn"]
+        return data
 
     def to_json(self) -> str:
         return json.dumps(self.to_dict())

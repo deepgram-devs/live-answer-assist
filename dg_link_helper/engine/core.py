@@ -21,7 +21,14 @@ from dg_link_helper.engine.brief import (  # noqa: F401  (re-exported for caller
     BRIEF_MAX_LINES,
     clean_brief,
 )
-from dg_link_helper.events import CARD_ANSWER, CardEvent, DebugEvent, TranscriptEvent
+from dg_link_helper.events import (
+    CARD_ANSWER,
+    TURN_EAGER,
+    TURN_RESUMED,
+    CardEvent,
+    DebugEvent,
+    TranscriptEvent,
+)
 
 log = logging.getLogger("dg_link_helper.core")
 
@@ -517,6 +524,8 @@ class Core:
     async def _intake(self, events: AsyncIterator[TranscriptEvent], wake: asyncio.Event) -> None:
         try:
             async for event in events:
+                if event.turn in (TURN_EAGER, TURN_RESUMED):
+                    continue  # Flux eager/resumed signals: not used by the core yet (T46)
                 self._on_event(event)
                 self._observe(event)
         finally:

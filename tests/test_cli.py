@@ -93,7 +93,8 @@ def test_defaults():
     assert args.cache_dir == Path(".cache/sources")
     assert args.refresh_sources is False
     assert args.prompts_dir is None
-    assert args.model == "nova-3"
+    assert args.model is None and args.stt is None  # resolved with the profile (T45)
+    assert cli.resolve_stt(args.stt, args.model, None) == ("nova", "nova-3")
     assert args.verbose == 0
 
 

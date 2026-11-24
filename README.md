@@ -215,7 +215,10 @@ dg-link-helper --replay call.wav | --live | --list-devices | --list-profiles | -
   --semantic/--no-semantic hybrid docs search: keywords + a local embedding model (needs the
                            semantic extra; default: profile semantic, else on; without the
                            extra, keyword search only; see Semantic search)
-  --model NAME             Deepgram model (default: nova-3)
+  --stt nova|flux          speech-to-text engine (default: profile stt, else nova); flux is
+                           opt-in, see Speech-to-text engine
+  --model NAME             Deepgram model (default: nova-3, or flux-general-en with
+                           --stt flux)
   --no-warmup              skip the startup writer + critic call that fills the prompt cache
   --cache-ttl 5m|1h        prompt cache lifetime (default: profile setting, else 5m)
   --ui terminal|window|browser
@@ -299,6 +302,30 @@ TXT
   question, like the conversation itself.
 - No customer secrets are needed: describe the use case, not credentials, contract terms or
   personal data.
+
+### Speech-to-text engine (`--stt`)
+
+`--stt nova` (default) is unchanged: one Deepgram Nova-3 streaming connection with
+`multichannel=true` (ch0 = rep, ch1 = customer), endpointing and utterance-end detection.
+
+`--stt flux` (opt-in, being measured) uses Deepgram Flux (`flux-general-en`, the listen v2 API),
+which detects the end of a speaker's turn from what they say, not only from silence. Flux is
+mono, so the app opens **one Flux connection per channel** (rep and customer; a mono replay WAV
+is customer-only, as with Nova). `mip_opt_out=true` and the profile's keyterms are sent on both
+connections. Flux's `EndOfTurn` becomes the final transcript the core acts on; because it is
+already a semantic end of turn, the core doesn't hold an unpunctuated fragment waiting for more
+(it still merges back-to-back customer turns). Flux's early signals (`EagerEndOfTurn`,
+`TurnResumed`) are passed along as `TranscriptEvent.turn` but not used yet. You can also set
+`stt = "flux"` in a profile's `[settings]`; `--stt` wins. `--model` must fit the engine (a
+`flux-*` model only with `--stt flux`).
+
+To compare how fast each engine finalizes a customer turn on a recording (real Deepgram calls,
+needs `DEEPGRAM_API_KEY`; not part of pytest):
+
+```sh
+.venv/bin/python scripts/stt_latency.py call.wav            # Nova and Flux, p50/p95
+.venv/bin/python scripts/stt_latency.py call.wav --stt flux
+```
 
 ### Replay a recording (no live call needed)
 
@@ -479,6 +506,7 @@ fetch_deadline = 60       # seconds
 auto_refresh = true       # refresh a docs cache older than 7 days in the background
 keyterms = ["async", "SDK", "WebSocket", "Nova-3"]   # Deepgram keyterm prompting
 min_score = 8             # critic score threshold, 1-10
+stt = "nova"              # speech-to-text engine: nova | flux (optional)
 
 [routing]                 # teams for "No approved answer — ask: <team>" cards
 default = "Product / Engineering"
@@ -536,8 +564,8 @@ as [keyterm prompting](https://developers.deepgram.com/docs/keyterm), so the tra
 them right (for example "async" instead of "a sync", "Nova-3", "WebSocket"). Each term is sent as
 its own `keyterm` parameter; a multi-word term ("smart format") stays one phrase. Keep the list
 short and specific to the role: at most 50 terms of up to 60 characters, duplicates are dropped.
-Keyterm prompting works only with Nova-3: with another `--model` the terms are ignored (with a
-warning). The `appeng` profile ships: async, SDK, WebSocket, diarization, multichannel, keyterm,
+Keyterm prompting works with Nova-3 and Flux (`--stt flux` passes the same terms): with another
+`--model` the terms are ignored (with a warning). The `appeng` profile ships: async, SDK, WebSocket, diarization, multichannel, keyterm,
 redaction, smart format, Nova-3, Aura, Flux, endpointing, utterance end. `sales` ships none.
 
 ### Knowledge packages and the FAQ sync
@@ -939,6 +967,7 @@ dg_link_helper/
     replay.py          WAV file at real-time pace
   engine/
     stt.py             Deepgram streaming → TranscriptEvents
+    flux.py            opt-in Deepgram Flux (listen v2) → TranscriptEvents, one connection per channel
     core.py            TranscriptEvents → CardEvents (context window, detect → answer → critic)
     sources.py         load sources.csv (customer_safe=yes)
     knowledge.py       page fetching (timeouts, size cap, failure reasons); legacy summarizer
@@ -983,6 +1012,10 @@ short code saying why a `no_answer` card has no approved answer (`not_covered`, 
 `unknown` for anything else; `""` on answer cards). It is
 only ever a code (`a-z`, `0-9`, `_`), never draft text. Readers that don't know these keys ignore
 them.
+
+`TranscriptEvent.turn` (only with `--stt flux`, omitted from the JSON otherwise): `"eager"` (the
+speaker has probably finished), `"resumed"` (they kept talking after that) or `"end"` (the
+committed turn, on the `utterance_end` event). Eager and resumed events are never final.
 
 ```json
 {"type": "card", "v": 1, "id": "c-4", "question": "Why is Nova-3 capped at 500 tokens for keyterms?",

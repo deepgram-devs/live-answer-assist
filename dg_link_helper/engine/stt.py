@@ -41,6 +41,9 @@ from dg_link_helper.events import TranscriptEvent
 log = logging.getLogger(__name__)
 
 DEFAULT_MODEL = "nova-3"
+# Speech-to-text engines the app can use: Nova (this module, default) or Flux (engine/flux.py).
+STT_ENGINES = ("nova", "flux")
+DEFAULT_STT = "nova"
 DEFAULT_ENCODING = "linear16"
 DEFAULT_KEEPALIVE_S = 5.0
 STEREO_SPEAKERS = {0: "rep", 1: "customer"}

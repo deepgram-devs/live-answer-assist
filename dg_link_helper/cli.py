@@ -95,8 +95,9 @@ from dg_link_helper.engine.sources import (  # noqa: E402
     SourcesError,
     load_sources,
 )
+from dg_link_helper.engine.flux import FLUX_MODEL, FLUX_MODEL_PREFIX, FluxStt  # noqa: E402
 from dg_link_helper.engine.stt import DEFAULT_MODEL as DEFAULT_STT_MODEL  # noqa: E402
-from dg_link_helper.engine.stt import DeepgramStt  # noqa: E402
+from dg_link_helper.engine.stt import DEFAULT_STT, STT_ENGINES, DeepgramStt  # noqa: E402
 from dg_link_helper.engine.toc import build_toc, toc_page_count  # noqa: E402
 from dg_link_helper.events import CardEvent, DebugEvent, TranscriptEvent  # noqa: E402
 from dg_link_helper.packages import (  # noqa: E402
@@ -261,8 +262,13 @@ def build_parser() -> argparse.ArgumentParser:
                              f"(default: profile setting, else {DEFAULT_FETCH_DEADLINE_S:g})")
     parser.add_argument("--prompts-dir", metavar="PATH", type=Path, default=None,
                         help="prompt files (default: the repo's prompts/)")
-    parser.add_argument("--model", metavar="NAME", default=DEFAULT_STT_MODEL,
-                        help=f"Deepgram model (default: {DEFAULT_STT_MODEL})")
+    parser.add_argument("--stt", choices=STT_ENGINES, default=None,
+                        help="speech-to-text: nova (streaming with endpointing) or flux "
+                             "(opt-in: Deepgram Flux turn detection, one connection per "
+                             f"speaker); default: profile setting stt, else {DEFAULT_STT}")
+    parser.add_argument("--model", metavar="NAME", default=None,
+                        help=f"Deepgram model (default: {DEFAULT_STT_MODEL}, or {FLUX_MODEL} "
+                             "with --stt flux)")
     parser.add_argument("--no-warmup", action="store_true",
                         help="skip the startup writer + critic call that fills the prompt cache")
     parser.add_argument("--cache-ttl", choices=CACHE_TTLS, default=None,
@@ -371,7 +377,27 @@ def apply_profile(
         environ, "CRITIC_EFFORT", settings.get("critic_effort", DEFAULT_EFFORT)
     )
     args.min_score = resolve_min_score(args.min_score, environ, settings.get("min_score"))
+    args.stt, args.model = resolve_stt(
+        getattr(args, "stt", None), getattr(args, "model", None), settings.get("stt")
+    )
     return args
+
+
+def resolve_stt(stt: str | None, model: str | None, setting: str | None) -> tuple[str, str]:
+    """(engine, model): --stt > profile stt > nova; --model > the engine's default model.
+
+    Raises SettingError when the model doesn't fit the engine (Flux needs a flux-* model).
+    """
+    engine = stt or setting or DEFAULT_STT
+    if model is None:
+        return engine, FLUX_MODEL if engine == "flux" else DEFAULT_STT_MODEL
+    is_flux_model = model.startswith(FLUX_MODEL_PREFIX)
+    if engine == "flux" and not is_flux_model:
+        raise SettingError(f"--model {model} is not a Flux model; with --stt flux use "
+                           f"{FLUX_MODEL} (or leave --model out)")
+    if engine != "flux" and is_flux_model:
+        raise SettingError(f"--model {model} is a Flux model; it needs --stt flux")
+    return engine, model
 
 
 def package_name(args: argparse.Namespace) -> str:
@@ -868,6 +894,35 @@ def core_options() -> dict[str, float]:
     return {"hold_s": DEFAULT_HOLD_S, "merge_gap_s": DEFAULT_MERGE_GAP_S}
 
 
+def stt_core_options(stt: str) -> dict[str, float]:
+    """`core_options` for the STT engine. Flux's EndOfTurn is already a semantic end of turn,
+    so a fragment without closing punctuation isn't held (hold_s 0); merging consecutive
+    customer turns stays on as a safety net for a turn Flux splits."""
+    options = core_options()
+    if stt == "flux":
+        options["hold_s"] = 0.0
+    return options
+
+
+def make_stt(args: argparse.Namespace, keys: Mapping[str, str], capture: Any) -> Any:
+    """The STT adapter for `args.stt` (Nova: one multichannel connection; Flux: one per channel)."""
+    if getattr(args, "stt", DEFAULT_STT) == "flux":
+        return FluxStt(
+            api_key=keys["DEEPGRAM_API_KEY"],
+            sample_rate=capture.sample_rate,
+            channels=capture.channels,
+            model=args.model,
+            keyterms=args.keyterms,
+        )
+    return DeepgramStt(
+        api_key=keys["DEEPGRAM_API_KEY"],
+        sample_rate=capture.sample_rate,
+        channels=capture.channels,
+        model=args.model,
+        keyterms=args.keyterms,
+    )
+
+
 def make_retriever(
     index: DocsIndex,
     notes: bool,
@@ -963,7 +1018,8 @@ async def run(
             await _warm_up(pipeline, display)
         brief = getattr(args, "brief_notes", "")
         core = Core(pipeline, observer=search.observe, debug=args.debug,
-                    context=CallContext(brief=brief) if brief else None, **core_options())
+                    context=CallContext(brief=brief) if brief else None,
+                    **stt_core_options(getattr(args, "stt", DEFAULT_STT)))
         if brief:  # only counts: the brief itself is never logged or displayed
             log.info("brief: %d lines", brief.count("\n") + 1)
             display.status(brief_status(brief, getattr(args, "brief_edits", BriefEdits())))
@@ -971,13 +1027,9 @@ async def run(
             display.status(
                 f"debug mode: drafts shown, not approved (min score {args.min_score})"
             )
-        stt = DeepgramStt(
-            api_key=keys["DEEPGRAM_API_KEY"],
-            sample_rate=capture.sample_rate,
-            channels=capture.channels,
-            model=args.model,
-            keyterms=args.keyterms,
-        )
+        stt = make_stt(args, keys, capture)
+        if getattr(args, "stt", DEFAULT_STT) == "flux":
+            display.status(f"speech-to-text: Flux ({args.model}), one connection per speaker")
         source = f"replaying {args.replay}" if args.replay is not None else "listening"
         display.status(f"{source} (Ctrl-C to stop)", state="listening")
         swap = semantic_swapper(
