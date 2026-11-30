@@ -44,7 +44,7 @@ def test_full_card_render() -> None:
         "• Streaming — https://developers.deepgram.com/docs/live-streaming-audio",
         "• Models — https://developers.deepgram.com/docs/models-languages-overview",
     ]
-    assert lines[-1] == "confidence 0.9 · 1.8s"
+    assert lines[-1] == "High · 1.8s"
 
 
 def test_link_only_card_has_no_say_line() -> None:
@@ -99,7 +99,7 @@ def test_run_shows_every_card() -> None:
     text = stream.getvalue()
     assert "Q: First question?" in text
     assert "Q: Second question?" in text
-    assert text.count("confidence 0.9") == 2
+    assert text.count("High · ") == 2
 
 
 def test_status_is_one_line() -> None:

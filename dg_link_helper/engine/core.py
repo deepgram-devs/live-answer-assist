@@ -261,6 +261,8 @@ class Core:
     `debug` (off by default): pass the pipeline's DebugEvent for each utterance it handled
     through to the output, right after that utterance's card (if any). The pipeline must be
     built with debug on too; with debug off the core never emits a DebugEvent.
+    `verbose_reasons` (default: as `debug`): full drop reasons, which may quote draft text or
+    URLs, in INFO logs; off, logs get reason codes only.
 
     Split questions (off by default; the app turns them on): with `merge_gap_s` set,
     consecutive customer utterances with no rep turn between them and a transcript gap of at
@@ -316,6 +318,7 @@ class Core:
         max_answered: int = 5,
         observer: Callable[[TranscriptEvent], None] | None = None,
         debug: bool = False,
+        verbose_reasons: bool | None = None,
         hold_s: float = 0.0,
         merge_gap_s: float | None = None,
         sleep: Callable[[float], Awaitable[object]] = asyncio.sleep,
@@ -351,6 +354,8 @@ class Core:
         self._input_done = False
         self._observer = observer
         self.debug = debug
+        # Full drop reasons (may quote draft text or URLs) in INFO logs; default: as `debug`.
+        self.verbose_reasons = debug if verbose_reasons is None else verbose_reasons
         self.hold_s = hold_s
         self.merge_gap_s = merge_gap_s
         self._sleep = sleep
@@ -853,10 +858,11 @@ class Core:
         return events
 
     def _log_reason(self, result: object) -> str:
-        """The pipeline's reason for logs: without debug (and below -vv), its codes-only
-        `log_reason` when it has one, so no draft text or rejected URL reaches INFO logs."""
+        """The pipeline's reason for logs: without `verbose_reasons` (and below -vv), its
+        codes-only `log_reason` when it has one, so no draft text or rejected URL reaches INFO
+        logs."""
         reason = getattr(result, "reason", "")
-        if self.debug or log.isEnabledFor(logging.DEBUG):
+        if self.verbose_reasons or log.isEnabledFor(logging.DEBUG):
             return reason
         return getattr(result, "log_reason", "") or reason
 

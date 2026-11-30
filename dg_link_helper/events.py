@@ -33,6 +33,12 @@ REASON_CODE_RE = re.compile(r"[a-z0-9_]*")
 # talking after an eager signal, "end" = the turn is committed (on the utterance_end event).
 TURN_NONE, TURN_EAGER, TURN_RESUMED, TURN_END = "", "eager", "resumed", "end"
 TURN_STATES = (TURN_NONE, TURN_EAGER, TURN_RESUMED, TURN_END)
+# The writer's confidence word (CONFIDENCE: <High|Medium|Low> — <note>), lower case. "" = not
+# given (an older event): displays then derive the word from the numeric `confidence`.
+CONFIDENCE_LEVELS = ("high", "medium", "low")
+# Numeric `confidence` -> word, for events without `confidence_level` (the engine maps
+# high/medium/low to 0.9/0.6/0.3).
+_LEVEL_FLOORS = (("high", 0.75), ("medium", 0.45))
 
 
 class EventError(ValueError):
@@ -61,6 +67,30 @@ def _to_float(value: Any, name: str) -> float:
         return float(value)
     except (TypeError, ValueError) as exc:
         raise EventError(f"{name} must be a number, got {value!r}") from exc
+
+
+def confidence_level_for(confidence: float) -> str:
+    """The confidence word for a numeric confidence: >= 0.75 high, >= 0.45 medium, else low."""
+    for level, floor in _LEVEL_FLOORS:
+        if confidence >= floor:
+            return level
+    return "low"
+
+
+def _check_confidence_fields(event: Any) -> None:
+    """Check ``confidence_note`` (a str); an unknown ``confidence_level`` (e.g. from a newer
+    writer) becomes "" so readers fall back to the numeric ``confidence``."""
+    if event.confidence_level not in CONFIDENCE_LEVELS:
+        event.confidence_level = ""
+    if not isinstance(event.confidence_note, str):
+        raise EventError("confidence_note must be a string")
+
+
+def _drop_empty(data: dict[str, Any], *names: str) -> None:
+    """Remove additive fields still at their empty default, so older output is unchanged."""
+    for name in names:
+        if not data[name]:
+            del data[name]
 
 
 def _loads_object(json_str: str) -> dict[str, Any]:
@@ -178,6 +208,11 @@ class CardEvent:
     # True if this approved answer card was reused from the answer cache (no new writer or
     # critic call). Additive: omitted from JSON when false, so older output is unchanged.
     cached: bool = False
+    # The writer's confidence word ("high"|"medium"|"low") and its double-check note (e.g.
+    # "check PCI scope"; display-sanitized by the engine, may be ""). Additive: omitted from
+    # JSON when empty; `confidence` stays for older readers. Empty on no_answer cards.
+    confidence_level: str = ""
+    confidence_note: str = ""
     type: str = "card"
     v: int = SCHEMA_VERSION
 
@@ -201,6 +236,9 @@ class CardEvent:
             raise EventError(f"at most {MAX_LINKS} links allowed, got {len(self.links)}")
         if self.kind == CARD_NO_ANSWER and (self.say or self.links):
             raise EventError("a no_answer card must have empty say and no links")
+        _check_confidence_fields(self)
+        if self.kind == CARD_NO_ANSWER and (self.confidence_level or self.confidence_note):
+            raise EventError("a no_answer card has no confidence level or note")
         if not isinstance(self.cached, bool):
             raise EventError("cached must be a boolean")
         if self.cached and self.kind != CARD_ANSWER:
@@ -211,9 +249,12 @@ class CardEvent:
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
         data["links"] = [link.to_dict() for link in self.links]
-        if not self.cached:
-            del data["cached"]
+        _drop_empty(data, "cached", "confidence_level", "confidence_note")
         return data
+
+    def level(self) -> str:
+        """The confidence word to show: `confidence_level`, else derived from `confidence`."""
+        return self.confidence_level or confidence_level_for(self.confidence)
 
     def to_json(self) -> str:
         return json.dumps(self.to_dict())
@@ -304,6 +345,10 @@ class DebugEvent:
     # True if the card came from the answer cache (T51): no draft or critic call this time.
     # Additive: omitted from JSON when false.
     cached: bool = False
+    # The draft's confidence word and double-check note (as on CardEvent). Additive: omitted
+    # from JSON when empty.
+    confidence_level: str = ""
+    confidence_note: str = ""
     type: str = "debug"
     v: int = SCHEMA_VERSION
 
@@ -325,6 +370,7 @@ class DebugEvent:
             raise EventError("critic_passes must be a boolean or null")
         if not isinstance(self.cached, bool):
             raise EventError("cached must be a boolean")
+        _check_confidence_fields(self)
         self.critic_score = _optional_score(self.critic_score)
         if not isinstance(self.draft_links, list):
             raise EventError("draft_links must be a list")
@@ -339,8 +385,7 @@ class DebugEvent:
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
         data["draft_links"] = [link.to_dict() for link in self.draft_links]
-        if not self.cached:
-            del data["cached"]
+        _drop_empty(data, "cached", "confidence_level", "confidence_note")
         return data
 
     def to_json(self) -> str:

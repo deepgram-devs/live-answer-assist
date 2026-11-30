@@ -103,10 +103,20 @@ def _wrap_labeled(label: str, text: str, width: int, color: bool, code: str) -> 
     return lines
 
 
+def confidence_label(level: str, note: str) -> str:
+    """The confidence word plus the writer's double-check note, e.g. ``Medium · check PCI
+    scope`` (just ``High`` without a note); "" without a level. The note is display-sanitized."""
+    if not level:
+        return ""
+    note = defang_text(_clean(note)).strip()
+    return f"{level.capitalize()} · {note}" if note else level.capitalize()
+
+
 def _footer(card: CardEvent) -> str:
-    """Format confidence and latency, e.g. ``confidence 0.9 · 1.8s`` (``· cached`` when the
-    card was reused from the answer cache)."""
-    footer = f"confidence {card.confidence:g} · {card.latency_ms / 1000:.1f}s"
+    """Format confidence and latency, e.g. ``Medium · check PCI scope · 1.8s`` (``· cached``
+    when the card was reused from the answer cache)."""
+    label = confidence_label(card.level(), card.confidence_note)
+    footer = f"{label} · {card.latency_ms / 1000:.1f}s"
     return footer + (f" · {CACHED_LABEL}" if card.cached else "")
 
 
@@ -161,6 +171,9 @@ def render_debug(event: DebugEvent, *, color: bool = False, width: int = 80) -> 
             title, url = defang_text(title), defang(url)
         mark = "" if link.allowlisted else REJECTED_MARK
         lines.append(f"  • {title} — {url}{mark}")
+    confidence = confidence_label(event.confidence_level, event.confidence_note)
+    if confidence:
+        lines += _wrap_labeled("Confidence: ", confidence, width, False, "")
     lines.append(_score_line(event))
     if event.cached:
         lines.append(CACHED_DEBUG_LINE)

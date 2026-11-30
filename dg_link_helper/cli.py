@@ -14,6 +14,7 @@ import importlib.util
 import json
 import logging
 import os
+import subprocess
 import sys
 import time
 import traceback
@@ -135,6 +136,7 @@ from dg_link_helper.profiles import (  # noqa: E402
     load_profile,
 )
 from dg_link_helper.redirect_log import LogContext, RedirectLog, docs_cache_date  # noqa: E402
+from dg_link_helper.session_log import SessionLog  # noqa: E402
 from dg_link_helper.answer_store import FileAnswerCache, store_path  # noqa: E402
 
 PROG = "dg-link-helper"
@@ -145,6 +147,9 @@ KEY_VARS = ("DEEPGRAM_API_KEY", "ANTHROPIC_API_KEY")
 WINDOW_PREFS = Path(".cache") / "window.json"
 # Redirect log (questions with no approved answer), one JSONL file per local day.
 REDIRECTS_DIR = Path(".cache") / "redirects"
+# Session log (--session-log, opt-in): one JSONL file per run with the whole call.
+SESSIONS_DIR = Path(".cache") / "sessions"
+DEFAULT_SESSION_LOG = False
 # Semantic search: embedding model files (downloaded once) and per-package chunk vectors.
 MODELS_DIR = Path(".cache") / "models"
 EMBEDDINGS_DIR = Path(".cache") / "embeddings"
@@ -307,6 +312,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--debug", action="store_true",
                         help="testing only: also show each draft card (not approved) with its "
                              "critic score, threshold and outcome")
+    parser.add_argument("--session-log", action=argparse.BooleanOptionalAction, default=None,
+                        help="write this call to ./.cache/sessions/<UTC time>.jsonl (transcript, "
+                             "cards, drafts and critic results; local only, kept 30 days; "
+                             "review with scripts/session_report.py); default: profile setting "
+                             f"session_log, else {'on' if DEFAULT_SESSION_LOG else 'off'}")
     parser.add_argument("--no-redirect-log", dest="redirect_log", action="store_false",
                         help="don't log unanswered questions to ./.cache/redirects/ (local, "
                              "kept 30 days; see README, Reviewing redirects)")
@@ -407,6 +417,8 @@ def apply_profile(
         args.quote_check = settings.get("quote_check", DEFAULT_QUOTE_CHECK)
     if getattr(args, "answer_cache", None) is None:
         args.answer_cache = settings.get("answer_cache", DEFAULT_ANSWER_CACHE)
+    if getattr(args, "session_log", None) is None:
+        args.session_log = settings.get("session_log", DEFAULT_SESSION_LOG)
     args.keyterms = list(settings.get("keyterms", ()))
     args.routing = profile.routing  # team list for no_answer cards (engine gets it as an arg)
     args.writer_model = _env_model(
@@ -661,6 +673,81 @@ def make_redirect_log(
     status(f"unanswered questions are logged locally to {REDIRECTS_DIR}/ (kept "
            f"{redirects.keep_days} days; --no-redirect-log to turn off)")
     return redirects
+
+
+def git_commit(repo: Path | None = None) -> str:
+    """The repo's short HEAD commit, or "" if git isn't available (never raises)."""
+    repo = repo or Path(__file__).resolve().parent.parent
+    try:
+        done = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=repo,
+                              capture_output=True, text=True, timeout=2, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def session_header(args: argparse.Namespace, commit: str = "") -> dict[str, Any]:
+    """The session log's first record: settings only (never keys, env values or the brief)."""
+    package = getattr(args, "knowledge_package", None)
+    return {
+        "package": package.name if package is not None else "",
+        "package_version": package.version if package is not None else "",
+        "mode": "replay" if args.replay is not None else "live",
+        "ui": getattr(args, "ui", "terminal"),
+        "debug": bool(args.debug),
+        "writer_model": args.writer_model,
+        "critic_model": args.critic_model,
+        "writer_effort": args.writer_effort,
+        "critic_effort": args.critic_effort,
+        "min_score": args.min_score,
+        "stt": getattr(args, "stt", DEFAULT_STT),
+        "stt_model": getattr(args, "model", ""),
+        "retrieval": {
+            "semantic": bool(getattr(args, "semantic", False)),
+            "quote_check": bool(getattr(args, "quote_check", False)),
+            "answer_cache": bool(getattr(args, "answer_cache", False)),
+            "notes": args.notes_dir is not None,
+            "speculative": bool(getattr(args, "speculative", False)),
+        },
+        "git_commit": commit,
+    }
+
+
+async def make_session_log(
+    args: argparse.Namespace, keys: Mapping[str, str], status: Callable[[str], None]
+) -> SessionLog | None:
+    """The session log for this run (None unless --session-log / profile session_log); prunes
+    files older than 30 days and writes the header now. A write failure is one status line.
+    The git lookup runs in a thread, before the call starts."""
+    if not getattr(args, "session_log", False):
+        return None
+    commit = await asyncio.to_thread(git_commit)
+    session = SessionLog(SESSIONS_DIR, secrets=keys.values(), warn=status)
+    session.start(session_header(args, commit))
+    if not session.enabled:
+        return None
+    status(f"session log on: {session.path} (local only; stores what both sides say; kept "
+           f"{session.keep_days} days)")
+    return session
+
+
+class SessionStatusTee:
+    """Wraps a display so every status line also goes to the session log (other calls pass
+    through unchanged)."""
+
+    def __init__(self, display: Display, session: SessionLog) -> None:
+        self._display = display
+        self._session = session
+
+    def show(self, event: CardEvent | DebugEvent) -> None:
+        self._display.show(event)
+
+    def status(self, msg: str, state: str = "info") -> None:
+        self._session.status(msg, state)
+        self._display.status(msg, state)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._display, name)
 
 
 def allowlist_hash(allowlist: Allowlist) -> str:
@@ -1130,8 +1217,13 @@ def build_pipeline(
     prompts: Prompts,
     retriever: Retriever,
     allowlist: Allowlist,
+    debug: bool | None = None,
 ) -> CardPipeline:
-    """The card pipeline exactly as a call uses it (models, routing, threshold, guards)."""
+    """The card pipeline exactly as a call uses it (models, routing, threshold, guards).
+
+    `debug` (default: args.debug) makes the pipeline build DebugEvents. Full drop reasons in
+    the logs follow args.debug only (never the session log), so `-v` shows reason codes.
+    """
     return CardPipeline(
         llm,
         knowledge_text=toc,
@@ -1145,7 +1237,8 @@ def build_pipeline(
         cache_ttl=args.cache_ttl,
         routing=args.routing,
         min_score=args.min_score,
-        debug=args.debug,
+        debug=args.debug if debug is None else debug,
+        verbose_reasons=bool(args.debug),
         quote_check=bool(getattr(args, "quote_check", False)),
         answer_cache=getattr(args, "answer_cache_store", None),
     )
@@ -1160,7 +1253,51 @@ async def run(
     """Start up (sources, docs index, prompts) and stream capture -> engine -> display.
 
     `on_transcript`, if given, also receives each finished utterance (the core never sees it).
+    With --session-log, status lines, transcript turns, cards and DebugEvents also go to the
+    session log (see `_run`).
     """
+    session = await make_session_log(args, keys, display.status)
+    if session is None:
+        await _run(args, keys, display, on_transcript)
+        return
+    try:
+        await _run(args, keys, SessionStatusTee(display, session), on_transcript, session)
+    except Exception as exc:  # the details go to stderr; the log gets the type only
+        session.status(f"error: {type(exc).__name__}", "error")
+        raise
+    finally:
+        session.close()
+
+
+def _transcript_sink(
+    on_transcript: Callable[[TranscriptEvent], None] | None, session: SessionLog | None
+) -> Callable[[TranscriptEvent], None] | None:
+    """One sink for finished utterances: the display's transcript pane and/or the session log."""
+    if session is None:
+        return on_transcript
+
+    def sink(event: TranscriptEvent) -> None:
+        session.observe(event)
+        if on_transcript is not None:
+            on_transcript(event)
+
+    return sink
+
+
+async def _run(
+    args: argparse.Namespace,
+    keys: Mapping[str, str],
+    display: Display,
+    on_transcript: Callable[[TranscriptEvent], None] | None = None,
+    session: SessionLog | None = None,
+) -> None:
+    """`run` without the session log setup.
+
+    With a `session` log the engine always builds DebugEvents (the log records drafts and
+    critic results), but only --debug shows them: without it they go to the log and nowhere
+    else (not to the display, not to the redirect log, which keeps its non-debug records).
+    """
+    engine_debug = bool(args.debug or session is not None)
     sources = load_sources(args.sources)
     if not sources:
         raise SourcesError(f"no customer_safe=yes sources in {args.sources}")
@@ -1177,6 +1314,12 @@ async def run(
     pending_swaps: set[asyncio.Task[Any]] = set()
     try:
         index = await load_index(args, sources, display.status)
+        if session is not None:
+            session.knowledge(
+                faq_version=getattr(args, "faq_version", ""),
+                docs_cache_date=docs_cache_date(
+                    Path(args.cache_dir) / f"docs-{DOCS_CACHE_VERSION}"),
+            )
         redirects = make_redirect_log(args, display.status)
         args.answer_cache_store = make_answer_cache(args, display.status, allowlist)
         semantic = make_semantic(args, display.status)
@@ -1194,12 +1337,14 @@ async def run(
         )
         llm = AnthropicLlm(keys["ANTHROPIC_API_KEY"])
         pipeline = build_pipeline(
-            args, llm, toc=toc, prompts=prompts, retriever=retriever, allowlist=allowlist
+            args, llm, toc=toc, prompts=prompts, retriever=retriever, allowlist=allowlist,
+            debug=engine_debug,
         )
         if not args.no_warmup:
             await _warm_up(pipeline, display)
         brief = getattr(args, "brief_notes", "")
-        core = Core(pipeline, observer=search.observe, debug=args.debug,
+        core = Core(pipeline, observer=search.observe, debug=engine_debug,
+                    verbose_reasons=bool(args.debug),
                     context=CallContext(brief=brief) if brief else None,
                     **stt_core_options(getattr(args, "stt", DEFAULT_STT),
                                        getattr(args, "speculative", False)))
@@ -1223,11 +1368,16 @@ async def run(
         )
         refresh_task = start_docs_refresh(args, sources, index, swap, display.status)
         async with contextlib.aclosing(stt.stream(capture.chunks())) as transcripts:
-            if on_transcript is not None:
-                transcripts = tee_finals(transcripts, on_transcript)
+            sink = _transcript_sink(on_transcript, session)
+            if sink is not None:
+                transcripts = tee_finals(transcripts, sink)
             async with contextlib.aclosing(transcripts), \
                     contextlib.aclosing(core.run(transcripts)) as cards:
                 async for event in cards:
+                    if session is not None:
+                        session.observe(event)  # never raises
+                    if isinstance(event, DebugEvent) and not args.debug:
+                        continue  # built only for the session log: never displayed
                     display.show(event)  # a card, or a DebugEvent with --debug
                     if redirects is not None:
                         redirects.observe(event)  # never raises

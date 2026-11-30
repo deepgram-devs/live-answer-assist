@@ -244,6 +244,10 @@ dg-link-helper --replay call.wav | --live | --list-devices | --list-profiles | -
                            answer_cache, else on; see Answer cache)
   --no-redirect-log        don't log unanswered questions to ./.cache/redirects/ (see
                            Reviewing redirects)
+  --session-log/--no-session-log
+                           write the whole call (transcript, cards, drafts, critic results)
+                           to ./.cache/sessions/<UTC time>.jsonl (default: profile
+                           session_log, else off; see Session log)
   -v/--verbose             log per-card timings and pipeline decisions
   -vv                      also log raw writer/critic output (DEBUG)
 ```
@@ -499,6 +503,45 @@ FAQ sync) or ask the docs team for a page. Never add question-specific synonyms,
 prompt examples for a logged question, and judge every change on the scorecard's held-out and
 outside sets.
 
+### Session log (`--session-log`)
+
+For reviewing a test call afterwards: what was said, which cards appeared, and why the others
+didn't. **Off by default.**
+
+```sh
+.venv/bin/dg-link-helper --replay call.wav --session-log
+.venv/bin/python scripts/session_report.py            # the newest session
+.venv/bin/python scripts/session_report.py .cache/sessions/20261129T103000Z.jsonl
+```
+
+**What's stored.** One file per run, `.cache/sessions/<UTC start time>.jsonl`, one JSON line per
+event, each with a `ts` (UTC): a header with the run's settings (package and version, models,
+min score, retrieval settings, speech-to-text engine, git commit; never API keys, environment
+values or the pre-call brief) and the FAQ version and docs cache date; every finished utterance
+of both speakers (no interim results); every card, answer and redirect; for every customer
+utterance the writer handled, the draft (SAY, links with an `allowlisted` flag, team, confidence
+and note), the critic score, threshold, failed checks, guard reasons, outcome, reason and
+timings; and status and error lines. Cards, drafts, transcript lines and status lines are the
+events' own JSON (see Event interfaces), so they can be read back with `parse_event`.
+
+**Drafts without `--debug`.** The session log needs the drafts, so with `--session-log` the
+engine builds debug events even without `--debug`, but they only go to the log file: the
+terminal, window and browser page never show the debug panel unless you also pass `--debug`, and
+the redirect log records the same things as without the session log.
+
+**Privacy.** The file holds what the customer said (and you), plus drafts that were never
+approved. It stays on your Mac: `.cache/` is gitignored, the folder is created `0700` and each
+file `0600`, and session files older than 30 days are deleted at startup. Turn it on only for
+calls where storing the conversation locally is OK. A status line at startup names the file. If
+a write fails, you see one status line and logging stops for that run; the call is not affected.
+
+**Report.** `scripts/session_report.py [FILE]` (no file, or `-l`: the newest session) prints a
+timeline: elapsed time, You /
+Customer lines, and for each card or draft the outcome and reason, the draft, `score N /
+threshold M`, failed checks and guard reasons, confidence and note, and latency. Draft links
+that weren't allowlisted are marked REJECTED and printed non-clickable. `-a` also lists the
+status lines (errors are always listed); `-h` for the rest.
+
 ### Debug mode (`--debug`)
 
 **For testing only: it shows drafts that were NOT approved.** Don't use it on a customer call.
@@ -511,7 +554,7 @@ For every customer utterance the writer handles, a "DEBUG — draft, not approve
 question, the drafted answer, its links as plain text (never clickable; links not on the allowlist
 are marked REJECTED), the critic's `score N / threshold M`, failed checks, guard reasons and the
 outcome (card, no_answer with its team, no_card or error). Without `--debug` no draft text ever
-leaves the engine.
+leaves the engine, except into the local session log when you turn that on (see Session log).
 
 `--min-score N` (1-10, default 8) sets the critic score a card needs. Precedence: `--min-score` >
 env `MIN_CRITIC_SCORE` > profile `[settings] min_score` > 8. A card is shown only if every critic
@@ -543,6 +586,7 @@ min_score = 8             # critic score threshold, 1-10
 stt = "nova"              # speech-to-text engine: nova | flux (optional)
 speculative = false       # experimental: start cards on Flux's early end-of-turn (needs flux)
 flux_eager_eot_threshold = 0.5   # Flux early end-of-turn confidence, 0.3-0.9 (needs flux)
+session_log = false       # local JSONL log of each call (see Session log); default off
 
 [routing]                 # teams for "No approved answer — ask: <team>" cards
 default = "Product / Engineering"
@@ -940,11 +984,13 @@ ANSWER: Use multichannel when each speaker has their own channel; otherwise turn
         on diarization.
 • Speaker Diarization — https://developers.deepgram.com/docs/diarization
 • Multichannel vs Diarization — https://developers.deepgram.com/docs/multichannel-vs-diarization
-confidence 0.9 · 1.8s
+High · 1.8s
 ```
 
 A request for docs gets a link-only card: just the link(s), no ANSWER line. The footer shows
-the critic's confidence and the latency from the end of the customer's utterance to the card.
+the writer's confidence (High, Medium or Low) with its note on what to double-check when there
+is one (`Medium · check PCI scope · 2.1s`), and the latency from the end of the customer's
+utterance to the card.
 A question with no approved answer gets a redirect card (`No approved answer — ask: <team>`)
 instead; see No approved answer above.
 
@@ -1154,7 +1200,11 @@ Every event is a dataclass with `to_json()` / `from_json()` and a schema version
 ```
 
 `CardEvent.cached` is `true` on an answer card reused from the answer cache (omitted when
-false). `CardEvent.kind` is `"answer"` (default) or `"no_answer"`; `CardEvent.ask` is the team to ask
+false). `CardEvent.confidence_level` (`"high"`, `"medium"` or `"low"`) and
+`CardEvent.confidence_note` (the writer's double-check note, display-sanitized, URLs as `[link]`)
+are set on answer cards and omitted when empty (never on `no_answer` cards); `confidence` keeps
+its number for older readers, and a reader without `confidence_level` maps it to a word (>= 0.75
+high, >= 0.45 medium, else low). `CardEvent.kind` is `"answer"` (default) or `"no_answer"`; `CardEvent.ask` is the team to ask
 (set on `no_answer` cards, which always have `say=""` and `links=[]`). `CardEvent.reason` is a
 short code saying why a `no_answer` card has no approved answer (`not_covered`, `checks_failed`,
 `critic_rejected`, `critic_error`, `critic_truncated`, `critic_stop`, `timeout`, `error`, or
@@ -1172,10 +1222,11 @@ committed turn, on the `utterance_end` event). Eager and resumed events are neve
  "kind": "no_answer", "ask": "Product / Engineering", "reason": "not_covered"}
 ```
 
-- `DebugEvent` (`type="debug"`, only with `--debug`): `id`, `question`, `utterance`, `draft_say`,
-  `draft_links` (each with `allowlisted`), `ask`, `critic_score`, `threshold`, `critic_passes`,
-  `failed_checks`, `guard_reasons`, `outcome` (`card`, `no_answer`, `no_card`, `error`), `reason`,
-  `timings`, and `cached` (`true` when the card came from the answer cache; omitted when false).
+- `DebugEvent` (`type="debug"`, only with `--debug` or `--session-log`): `id`, `question`,
+  `utterance`, `draft_say`, `draft_links` (each with `allowlisted`), `ask`, `critic_score`,
+  `threshold`, `critic_passes`, `failed_checks`, `guard_reasons`, `outcome` (`card`, `no_answer`,
+  `no_card`, `error`), `reason`, `timings`, `confidence_level` and `confidence_note` (omitted when
+  empty), and `cached` (`true` when the card came from the answer cache; omitted when false).
 - `StatusEvent` (`type="status"`): `message` and `state` (`info`, `listening`, `stopping`,
   `stopped`, `error`), for the window's status line.
 

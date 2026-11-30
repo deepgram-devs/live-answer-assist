@@ -42,9 +42,10 @@ LIST_SETTINGS = frozenset({"keyterms"})
 # semantic: hybrid BM25 + embedding search, needs the `semantic` extra; speculative: start the
 # card on Flux's early end-of-turn signal, needs stt flux; quote_check: answer cards must quote
 # the retrieved docs text that supports them; answer_cache: reuse approved answer cards for the
-# same self-contained question with the same inputs).
+# same self-contained question with the same inputs; session_log: write a local JSONL log of
+# the whole call, see dg_link_helper.session_log).
 BOOL_SETTINGS = frozenset(
-    {"auto_refresh", "semantic", "speculative", "quote_check", "answer_cache"}
+    {"auto_refresh", "semantic", "speculative", "quote_check", "answer_cache", "session_log"}
 )
 # Numbers within a fixed range (flux_eager_eot_threshold: Flux's EagerEndOfTurn confidence,
 # range from the SDK docs; used only with stt flux).

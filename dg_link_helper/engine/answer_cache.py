@@ -69,7 +69,9 @@ COMPARISON_ENDS = (("too",), ("either",), ("as", "well"), ("instead",))
 FILLERS = frozenset({"um", "uh", "erm", "hmm", "so", "okay", "ok", "well", "yeah", "right",
                      "oh", "hey"})
 _WORD_RE = re.compile(r"[a-z0-9]+(?:'[a-z]+)?")
-CARD_FIELDS = ("question", "say", "links", "confidence", "ask")
+# confidence_level/confidence_note (T61) are absent from older entries (their defaults apply).
+CARD_FIELDS = ("question", "say", "links", "confidence", "ask", "confidence_level",
+               "confidence_note")
 
 
 class AnswerCache(Protocol):

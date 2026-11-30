@@ -302,7 +302,7 @@ def test_replay_end_to_end_prints_one_card(fakes, capsys):
     assert out.count("ANSWER:") == 1
     assert f"Q: {QUESTION}" in out
     assert f"• Speaker Diarization — {DIAR}" in out
-    assert "confidence 0.9" in out
+    assert "High · " in out
     assert re.search(r"loading \d+ approved sources…", out)
     assert "knowledge ready in 0.0s (" in out
     assert "cached, 0 fetched, 0 failed, 0 link-only; 1 docs chunks)" in out

@@ -52,7 +52,7 @@ from dg_link_helper.engine.answer_cache import (
 )
 from dg_link_helper.engine.brief import clean_brief
 from dg_link_helper.engine.docs_index import Chunk, estimate_tokens, retrieval_context
-from dg_link_helper.engine.guards import is_deflection, reason_code
+from dg_link_helper.engine.guards import check_commitments, is_deflection, reason_code
 from dg_link_helper.engine.llm import (
     AUTO_THINKING,
     LlmClient,
@@ -144,6 +144,8 @@ DEFAULT_AUDIENCE = "appeng"
 DEFAULT_MIN_SCORE = 8
 CONFIDENCE_LEVELS = {"high": 0.9, "medium": 0.6, "low": 0.3}
 DEFAULT_CONFIDENCE = CONFIDENCE_LEVELS["low"]
+# The writer's double-check note on a card ("check PCI scope") is cut to this many characters.
+CONFIDENCE_NOTE_MAX_CHARS = 120
 # Every one of these critic checks must be present and true for a card to pass, whatever the
 # score threshold (so no_commitments and grounded are always required).
 CRITIC_CHECKS = (
@@ -311,6 +313,8 @@ class DraftCard:
     links: list[Link] = field(default_factory=list)
     confidence: float = DEFAULT_CONFIDENCE
     confidence_note: str = ""
+    # The parsed level word ("high"|"medium"|"low"); "" if not parsed (see `confidence_level`).
+    confidence_word: str = ""
     ask: str = ""  # raw ASK line; only ever used through Routing.resolve
     quote: str = ""  # raw QUOTE line; checked against the retrieved block, never shown on a card
 
@@ -376,6 +380,8 @@ class _Trace:
     # covered), the writer did not judge it a question, so debug reports "no_card", not "error".
     no_question: bool = False
     cached: bool = False  # the card came from the answer cache (no writer or critic call)
+    confidence_level: str = ""
+    confidence_note: str = ""
 
 
 @dataclass
@@ -478,12 +484,30 @@ def _parse_link(line: str) -> Link | None:
     return Link(title=title or url, url=url)
 
 
-def _parse_confidence(value: str) -> tuple[float, str]:
-    """'High — check X' -> (0.9, 'check X'); unknown level -> low confidence."""
+def _split_confidence(value: str) -> tuple[str, str]:
+    """'High — check X' -> ('high', 'check X'); an unknown level -> 'low'."""
     parts = re.split(r"\s+[—–-]\s+|\s*[—–]\s*", value.strip(), maxsplit=1)
     level = parts[0].strip(" *.:").lower()
     note = parts[1].strip() if len(parts) > 1 else ""
-    return CONFIDENCE_LEVELS.get(level, DEFAULT_CONFIDENCE), note
+    return (level if level in CONFIDENCE_LEVELS else "low"), note
+
+
+def confidence_level(confidence: float) -> str:
+    """The confidence word for a confidence value (nearest level; for a DraftCard built
+    without parsing). Parsed drafts use `DraftCard.confidence_level` instead."""
+    return min(CONFIDENCE_LEVELS, key=lambda k: abs(CONFIDENCE_LEVELS[k] - confidence))
+
+
+def card_note(note: str) -> str:
+    """The writer's double-check note as shown to the rep: display-sanitized with URL-like
+    tokens as [link], "" for "none"-like values, cut to CONFIDENCE_NOTE_MAX_CHARS. A note that
+    reads as a pricing/roadmap/SLA promise is dropped ("") rather than shown."""
+    note = redact_urls(note)
+    if note.lower().strip(" .") in _EMPTY_VALUES or check_commitments(note):
+        return ""
+    if len(note) > CONFIDENCE_NOTE_MAX_CHARS:
+        note = note[: CONFIDENCE_NOTE_MAX_CHARS - 1].rstrip() + "…"
+    return note
 
 
 def _cut_inline(
@@ -617,9 +641,10 @@ def parse_card(text: str, *, quote: bool = False) -> DraftCard | None:
     links = [link for line in sections.get("LINKS", []) if (link := _parse_link(line))]
     if not question and not say and not links:
         raise CardParseError("writer output has no QUESTION, SAY THIS or LINKS")
-    confidence, note = DEFAULT_CONFIDENCE, ""
+    confidence, note, word = DEFAULT_CONFIDENCE, "", "low"
     if sections.get("CONFIDENCE"):
-        confidence, note = _parse_confidence(" ".join(sections["CONFIDENCE"]))
+        word, note = _split_confidence(" ".join(sections["CONFIDENCE"]))
+        confidence = CONFIDENCE_LEVELS[word]
     return DraftCard(
         question=question,
         say=say,
@@ -627,6 +652,7 @@ def parse_card(text: str, *, quote: bool = False) -> DraftCard | None:
         links=links,
         confidence=confidence,
         confidence_note=note,
+        confidence_word=word,
         ask=_ask_value(sections),
         quote=_quote_value(sections),
     )
@@ -1008,6 +1034,7 @@ class CardPipeline:
         critic_effort: str | None = DEFAULT_EFFORT,
         min_score: int = DEFAULT_MIN_SCORE,
         debug: bool = False,
+        verbose_reasons: bool | None = None,
         routing: Routing | None = None,
         clock: Callable[[], float] = time.monotonic,
         deadline_s: float | None = 8.0,
@@ -1060,6 +1087,9 @@ class CardPipeline:
         self.min_score = min_score
         # Only with debug on does a run build a DebugEvent (draft text never leaves otherwise).
         self.debug = debug
+        # Full drop reasons (may quote draft text or URLs) in INFO logs; default: as `debug`.
+        # Separate so a caller can build DebugEvents (e.g. for a local log) without them.
+        self.verbose_reasons = debug if verbose_reasons is None else verbose_reasons
         self._clock = clock
         self.deadline_s = deadline_s
         # Approved-card reuse (T51); None = off. Storage belongs to the caller.
@@ -1128,8 +1158,9 @@ class CardPipeline:
         return result
 
     def _loggable(self, result: PipelineResult) -> str:
-        """The drop reason to log: full detail only with debug on or DEBUG logging (-vv)."""
-        if self.debug or log.isEnabledFor(logging.DEBUG):
+        """The drop reason to log: full detail only with `verbose_reasons` (default: debug) or
+        DEBUG logging (-vv)."""
+        if self.verbose_reasons or log.isEnabledFor(logging.DEBUG):
             return result.reason
         return result.log_reason or result.reason
 
@@ -1156,6 +1187,8 @@ class CardPipeline:
             guard_reasons=list(trace.guard_reasons),
             quote=trace.quote,
             cached=trace.cached,
+            confidence_level=trace.confidence_level,
+            confidence_note=trace.confidence_note,
             outcome=outcome,
             reason=sanitize_text(result.reason),
             timings=dict(result.timings),
@@ -1293,6 +1326,8 @@ class CardPipeline:
         trace.question, trace.draft_say, trace.ask = question, draft.say, ask
         trace.quote = sanitize_text(draft.quote)
         trace.draft_links = _draft_links(draft.links, ())
+        trace.confidence_level = draft.confidence_word or confidence_level(draft.confidence)
+        trace.confidence_note = card_note(draft.confidence_note)
         # From here on the writer judged this a real question or request: any drop below
         # shows this redirect instead. Built only from the redacted question and a listed team.
         # No QUESTION (or "QUESTION: none") means no real question: a drop shows nothing, so
@@ -1349,6 +1384,8 @@ class CardPipeline:
             latency_ms=0.0,  # the core sets the real utterance-end -> card latency
             utterance=utterance,
             ask=ask,
+            confidence_level=trace.confidence_level,
+            confidence_note=trace.confidence_note,
         )
         result.reason = "card"
         if cache_key is not None and not is_speculative():  # a speculative turn may change
@@ -1387,6 +1424,7 @@ class CardPipeline:
         result.card, result.reason = card, "card"
         trace.question, trace.draft_say, trace.ask = card.question, card.say, card.ask
         trace.draft_links = _draft_links(card.links, card.links)
+        trace.confidence_level, trace.confidence_note = card.confidence_level, card.confidence_note
         trace.cached = True
         log.info("answer cache: hit (no writer or critic call)")
         return True
@@ -1410,6 +1448,8 @@ class CardPipeline:
             card.links = [Link(title=sanitize_text(link.title) or link.url, url=link.url)
                           for link in card.links]
             card.ask = self.routing.resolve(card.ask)
+            card.confidence_note = card_note(card.confidence_note)
+            card.confidence_level = card.level()  # entries stored before T61 have none
         except Exception as exc:  # a broken cache never breaks a card: run the pipeline
             log.warning("answer cache: unusable entry (%s)", type(exc).__name__)
             return None
@@ -1431,7 +1471,8 @@ class CardPipeline:
         data = card.to_dict()
         try:
             self.answer_cache.put(  # type: ignore[union-attr]
-                self._cache_scope, key, {name: data[name] for name in CARD_FIELDS}
+                self._cache_scope, key,
+                {name: data[name] for name in CARD_FIELDS if name in data},
             )
         except Exception as exc:  # storage trouble never affects the card
             log.warning("answer cache: could not store (%s)", type(exc).__name__)

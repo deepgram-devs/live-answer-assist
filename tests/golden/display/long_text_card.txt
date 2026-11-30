@@ -10,4 +10,4 @@ ANSWER: Because agent and customer are already on separate stereo channels, send
 • Multichannel vs Diarization — https://developers.deepgram.com/docs/multichannel-vs-diarization
 • Speaker Diarization — https://developers.deepgram.com/docs/diarization
 • Speaker Diarization again — https://developers.deepgram.com/docs/diarization
-confidence 0.72 · 3.0s
+Medium · 3.0s

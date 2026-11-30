@@ -53,6 +53,14 @@ def _redirect_log_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) -> P
 
 
 @pytest.fixture(autouse=True)
+def _session_log_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) -> Path:
+    """Every test's session log (--session-log) goes to a fresh temp folder, never .cache/."""
+    folder = tmp_path_factory.mktemp("sessions") / "sessions"
+    monkeypatch.setattr(cli, "SESSIONS_DIR", folder)
+    return folder
+
+
+@pytest.fixture(autouse=True)
 def _answer_cache_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) -> Path:
     """Every test's answer cache goes to a fresh temp folder, never the repo's .cache/."""
     folder = tmp_path_factory.mktemp("answers") / "answers"

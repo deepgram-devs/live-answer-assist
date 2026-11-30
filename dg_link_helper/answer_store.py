@@ -1,7 +1,8 @@
 """On-disk answer cache (T51): approved answer cards kept per package in `.cache/answers/`.
 
 One JSON file per package, `<dir>/<package>.json`: `{"version", "scope", "entries"}`, where each
-entry is `{"stored_at": <epoch s>, "card": {question, say, links, confidence, ask}}` under a
+entry is `{"stored_at": <epoch s>, "card": {question, say, links, confidence, ask,
+confidence_level, confidence_note}}` under a
 sha256 key (no raw utterance, no draft text of rejected cards, no keys). Mode 0600 in a 0700
 folder, written atomically after every change. An unreadable, corrupt or other-version file is
 ignored (the cache starts empty and the file is replaced on the next store). A write failure

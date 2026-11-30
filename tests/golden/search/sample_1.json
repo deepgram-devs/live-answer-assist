@@ -39,6 +39,7 @@
       "kind": "answer",
       "ask": "Product / Engineering",
       "reason": "",
+      "confidence_level": "high",
       "type": "card",
       "v": 1
     }

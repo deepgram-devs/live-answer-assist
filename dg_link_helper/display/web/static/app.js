@@ -67,6 +67,21 @@
     try { return new URL(url).host; } catch (e) { return ""; }
   }
 
+  // Mirrors events.py confidence_level_for(): older events have no confidence_level.
+  function confidenceLevel(card) {
+    const level = clean(card.confidence_level);
+    if (["high", "medium", "low"].includes(level)) return level;
+    const value = Number(card.confidence);
+    return value >= 0.75 ? "high" : (value >= 0.45 ? "medium" : "low");
+  }
+
+  // "Medium · check PCI scope" (just "High" without a note). Callers defang it (plain text).
+  function confidenceLabel(level, note) {
+    const word = level.charAt(0).toUpperCase() + level.slice(1);
+    const text = clean(note).trim();
+    return text ? word + " · " + text : word;
+  }
+
   function seconds(ms) {
     return (Number(ms) / 1000).toFixed(1) + "s";
   }
@@ -143,7 +158,8 @@
         links.append(button);
       });
       if (links.childElementCount) box.append(links);
-      meta.append(el("span", null, "confidence " + Number(card.confidence)));
+      meta.append(el("span", "confidence",
+        defangText(confidenceLabel(confidenceLevel(card), card.confidence_note))));
     }
     meta.append(el("span", null, seconds(card.latency_ms)));
     // Reused from the answer cache (no new writer or critic call): a calm label, not a badge.
@@ -184,6 +200,10 @@
         list.append(li);
       });
       box.append(list);
+    }
+    if (["high", "medium", "low"].includes(event.confidence_level)) {
+      box.append(debugLine("Confidence",
+        confidenceLabel(event.confidence_level, event.confidence_note)));
     }
     const score = event.critic_score == null ? "—" : String(event.critic_score);
     const passes = event.critic_passes == null ? "—" : (event.critic_passes ? "yes" : "no");

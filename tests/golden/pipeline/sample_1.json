@@ -2,6 +2,7 @@
   "card": {
     "ask": "Product / Engineering",
     "confidence": 0.9,
+    "confidence_level": "high",
     "kind": "answer",
     "latency_ms": 0.0,
     "links": [

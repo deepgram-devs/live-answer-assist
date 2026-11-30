@@ -144,7 +144,8 @@ def test_miss_stores_then_hit_skips_llm_calls() -> None:
     assert first.card is not None and not first.card.cached
     assert len(first_llm.calls) == 2 and len(cache.puts) == 1
     stored = cache.puts[0]
-    assert set(stored) == {"question", "say", "links", "confidence", "ask"}  # no utterance
+    # no utterance; T61 adds the confidence word (the note is omitted when empty)
+    assert set(stored) == {"question", "say", "links", "confidence", "ask", "confidence_level"}
 
     llm = _llm()
     pipeline = _pipeline(llm, cache)
@@ -816,7 +817,7 @@ def _cached_card(cached: bool) -> CardEvent:
 
 def test_terminal_card_shows_cached_label_only_when_cached() -> None:
     from dg_link_helper.display.terminal import render_card
-    assert render_card(_cached_card(True)).splitlines()[-1] == "confidence 0.9 · 0.1s · cached"
+    assert render_card(_cached_card(True)).splitlines()[-1] == "High · 0.1s · cached"
     assert "cached" not in render_card(_cached_card(False))
 
 

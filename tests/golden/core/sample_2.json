@@ -10,6 +10,8 @@
       "kind": "answer",
       "ask": "Product / Engineering",
       "reason": "",
+      "confidence_level": "medium",
+      "confidence_note": "pricing goes through the account team",
       "type": "card",
       "v": 1
     }
