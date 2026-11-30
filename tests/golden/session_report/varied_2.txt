@@ -1,0 +1,14 @@
+20261120T120014Z.jsonl
+Session started 2026-11-20T12:00:21.000Z · replay · ui window · debug on
+package appeng 1.2 · writer w · critic c · min score 8 · stt deepgram (nova-3)
+semantic on · quote check off · answer cache off · notes off · git abc
+FAQ 2026-11-01 · docs cache 2026-11-02
+
+[00:14] CARD answer · Q: docs?
+          Link: A — javascript:alert(1)
+          Link: B — https://developers.deepgram.com/docs/diarization
+          cached (reused approved card)
+          Confidence: High · see hxxp[:]//x
+          Latency: 0.0s
+[--:--] Customer  nul
+(2 unreadable line(s) skipped)

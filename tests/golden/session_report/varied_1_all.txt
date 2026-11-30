@@ -1,0 +1,9 @@
+20261120T110014Z.jsonl
+Session started 2026-11-20T11:00:21.000Z · live · ui  · debug off
+package -  · writer  · critic  · min score  · stt  ()
+semantic off · quote check off · answer cache off · notes off · git -
+FAQ 2026-11-01 · docs cache 2026-11-02
+
+[00:14] Customer  hi
+[00:21] status    x
+(1 unreadable line(s) skipped)

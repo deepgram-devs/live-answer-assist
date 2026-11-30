@@ -681,6 +681,37 @@ threshold M`, failed checks and guard reasons, confidence and note, and latency.
 that weren't allowlisted are marked REJECTED and printed non-clickable. `-a` also lists the
 status lines (errors are always listed); `-h` for the rest.
 
+### Recent sessions (Home view)
+
+With `--ui window` or `--ui browser`, the gear (Home view) has a **Recent sessions** section: your
+session log files, newest first, each with its local start time, duration, number of cards,
+redirects and customer turns, and package. Click one to read its timeline in the window: You /
+Customer lines, each card with its outcome and reason, links, `score N / threshold M`, failed
+checks, confidence and note, and latency. Info status lines are behind **Show status lines**;
+errors are always shown. The page and `scripts/session_report.py` use the same code
+(`dg_link_helper/session_view.py`), so they show the same things.
+
+- **Drafts are hidden by default.** The log holds drafts the critic or the guards did NOT
+  approve. They stay in Python until you tick **Show drafts (not approved)** for the session you
+  are reading (it resets for every session you open). They then appear in a panel labelled
+  "DRAFT — not approved", as plain text: never links, and URLs that weren't allowlisted are
+  defanged (`hxxps://a[.]b`) and marked REJECTED, as in the report. This is your own local log,
+  so showing them on request is OK; never read a draft to a customer.
+- **Links.** A logged card's link is a button only if it is on the allowlist the next Start
+  would use (`sources.csv` + your added URLs), checked in Python each time you open the session
+  and again when you click it; Python opens it, as with live cards. Anything else is plain,
+  defanged text. Draft links are checked against the current allowlist too (the log's own flag
+  isn't trusted in the window).
+- **Malformed files.** Unreadable lines are skipped and counted, and so are entries with
+  wrongly typed fields; one bad file shows as "can't read this file" in the list.
+- **Open folder** shows the sessions folder (`.cache/sessions/` under the folder you started
+  the app from) in Finder (macOS only; elsewhere it tells you the path).
+- **Delete** (press twice to confirm) removes one session file. Not while a call is running.
+- **Limits.** Only files named like `20261129T103000Z.jsonl` in that folder are listed or read
+  (never a path from the page, never a symlink). The 100 newest are listed; a file is read up to
+  4 MB and a timeline shows at most 1000 entries ("Long session: only the first part is shown").
+- Session logging itself is still the Session log setting / `--session-log` (above).
+
 ### Debug mode (`--debug`)
 
 **For testing only: it shows drafts that were NOT approved.** Don't use it on a customer call.

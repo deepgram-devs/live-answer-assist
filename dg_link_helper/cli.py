@@ -161,6 +161,7 @@ from dg_link_helper.profiles import (  # noqa: E402
 )
 from dg_link_helper.redirect_log import LogContext, RedirectLog, docs_cache_date  # noqa: E402
 from dg_link_helper.session_log import SessionLog  # noqa: E402
+from dg_link_helper.session_view import SessionsService  # noqa: E402
 from dg_link_helper.settings_store import (  # noqa: E402
     MODEL_PRESETS,
     STRICTNESS,
@@ -2024,6 +2025,12 @@ class UiCalls:
             pdf_loader=pdf_loader, faq=self.faq_sync,
         )
         self.knowledge.docs.on_change = self.knowledge_service.changed
+        # Recent sessions (T67): the folder the session log writes to; links clickable only
+        # if on the allowlist the next Start would use; no deletes while a call runs.
+        self.sessions_service = SessionsService(
+            Path(SESSIONS_DIR), allowlist=self.current_allowlist,
+            busy=lambda: self.controller.running,
+        )
         self.faq_sync.on_change = self.knowledge_service.changed
         self.faq_sync.show = self._faq_status
 
@@ -2178,6 +2185,11 @@ class UiCalls:
         return ({source.url for source in load_sources(args.sources)},
                 set(load_unsafe_urls(args.sources)))
 
+    def current_allowlist(self) -> Callable[[str], bool]:
+        """The approved-URL check of the sources the next Start uses (sources.csv + the
+        user's added URLs). Blocking."""
+        return Allowlist(approved_sources(self.resolve(brief=False)[0])).is_allowed
+
     def cache_page(self, url: str, text: str) -> None:
         """Keep an added docs page in the docs cache (the next Start needn't fetch it)."""
         DocsCache(Path(self.base.cache_dir)).write(url, text)
@@ -2328,6 +2340,7 @@ def run_window(
         on_close=window.close, on_collapse=window.collapse, on_prefs=window.save_prefs,
         settings=settings, on_settings=on_settings, keys=getattr(args, "keys_service", None),
         calls=calls.controller, knowledge=calls.knowledge_service,
+        sessions=getattr(calls, "sessions_service", None),
     )
     display = WebDisplay(server, echo=terminal.status)
     calls.display = display
@@ -2357,7 +2370,8 @@ def run_browser(args: argparse.Namespace, calls: UiCalls, terminal: TerminalDisp
 
         server = EventServer(on_close=close, settings=getattr(args, "settings_service", None),
                              keys=getattr(args, "keys_service", None), calls=calls.controller,
-                             knowledge=calls.knowledge_service)
+                             knowledge=calls.knowledge_service,
+                             sessions=getattr(calls, "sessions_service", None))
         calls.display = WebDisplay(server, echo=terminal.status)
         try:
             await run_app(calls, autostart=bool(getattr(args, "autostart", False)))

@@ -13,7 +13,8 @@ Security model (the page shows call content, so only this user's own page may re
   ``Cache-Control: no-store``.
 - Pages are served for GET and HEAD only (HEAD gets no body); anything else is 405.
 - The page asks Python to open a link (``{"type": "open", "url": ...}``); only http(s) URLs that
-  were links on an answer card pushed by this server are opened (the engine already enforced the
+  were links on an answer card pushed by this server (or, T67, approved links of a viewed
+  session log, see below) are opened (the engine already enforced the
   allowlist), in the background, at most once per ``OPEN_DEDUPE_S`` per URL. Debug draft URLs are
   never opened.
 - The floating window also sends ``close``, ``collapse`` and ``prefs`` (see-through mode and
@@ -52,6 +53,16 @@ Security model (the page shows call content, so only this user's own page may re
   in-app Notion FAQ sync in the background; its progress and result reach every page in the
   ``faq`` entry (status only: never the token or any Notion row content). Blocking work runs
   in worker threads.
+- Recent sessions (Home view, T67): ``sessions_list``, ``session_get`` (``name``, ``drafts``),
+  ``sessions_open_folder`` and ``session_delete`` (``name``) go to an injected ``sessions``
+  object (cli.py's SessionsService) in worker threads. The folder is fixed by cli.py; the page
+  only names a file from the list (the backend checks the name pattern, no paths, no
+  symlinks). Replies go to the sending page only: ``sessions`` (the list, plus a notice or
+  error) and ``session`` (one timeline as structured JSON; draft content only when the page
+  asked for drafts). A logged card link the backend marked approved may be opened with
+  ``open``, only by the page that viewed it (each view replaces that page's set) and only if
+  the backend finds it on the current allowlist again right before opening; nothing else from
+  a session log is ever opened.
 
 Pushing never blocks the caller: each client has a bounded queue (oldest message dropped when
 full) drained by its own sender task. Imports only ``dg_link_helper.events``, the stdlib and
@@ -130,11 +141,14 @@ OPEN_SCHEMES = ("http", "https")
 PREF_MODES = ("solid", "see-through")
 MIN_OPACITY, MAX_OPACITY = 20, 100
 SETTINGS_MESSAGE = "settings"
+SESSIONS_MESSAGE = "sessions"
+SESSION_MESSAGE = "session"
 KEYS_MESSAGE = "keys"
 APP_MESSAGE = "app"
 KNOWLEDGE_MESSAGE = "knowledge"
 # Debug outcomes that always follow a card with the same id (the others have no card).
 CARD_OUTCOMES = ("card", CARD_NO_ANSWER)
+SESSIONS_KINDS = ("sessions_list", "session_get", "sessions_open_folder", "session_delete")
 
 log = logging.getLogger("dg_link_helper.display.web")
 # The websockets library logs every frame's content at DEBUG; frames can carry a key typed in
@@ -207,6 +221,24 @@ class KnowledgeBackend(Protocol):
     def sync_faq(self) -> str: ...
 
 
+class SessionsBackend(Protocol):
+    """What the server needs for Recent sessions (cli.py injects a SessionsService).
+
+    Every method may block (run in a worker thread). Refusals raise ValueError with a message
+    for the page. `view` marks a card link ``approved`` only if it is on the current allowlist.
+    """
+
+    def snapshot(self) -> dict[str, Any]: ...
+
+    def view(self, name: Any, drafts: Any = False) -> dict[str, Any]: ...
+
+    def link_allowed(self, url: Any) -> bool: ...
+
+    def open_folder(self) -> str: ...
+
+    def delete(self, name: Any) -> str: ...
+
+
 @dataclass
 class _Upload:
     """One page's upload in progress: id, announced name and size, data so far, next chunk."""
@@ -273,6 +305,7 @@ class EventServer:
         keys: KeysBackend | None = None,
         calls: CallsBackend | None = None,
         knowledge: KnowledgeBackend | None = None,
+        sessions: SessionsBackend | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         # opener(url) opens an approved link; resolved at call time so tests can patch it.
@@ -295,6 +328,11 @@ class EventServer:
         self._knowledge_tasks: set[asyncio.Task[None]] = set()
         self._knowledge_broadcast: asyncio.Task[None] | None = None
         self._knowledge_again = False
+        # Recent sessions: session logs listed / viewed (approved links of viewed logs).
+        self._sessions = sessions
+        self._sessions_tasks: set[asyncio.Task[None]] = set()
+        # Per page: the approved card links of the session it viewed last.
+        self._viewer_urls: dict[asyncio.Queue[str], frozenset[str]] = {}
         self._clock = clock
         self._opened: dict[str, float] = {}  # url -> when it was last opened
         self._open_tasks: set[asyncio.Task[None]] = set()
@@ -356,7 +394,8 @@ class EventServer:
         if self._server is None:
             return
         server, self._server = self._server, None
-        for task in [*self._open_tasks, *self._key_tasks, *self._knowledge_tasks]:
+        for task in [*self._open_tasks, *self._key_tasks, *self._knowledge_tasks,
+                     *self._sessions_tasks]:
             task.cancel()  # a worker thread itself finishes on its own
         server.close()
         try:
@@ -472,6 +511,7 @@ class EventServer:
         finally:
             self._clients.discard(queue)
             self._uploads.pop(queue, None)
+            self._viewer_urls.pop(queue, None)
             sender.cancel()
             await asyncio.gather(sender, return_exceptions=True)
 
@@ -503,7 +543,7 @@ class EventServer:
             return
         kind = data.get("type")
         if kind == "open":
-            self._open(data.get("url"))
+            self._open(data.get("url"), queue)
         elif kind == "close" and self._on_close is not None:
             self._on_close()
         elif kind == "collapse" and self._on_collapse is not None:
@@ -529,6 +569,9 @@ class EventServer:
             self._reply_app(queue)
         elif kind in ("start", "stop") and self._calls is not None:
             self._start_stop(kind, queue)
+        elif kind in SESSIONS_KINDS:
+            if self._sessions is not None and queue is not None:
+                self._on_sessions(kind, data, queue)
         elif self._knowledge is not None and queue is not None:
             self._on_knowledge(kind, data, queue)
 
@@ -703,6 +746,76 @@ class EventServer:
                     self._enqueue(client, message)
             if not self._knowledge_again:
                 return
+
+    # ---------- recent sessions (Home view) ----------
+
+    def _on_sessions(self, kind: str, data: dict[str, Any], queue: asyncio.Queue[str]) -> None:
+        """Recent sessions messages; each runs in a worker thread, in a background task."""
+        backend = self._sessions
+        assert backend is not None
+        if kind == "sessions_list":
+            work = self._sessions_reply(queue)
+        elif kind == "session_get":
+            work = self._session_view(queue, data.get("name"), data.get("drafts") is True)
+        elif kind == "sessions_open_folder":
+            work = self._sessions_reply(queue, lambda: backend.open_folder())
+        else:  # session_delete
+            name = data.get("name")
+            work = self._sessions_reply(queue, lambda: backend.delete(name))
+        task = asyncio.create_task(work)
+        self._sessions_tasks.add(task)
+        task.add_done_callback(self._sessions_tasks.discard)
+
+    async def _sessions_reply(
+        self, queue: asyncio.Queue[str], action: Callable[[], str] | None = None
+    ) -> None:
+        """Run `action` (if any), then send the list with its notice or error to this page."""
+        backend = self._sessions
+        assert backend is not None
+        notice = error = ""
+        if action is not None:
+            try:
+                notice = str(await asyncio.to_thread(action) or "")
+            except ValueError as exc:
+                error = _short(exc, "refused")
+            except Exception as exc:
+                log.warning("web display: session action failed (%s)", type(exc).__name__)
+                error = "could not do that"
+        try:
+            payload = dict(await asyncio.to_thread(backend.snapshot))
+        except Exception as exc:
+            log.warning("web display: session list unavailable (%s)", type(exc).__name__)
+            payload = {"unavailable": True}
+            error = error or "could not list the sessions"
+        payload.update({"type": SESSIONS_MESSAGE, "v": 1})
+        if notice:
+            payload["notice"] = notice[:300]
+        if error:
+            payload["error"] = error
+        self._enqueue(queue, json.dumps(payload, ensure_ascii=False))
+
+    async def _session_view(self, queue: asyncio.Queue[str], name: Any, drafts: bool) -> None:
+        """One session's timeline to this page; its approved card links become openable."""
+        backend = self._sessions
+        assert backend is not None
+        try:
+            payload = dict(await asyncio.to_thread(backend.view, name, drafts))
+        except ValueError as exc:
+            payload = {"error": _short(exc, "can't show this session")}
+        except Exception as exc:
+            log.warning("web display: session unavailable (%s)", type(exc).__name__)
+            payload = {"error": "can't show this session"}
+        if "error" in payload:  # the page matches the reply to what it asked for
+            payload.update({"name": name if isinstance(name, str) else "", "drafts": drafts})
+        urls = frozenset(
+            link["url"] for entry in payload.get("entries") or [] if isinstance(entry, dict)
+            for link in entry.get("links") or []
+            if isinstance(link, dict) and link.get("approved") is True
+            and isinstance(link.get("url"), str))
+        if queue in self._clients:  # this page's openable session links: this view's only
+            self._viewer_urls[queue] = urls
+        payload.update({"type": SESSION_MESSAGE, "v": 1})
+        self._enqueue(queue, json.dumps(payload, ensure_ascii=False))
 
     # ---------- calls (start screen) ----------
 
@@ -894,10 +1007,14 @@ class EventServer:
         if changed:
             self._broadcast_settings()
 
-    def _open(self, url: Any) -> None:
-        """Open an approved card link in the background (deduped; never logs the URL)."""
-        approved = isinstance(url, str) and url in self._card_urls
-        if not approved or urlsplit(url).scheme.lower() not in OPEN_SCHEMES:
+    def _open(self, url: Any, queue: asyncio.Queue[str] | None = None) -> None:
+        """Open an approved card link in the background (deduped; never logs the URL). A link
+        from a session this page viewed is checked against the current allowlist first."""
+        on_card = isinstance(url, str) and url in self._card_urls
+        viewed = (not on_card and isinstance(url, str) and queue is not None
+                  and self._sessions is not None
+                  and url in self._viewer_urls.get(queue, frozenset()))
+        if not (on_card or viewed) or urlsplit(url).scheme.lower() not in OPEN_SCHEMES:
             log.warning("web display: refused to open a link that is not on a card")
             return
         now = self._clock()
@@ -905,13 +1022,18 @@ class EventServer:
         if last is not None and now - last < OPEN_DEDUPE_S:
             return
         self._opened[url] = now
-        task = asyncio.create_task(self._run_opener(url))
+        task = asyncio.create_task(self._run_opener(url, recheck=viewed))
         self._open_tasks.add(task)
         task.add_done_callback(self._open_tasks.discard)
 
-    async def _run_opener(self, url: str) -> None:
+    async def _run_opener(self, url: str, recheck: bool = False) -> None:
         opener = self._opener or webbrowser.open
         try:
+            if recheck:
+                assert self._sessions is not None
+                if not await asyncio.to_thread(self._sessions.link_allowed, url):
+                    log.warning("web display: refused to open a link that is not approved now")
+                    return
             await asyncio.to_thread(opener, url)
         except Exception as exc:
             log.warning("web display: could not open a link (%s)", type(exc).__name__)

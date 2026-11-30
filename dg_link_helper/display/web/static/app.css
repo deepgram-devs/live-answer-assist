@@ -389,6 +389,35 @@ body.home-open .transcript { display: none; }
 }
 .kn-file { color: var(--muted); font-size: 12px; max-width: 100%; }
 
+/* Recent sessions (T67) */
+.sv-open {
+  flex: 1;
+  min-width: 0;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.sv-open:hover .sv-when, .sv-open[aria-pressed="true"] .sv-when { color: var(--accent); }
+.sv-open:focus-visible { outline: 1px solid var(--accent); }
+.sv-open .host { display: block; color: var(--faint); font-size: 12px; }
+.sv-timeline { margin: 10px 0 0; padding: 0; list-style: none; }
+.sv-entry { margin: 6px 0; color: var(--muted); overflow-wrap: anywhere; }
+.sv-entry .who { margin-right: 6px; color: var(--faint); font-size: 12px; }
+.sv-entry.customer .who { color: var(--accent); }
+.sv-at { margin-right: 6px; color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; }
+.sv-entry .card, .sv-entry .debug { margin-top: 4px; }
+.sv-entry .card.sv-nocard { padding-top: 8px; padding-bottom: 8px; opacity: 0.8; }
+.sv-statusline { display: none; }
+.sv-statusline.error { display: block; color: var(--danger); }
+.sv-show-status .sv-statusline { display: block; }
+.sv-facts p { margin: 0 0 4px; color: var(--muted); font-size: 12px; }
+.sv-facts .timings { color: var(--faint); }
+.sv-plain { margin: 0; color: var(--muted); font-size: 12px; word-break: break-all; }
+
 /* ---------- start screen (between calls) ---------- */
 
 .start {

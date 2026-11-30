@@ -12,6 +12,10 @@
 // Knowledge (Home view): docs status + "Refresh docs", your files (sent as base64 chunks over
 // the WebSocket, knowledge only, never links) and added approved URLs. Python validates every
 // file and URL again; URLs here are plain text, never clickable.
+// Recent sessions (Home view): the server lists your session logs ("sessions") and sends one
+// timeline as structured JSON ("session"). Drafts in a log are NOT approved: they are only
+// asked for with "Show drafts", shown as plain text (URLs already defanged in Python), never
+// clickable. A logged card link is a button only if Python found it on the current allowlist.
 "use strict";
 
 (function () {
@@ -345,6 +349,8 @@
     else if (event.type === "keys") renderKeys(event);
     else if (event.type === "app") handleApp(event);
     else if (event.type === "knowledge") renderKnowledge(event);
+    else if (event.type === "sessions") renderSessions(event);
+    else if (event.type === "session") renderSession(event);
   }
 
   function send(message) {
@@ -444,6 +450,7 @@
       send({ type: "settings_get" });
       send({ type: "keys_get" });
       send({ type: "knowledge_get" });
+      send({ type: "sessions_list" }); // no reply when this run offers no session list
     }
   }
 
@@ -860,6 +867,274 @@
     $("home-knowledge").replaceChildren(...out);
     $("home-knowledge").hidden = false;
     knowledgeNotice(message.notice || "", message.error || "");
+  }
+
+  // ---------- home (recent sessions) ----------
+
+  let viewing = ""; // the session file shown below the list ("" = none)
+  let showDrafts = false; // drafts are asked for again only after "Show drafts"
+  let showStatus = false;
+  let confirmDelete = ""; // the file whose Delete was pressed once
+
+  function sessionsNotice(notice, error) {
+    const line = $("home-sessions").querySelector(".sv-status-line");
+    if (!line) return;
+    line.className = "sv-status-line " + (error ? "home-error" : "kn-notice");
+    line.textContent = clean(error || notice);
+    line.hidden = !(error || notice);
+  }
+
+  function plural(n, word) {
+    const count = Number(n) || 0;
+    return count + " " + word + (count === 1 ? "" : "s");
+  }
+
+  function sessionSummary(s) {
+    return [s.duration, plural(s.cards, "card"), plural(s.redirects, "redirect"),
+      plural(s.customer_turns, "customer turn"), s.package].filter(Boolean).map(clean).join(" · ");
+  }
+
+  function sessionRow(s) {
+    const li = el("li");
+    const open = el("button", "sv-open");
+    open.type = "button";
+    open.append(el("span", "sv-when", s.started_local || s.name));
+    open.append(el("span", "host", s.unreadable ? "can't read this file" : sessionSummary(s)));
+    open.dataset.name = clean(s.name);
+    open.setAttribute("aria-pressed", String(viewing === s.name));
+    open.addEventListener("click", () => {
+      viewing = clean(s.name);
+      showDrafts = false; // every newly opened session starts without drafts
+      send({ type: "session_get", name: s.name, drafts: false });
+    });
+    const remove = el("button", "text-btn", confirmDelete === s.name ? "Delete for good?" : "Delete");
+    remove.type = "button";
+    remove.addEventListener("click", () => {
+      if (confirmDelete !== s.name) {
+        confirmDelete = s.name;
+        remove.textContent = "Delete for good?";
+        return;
+      }
+      confirmDelete = "";
+      remove.disabled = true;
+      if (viewing === s.name) closeSession();
+      send({ type: "session_delete", name: s.name });
+    });
+    li.append(open, remove);
+    return li;
+  }
+
+  function renderSessions(message) {
+    if (!message) return;
+    const box = $("home-sessions");
+    const listBox = el("section", "setting");
+    const head = el("div", "setting-head");
+    head.append(el("h3", null, "Recent sessions"), el("span", "applies", "local only"));
+    listBox.append(head);
+    const status = el("p", "sv-status-line", "");
+    status.hidden = true;
+    listBox.append(status);
+    const actions = el("div", "kn-actions");
+    const refresh = el("button", "text-btn", "Refresh");
+    refresh.type = "button";
+    refresh.addEventListener("click", () => send({ type: "sessions_list" }));
+    const folder = el("button", "text-btn", "Open folder");
+    folder.type = "button";
+    folder.title = message.open_folder ? "Show the session logs in Finder" : "macOS only";
+    folder.addEventListener("click", () => send({ type: "sessions_open_folder" }));
+    actions.append(refresh, folder);
+    const sessions = Array.isArray(message.sessions) ? message.sessions : [];
+    const list = el("ul", "kn-list sv-list");
+    sessions.forEach((s) => { if (s && typeof s === "object") list.append(sessionRow(s)); });
+    if (list.childElementCount) listBox.append(list);
+    else listBox.append(el("p", "hint", "No session logs yet. Turn on Session log in " +
+      "Settings; each call is then saved on this Mac for 30 days."));
+    if (Number(message.more) > 0) {
+      listBox.append(el("p", "hint", Number(message.more) + " older not listed (Open folder)."));
+    }
+    listBox.append(actions);
+    if (message.folder) listBox.append(el("p", "hint", "Folder: " + clean(message.folder)));
+    const view = box.querySelector(".sv-view") || el("section", "setting sv-view");
+    if (!viewing) view.hidden = true;
+    box.replaceChildren(listBox, view);
+    box.hidden = false;
+    sessionsNotice(message.notice || "", message.error || "");
+  }
+
+  function closeSession() {
+    viewing = "";
+    showDrafts = false;
+    const view = $("home-sessions").querySelector(".sv-view");
+    if (view) { view.replaceChildren(); view.hidden = true; }
+    $("home-sessions").querySelectorAll(".sv-open").forEach((b) => b.setAttribute("aria-pressed", "false"));
+  }
+
+  function checkbox(label, checked, onChange) {
+    const wrap = el("label", "choice");
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.checked = checked;
+    input.addEventListener("change", () => onChange(input.checked));
+    wrap.append(input, el("span", null, label));
+    return wrap;
+  }
+
+  function sessionLink(link) {
+    if (link.approved === true) {
+      // On the current allowlist (checked in Python); Python checks again before opening.
+      const button = el("button", "link");
+      button.type = "button";
+      button.append($("icon-link").content.cloneNode(true), el("span", "title", link.title));
+      button.append(el("span", "host", host(link.url)));
+      button.title = clean(link.url);
+      button.addEventListener("click", () => send({ type: "open", url: link.url }));
+      return button;
+    }
+    // Not on the allowlist now: plain text (Python already defanged the URL).
+    return el("p", "sv-plain", clean(link.title) + " — " + clean(link.url) + " (not approved now)");
+  }
+
+  function draftPanel(draft) {
+    const box = el("section", "debug");
+    box.append(el("h3", "label", "DRAFT — not approved"));
+    box.append(debugLine("Draft", draft.say || "(none)"));
+    if (draft.quote) box.append(debugLine("Quote", draft.quote));
+    if ((draft.links || []).length) {
+      const list = el("ul");
+      draft.links.forEach((link) => {
+        // Plain text, never a link; Python defanged rejected URLs.
+        const li = el("li", null, clean(link.title) + " — " + clean(link.url));
+        if (link.rejected) li.append(el("span", "rejected", "REJECTED"));
+        list.append(li);
+      });
+      box.append(list);
+    }
+    (draft.guard_reasons || []).forEach((reason) => box.append(debugLine("Guard", reason)));
+    if (draft.reason) box.append(debugLine("Reason", draft.reason));
+    if (draft.confidence) box.append(debugLine("Draft confidence", draft.confidence));
+    return box;
+  }
+
+  function sessionCard(entry) {
+    const li = el("li", "sv-entry");
+    li.append(el("span", "sv-at", entry.at));
+    const box = el("section", entry.card === "no_answer" ? "card no-answer" : "card");
+    if (!entry.card) box.classList.add("sv-nocard");
+    box.append(questionLine(entry.question));
+    if (entry.card === "answer") {
+      if (entry.say) {
+        const p = el("p", "say");
+        p.append(chip(entry.say));
+        box.append(p);
+      }
+      const links = el("div", "links");
+      (entry.links || []).slice(0, 3).forEach((link) => links.append(sessionLink(link)));
+      if (links.childElementCount) box.append(links);
+    } else if (entry.card === "no_answer") {
+      const p = el("p", "redirect");
+      p.append(chip("No approved answer — ask: " + clean(entry.ask) +
+        (entry.reason ? " (" + clean(entry.reason) + ")" : "")));
+      box.append(p);
+    } else {
+      box.append(el("p", "hint", "No card"));
+    }
+    const facts = el("div", "sv-facts");
+    if (entry.outcome) facts.append(el("p", null, "Outcome: " + clean(entry.outcome)));
+    if (entry.score != null && entry.outcome) {
+      facts.append(el("p", null, "score " + clean(entry.score) + " / threshold " +
+        clean(entry.threshold) + " · critic passes: " + clean(entry.critic_passes)));
+    }
+    if ((entry.failed_checks || []).length) {
+      facts.append(el("p", null, "Failed checks: " + entry.failed_checks.map(clean).join(", ")));
+    }
+    if (entry.timings) facts.append(el("p", "timings", entry.timings));
+    if (facts.childElementCount) box.append(facts);
+    const meta = el("div", "meta");
+    if (entry.confidence) meta.append(el("span", "confidence", entry.confidence));
+    if (entry.latency) meta.append(el("span", null, entry.latency));
+    if (entry.cached === true) meta.append(el("span", "cached", "cached"));
+    if (meta.childElementCount) box.append(meta);
+    li.append(box);
+    if (entry.draft && typeof entry.draft === "object") li.append(draftPanel(entry.draft));
+    return li;
+  }
+
+  function sessionEntry(entry) {
+    if (entry.kind === "transcript") {
+      const li = el("li", "sv-entry sv-turn " + (entry.speaker === "customer" ? "customer" : "rep"));
+      li.append(el("span", "sv-at", entry.at));
+      li.append(el("span", "who", entry.speaker === "customer" ? "Customer" : "You"));
+      li.append(document.createTextNode(clean(entry.text)));
+      return li;
+    }
+    if (entry.kind === "status") {
+      const error = entry.state === "error";
+      const li = el("li", "sv-entry sv-statusline" + (error ? " error" : ""));
+      li.append(el("span", "sv-at", entry.at));
+      li.append(el("span", "who", error ? "Error" : "Status"));
+      li.append(document.createTextNode(clean(entry.message)));
+      return li;
+    }
+    if (entry.kind === "card") return sessionCard(entry);
+    return null;
+  }
+
+  function renderSession(message) {
+    const box = $("home-sessions");
+    const view = box.querySelector(".sv-view");
+    if (!view || !message) return;
+    // Only the reply to what is asked for now: the session being viewed, with drafts exactly
+    // as the checkbox says (a late drafts reply must never show drafts after unticking).
+    if (!viewing || clean(message.name) !== viewing) return;
+    if (Boolean(message.drafts) !== showDrafts) return;
+    if (message.error) {
+      view.replaceChildren(el("p", "home-error", message.error));
+      view.hidden = false;
+      return;
+    }
+    const summary = message.summary || {};
+    const head = el("div", "setting-head");
+    head.append(el("h3", null, clean(summary.started_local || message.name)));
+    const close = el("button", "text-btn", "Close");
+    close.type = "button";
+    close.addEventListener("click", closeSession);
+    head.append(close);
+    const out = [head, el("p", "hint", sessionSummary(summary))];
+    (message.header || []).forEach((line) => out.push(el("p", "hint", line)));
+    const toggles = el("div", "kn-actions");
+    toggles.append(checkbox("Show drafts (not approved)", showDrafts, (on) => {
+      showDrafts = on;
+      send({ type: "session_get", name: viewing, drafts: on });
+    }));
+    toggles.append(checkbox("Show status lines", showStatus, (on) => {
+      showStatus = on;
+      view.classList.toggle("sv-show-status", on);
+    }));
+    out.push(toggles);
+    if (message.drafts) {
+      out.push(el("p", "hint override",
+        "Drafts were NOT approved: never read them to a customer. Links in drafts are text only."));
+    }
+    if (message.truncated) out.push(el("p", "hint override", "Long session: only the first part is shown."));
+    if (Number(message.skipped) > 0) {
+      out.push(el("p", "hint", Number(message.skipped) + " unreadable line(s) skipped."));
+    }
+    if (Number(message.bad_entries) > 0) {
+      out.push(el("p", "hint", Number(message.bad_entries) + " malformed entry(ies) skipped."));
+    }
+    const list = el("ol", "sv-timeline");
+    (message.entries || []).forEach((entry) => {
+      if (!entry || typeof entry !== "object") return;
+      const node = sessionEntry(entry);
+      if (node) list.append(node);
+    });
+    if (list.childElementCount) out.push(list);
+    else out.push(el("p", "hint", "Nothing in this session yet."));
+    view.replaceChildren(...out);
+    view.classList.toggle("sv-show-status", showStatus);
+    view.hidden = false;
+    box.querySelectorAll(".sv-open").forEach((b) =>
+      b.setAttribute("aria-pressed", String(b.dataset.name === viewing)));
   }
 
   function toggle(buttonId, apply) {
