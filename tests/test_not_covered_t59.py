@@ -1,8 +1,9 @@
 """T59: not-covered answers route to the "No approved answer — ask: <team>" redirect.
 
-The writer's "the docs don't cover / say / specify this" answers become redirects (even with
-links, even after a critic pass), never answer cards. A real fact with a scope caveat stays an
-answer, and pricing / roadmap / SLA deflections keep their deflection card. Generic wording only.
+The writer's "the docs don't cover / say / specify this" answers (alone, or followed only by a
+hand-off or a request for details) become redirects even with links, never answer cards. A real
+fact with a scope caveat, or a fact after the not-covered statement, still goes to the critic,
+and pricing / roadmap / SLA deflections keep their deflection card. Generic wording only.
 """
 
 from __future__ import annotations
@@ -13,7 +14,6 @@ from pathlib import Path
 
 import pytest
 
-from dg_link_helper.engine import answer as answer_mod
 from dg_link_helper.engine.answer import CardPipeline, Prompts, is_not_covered
 from dg_link_helper.engine.answer_cache import MemoryAnswerCache
 from dg_link_helper.engine.guards import check_card
@@ -62,12 +62,14 @@ def _roles(llm: FakeLlm) -> list[str]:
     return ["writer" if _is_writer(c) else "critic" for c in llm.calls]
 
 
-# Each phrasing family: the exact sentence, "docs don't say X" + side fact or a request for
+# Each phrasing family: the exact sentence, "docs don't say X" + a hand-off or a request for
 # details, and other general "the docs don't ..." main clauses (active and passive).
 NOT_COVERED = [
     "The approved docs don't cover this.",
-    "The docs don't say how long very long uploads take; most finish quickly.",
+    "The docs don't say how long very long uploads take; send the request ID to support.",
     "The docs don't specify that, but the support team can check it with the request ID.",
+    "The docs don't say; can you share the request ID?",
+    "The docs don't cover that, so your account team can follow up.",
     "The docs do not mention who your account contact is.",
     "Unfortunately, the docs don't say anything about the other company's product.",
     "The approved sources don't address this.",
@@ -79,8 +81,13 @@ NOT_COVERED = [
     "The docs don't have details on this; send the request ID to support.",
 ]
 
-# A real docs fact first, then a scope caveat: stays an answer.
+# A real docs fact first, then a scope caveat, or a fact after the not-covered statement:
+# goes to the critic as an answer.
 REAL_ANSWERS = [
+    "The docs don't say; requests up to 2 GB work.",
+    "The docs don't specify that, so it falls back to en-US.",
+    "The docs don't cover the Go SDK, but the Python one shows the pattern.",
+    "The docs don't say how long very long uploads take; most finish quickly.",
     "Uploads are processed in chunks; the docs don't say how long each chunk takes.",
     "Uploads are processed in chunks, but the docs don't specify a size limit.",
     "Uploads are processed in chunks, though the docs don't cover very old formats.",
@@ -89,6 +96,9 @@ REAL_ANSWERS = [
     "The docs cover this on the uploads page.",
     "Per the docs, long uploads are supported.",
     "Set the timeout option on the request.",
+    "The docs don't have to be followed exactly.",
+    "The docs don't give up on long uploads.",
+    "The docs don't show up in search for that.",
     "",
 ]
 
@@ -124,7 +134,7 @@ def test_not_covered_redirects_with_or_without_links(say, links, checker) -> Non
     assert DIAR not in blob and "Diarization" not in blob and say not in blob
 
 
-@pytest.mark.parametrize("say", REAL_ANSWERS[:5])
+@pytest.mark.parametrize("say", REAL_ANSWERS[:9])
 def test_real_answer_with_caveat_stays_an_answer_card(say, checker) -> None:
     llm = _llm(card_text(say, f"- Diarization — {DIAR}"))
     result = _run(_pipeline(llm, checker))
@@ -142,22 +152,38 @@ def test_pricing_deflection_keeps_its_deflection_card(checker) -> None:
     assert result.card.ask == "Account team"
 
 
-def test_critic_approved_not_covered_card_still_redirects(checker, monkeypatch) -> None:
-    # Belt and braces: even if the pre-critic shortcut misses, the post-critic check routes it.
-    real = answer_mod.is_not_covered
-    calls = []
+MIXED_DEFLECTION = ("The docs don't cover that; I can't speak to pricing, your account team "
+                    "can follow up.")
+# Names the commercial topic in the not-covered part: the commitment guard drops it, as before.
+MIXED_DEFLECTION_TOPIC = ("The docs don't cover discounts; I can't speak to pricing, your "
+                          "account team can follow up.")
 
-    def first_misses(say: str) -> bool:
-        calls.append(say)
-        return False if len(calls) == 1 else real(say)
 
-    monkeypatch.setattr(answer_mod, "is_not_covered", first_misses)
-    llm = _llm(card_text("The approved docs don't cover this.", f"- Diarization — {DIAR}"),
-               critic_json(score=10))
-    result = _run(_pipeline(llm, checker))
+@pytest.mark.parametrize("say", [MIXED_DEFLECTION, MIXED_DEFLECTION_TOPIC])
+def test_not_covered_plus_deflection_is_not_not_covered(say) -> None:
+    assert not is_not_covered(say)
+
+
+def _deflection_run(say: str, checker):
+    llm = _llm(card_text(say, ask="Account team",
+                         question="Is there a discount for a longer commitment?"))
+    return llm, _run(_pipeline(llm, checker), "Is there a discount if we commit longer?")
+
+
+def test_not_covered_plus_deflection_keeps_the_deflection_card(checker) -> None:
+    llm, result = _deflection_run(MIXED_DEFLECTION, checker)
+    assert result.reason == "card"
+    assert result.card.kind == "answer" and result.card.say == MIXED_DEFLECTION
+    assert result.card.ask == "Account team"
     assert _roles(llm) == ["writer", "critic"]
-    assert is_redirect(result.card) and result.reason == "not_covered"
-    assert len(calls) == 2
+
+
+def test_not_covered_naming_a_commercial_topic_keeps_its_guard_path(checker) -> None:
+    # Unchanged by T59: the commitment guard (not the not-covered route) handles it.
+    llm, result = _deflection_run(MIXED_DEFLECTION_TOPIC, checker)
+    assert result.reason.startswith("checks_failed")
+    assert is_redirect(result.card) and result.card.ask == "Account team"
+    assert _roles(llm) == ["writer"]
 
 
 def test_cached_not_covered_card_is_not_served(checker) -> None:
@@ -179,7 +205,7 @@ def test_cached_not_covered_card_is_not_served(checker) -> None:
 
 @pytest.mark.parametrize("links", ["", f"- Diarization — {DIAR}"])
 def test_debug_event_shows_the_not_covered_route(links, checker) -> None:
-    say = "The docs don't say; the support team can check the request ID."
+    say = "The docs don't say; the support team can check the request ID."  # hand-off tail
     llm = _llm(card_text(say, links))
     result = _run(_pipeline(llm, checker, debug=True))
     debug = result.debug
