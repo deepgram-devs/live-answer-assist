@@ -120,3 +120,36 @@ def ends_stopped(out: str) -> bool:
     # At most one cache summary line, and only between "stopping…" and "stopped".
     return (len(lines) >= 3 and lines[-3] == "stopping…"
             and lines[-2].startswith("answer cache: ") and lines[-1] == "stopped")
+
+
+class FakeKeychain:
+    """Stands in for the macOS Keychain (dg_link_helper.keychain.KeyStore); in memory only."""
+
+    def __init__(self, values: dict[str, str] | None = None, available: bool = True,
+                 fail: bool = False) -> None:
+        self.values = dict(values or {})
+        self.is_available = available
+        self.fail = fail  # every call raises KeychainError (e.g. a locked Keychain)
+        self.calls: list[tuple[str, str]] = []  # (method, key name); never values
+
+    def _check(self, method: str, name: str) -> None:
+        from dg_link_helper.keychain import KeychainError
+
+        self.calls.append((method, name))
+        if self.fail or not self.is_available:
+            raise KeychainError(f"could not use the Keychain for {name}")
+
+    def available(self) -> bool:
+        return self.is_available
+
+    def get(self, name: str) -> str | None:
+        self._check("get", name)
+        return self.values.get(name)
+
+    def set(self, name: str, value: str) -> None:
+        self._check("set", name)
+        self.values[name] = value
+
+    def delete(self, name: str) -> None:
+        self._check("delete", name)
+        self.values.pop(name, None)

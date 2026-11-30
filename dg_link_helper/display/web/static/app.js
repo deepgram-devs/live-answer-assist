@@ -4,6 +4,8 @@
 // URLs are plain text, defanged, never clickable.
 // Home view (gear): settings from the server's "settings" message; changes are sent back as
 // "settings_put" and checked again in Python (the page is never trusted).
+// Keys (Home view): write-only. A key typed here is sent once ("key_set") and the field is
+// cleared; the server only ever reports set / not set and where it comes from, never a value.
 "use strict";
 
 (function () {
@@ -27,6 +29,7 @@
   let attempts = 0;
   let closedByUser = false;
   let settings = null; // the last "settings" message from the server (null: not offered)
+  let keysError = "";
   const APPLIES_LABEL = { now: "applies now", next_call: "next call" };
 
   // ---------- helpers ----------
@@ -262,6 +265,7 @@
     else if (event.type === "transcript") renderTranscript(event);
     else if (event.type === "status") setStatus(event.message, event.state);
     else if (event.type === "settings") handleSettings(event);
+    else if (event.type === "keys") renderKeys(event);
   }
 
   function send(message) {
@@ -276,6 +280,7 @@
       attempts = 0;
       reset(); // the server replays its recent events on every connect
       send({ type: "settings_get" }); // no reply when this run offers no settings
+      send({ type: "keys_get" });
     });
     ws.addEventListener("message", (msg) => handle(msg.data));
     ws.addEventListener("close", () => {
@@ -354,7 +359,10 @@
     document.body.classList.toggle("home-open", open);
     $("home").hidden = !open;
     $("btn-home").setAttribute("aria-pressed", String(open));
-    if (open) send({ type: "settings_get" });
+    if (open) {
+      send({ type: "settings_get" });
+      send({ type: "keys_get" });
+    }
   }
 
   // The saved window look applies now: take it from the settings file (each run is a new page
@@ -500,6 +508,64 @@
     out.push(session);
 
     $("home-sections").replaceChildren(...out);
+  }
+
+  // ---------- home (keys) ----------
+
+  function keySource(key) {
+    if (key.source === "env") return "Set by environment variable " + key.name + " (Keychain value unused)";
+    if (key.source === "keychain") return "Set (Keychain)";
+    return "Not set";
+  }
+
+  function keyRow(key, available) {
+    const row = el("div", "key-row");
+    const head = el("div", "key-head");
+    head.append(el("span", "key-label", key.label), el("span", "key-state" + (key.set ? " set" : ""),
+      keySource(key)));
+    row.append(head);
+    if (!available) return row;
+    const form = el("form", "key-form");
+    const input = document.createElement("input");
+    input.type = "password";
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    input.placeholder = key.in_keychain ? "Replace key" : "Paste key";
+    input.setAttribute("aria-label", key.label + " key");
+    const save = el("button", "text-btn", "Save");
+    save.type = "submit";
+    form.append(input, save);
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const value = input.value;
+      input.value = ""; // never kept on the page
+      if (value) send({ type: "key_set", name: key.name, value: value });
+    });
+    if (key.in_keychain) {
+      const clear = el("button", "text-btn", "Clear");
+      clear.type = "button";
+      clear.addEventListener("click", () => send({ type: "key_clear", name: key.name }));
+      form.append(clear);
+    }
+    row.append(form);
+    return row;
+  }
+
+  function renderKeys(message) {
+    if (!message || !Array.isArray(message.keys)) return;
+    keysError = clean(message.error || "");
+    const box = el("section", "setting");
+    const head = el("div", "setting-head");
+    head.append(el("h3", null, "Keys"), el("span", "applies", APPLIES_LABEL.next_call));
+    box.append(head);
+    if (keysError) box.append(el("p", "home-error", keysError));
+    message.keys.forEach((key) => box.append(keyRow(key, message.available === true)));
+    box.append(el("p", "hint", message.available
+      ? "Stored in your macOS login Keychain. A key saved now is used from the next call. " +
+        "Environment variables win over the Keychain."
+      : "Keychain not available on this system: set the environment variables instead."));
+    $("home-keys").replaceChildren(box);
+    $("home-keys").hidden = false;
   }
 
   function toggle(buttonId, apply) {

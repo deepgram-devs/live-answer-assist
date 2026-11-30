@@ -20,7 +20,7 @@ import time
 import traceback
 import warnings
 import webbrowser
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Protocol
 
@@ -144,6 +144,14 @@ from dg_link_helper.settings_store import (  # noqa: E402
     UserSettings,
 )
 from dg_link_helper.answer_store import FileAnswerCache, store_path  # noqa: E402
+from dg_link_helper.keychain import (  # noqa: E402
+    KEY_LABELS,
+    KeyStore,
+    KeysService,
+    NoKeychain,
+    SecurityKeychain,
+    read_key,
+)
 
 PROG = "dg-link-helper"
 UI_CHOICES = ("terminal", "window", "browser")
@@ -204,13 +212,14 @@ class BriefError(ValueError):
 
 
 class MissingKeysError(RuntimeError):
-    """Raised when required API key environment variables are missing or empty."""
+    """Raised when a required API key is in neither the environment nor the Keychain."""
 
     def __init__(self, names: list[str]) -> None:
         self.names = names
         super().__init__(
-            f"missing required environment variable(s): {', '.join(names)}. "
-            "Export them in this shell (see README, API keys)."
+            f"missing required API key(s): {', '.join(names)}. Export the environment "
+            "variable(s), or add the key(s) in Settings → Keys (gear in --ui window/browser) "
+            "and restart (see README, API keys)."
         )
 
 
@@ -356,12 +365,22 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def read_keys(environ: Mapping[str, str]) -> dict[str, str]:
-    """Return the API keys; raise MissingKeysError naming every missing/empty variable."""
-    missing = [name for name in KEY_VARS if not environ.get(name, "").strip()]
+def read_keys(environ: Mapping[str, str], store: KeyStore | None = None) -> dict[str, str]:
+    """Return the API keys, each from its env var or else the Keychain `store` (env wins).
+
+    Raise MissingKeysError naming every key found in neither (never a value).
+    """
+    found = {name: read_key(name, environ, store)[0] for name in KEY_VARS}
+    missing = [name for name, value in found.items() if not value]
     if missing:
         raise MissingKeysError(missing)
-    return {name: environ[name].strip() for name in KEY_VARS}
+    return found
+
+
+def make_keychain() -> KeyStore:
+    """The macOS login Keychain via `security`, or a no-op store where it isn't available."""
+    keychain = SecurityKeychain()
+    return keychain if keychain.available() else NoKeychain()
 
 
 def _env_model(environ: Mapping[str, str], name: str, fallback: str = DEFAULT_MODEL) -> str:
@@ -1508,6 +1527,7 @@ async def run_web(
     display: WebDisplay,
     open_page: Callable[[str], Any] | None = None,
     keep_open: bool = False,
+    missing: Sequence[str] = (),
 ) -> None:
     """--ui browser/window: start the local card page server, open the page, then `run`.
 
@@ -1515,12 +1535,19 @@ async def run_web(
     Ctrl-C or error. `open_page(url)` shows the page (default: the default browser).
     With `keep_open` (the floating window), a pipeline that ends on its own leaves the page
     connected with a "close this window to exit" status until this task is cancelled.
+    With `missing` key names, no call starts: the page only offers Settings (e.g. Keys) and
+    waits until it is closed (or Ctrl-C).
     """
     server = display.server
     await server.start()
     try:
         print(f"card page: {server.url}", flush=True)  # local only; the token is per run
         await asyncio.to_thread(open_page or webbrowser.open, server.url)
+        if missing:
+            labels = ", ".join(KEY_LABELS.get(name, name) for name in missing)
+            display.status(f"missing API key: {labels} — add it in Settings → Keys (gear), "
+                           "then restart", state="error")
+            await asyncio.Future()  # until the page/window is closed or Ctrl-C
         await run(args, keys, display, on_transcript=display.transcript)
         if keep_open:
             display.status(f"{_finished_status(args)} — close this window to exit",
@@ -1554,8 +1581,9 @@ def run_window(
     Returns the display and True if the user stopped the app (window/close button/Ctrl-C).
     When the replay or capture ends on its own, the window stays open until the user closes it.
     The window look set in the Home view (applies now) is mirrored to WINDOW_PREFS, which the
-    window reads for its page URL at the next start. The Home view's settings service, if any,
-    is `args.settings_service` (set by `main`).
+    window reads for its page URL at the next start. The Home view's settings and keys
+    services, if any, are `args.settings_service` / `args.keys_service` (set by `main`).
+    With `args.missing_keys` the window opens on Settings only (see `run_web`).
     """
     window = FloatingWindow(prefs_path=WINDOW_PREFS)
     settings = getattr(args, "settings_service", None)
@@ -1567,11 +1595,12 @@ def run_window(
 
     server = EventServer(
         on_close=window.close, on_collapse=window.collapse, on_prefs=window.save_prefs,
-        settings=settings, on_settings=on_settings,
+        settings=settings, on_settings=on_settings, keys=getattr(args, "keys_service", None),
     )
     display = WebDisplay(server, echo=terminal.status)
     stopped = window.run(
-        lambda: run_web(args, keys, display, open_page=window.page_ready, keep_open=True)
+        lambda: run_web(args, keys, display, open_page=window.page_ready, keep_open=True,
+                        missing=getattr(args, "missing_keys", ()))
     )
     return display, stopped
 
@@ -1614,23 +1643,31 @@ def main(argv: list[str] | None = None) -> int:
     if ui_error is not None:
         print(f"{PROG}: error: {ui_error}", file=sys.stderr)
         return EXIT_USAGE
+    keystore = make_keychain()
+    missing: list[str] = []
     try:
-        keys = read_keys(os.environ)
+        keys = read_keys(os.environ, keystore)
     except MissingKeysError as exc:
         print(f"{PROG}: error: {exc}", file=sys.stderr)
-        return EXIT_USAGE
+        if args.ui == "terminal":
+            return EXIT_USAGE
+        keys, missing = {}, exc.names  # open the window/page on Settings → Keys only
+    args.missing_keys = missing
     terminal = TerminalDisplay()
     display: Display = terminal
     args.settings_service = None
+    args.keys_service = None
     if args.ui != "terminal":
         args.settings_service = make_settings_service(
             args, store, overridden, package_infos(default_packages_dir(), default_profiles_dir())
         )
+        args.keys_service = KeysService(keystore, os.environ)
     try:
         if args.ui == "browser":
-            display = WebDisplay(EventServer(settings=args.settings_service),
+            display = WebDisplay(EventServer(settings=args.settings_service,
+                                             keys=args.keys_service),
                                  echo=terminal.status)
-            asyncio.run(run_web(args, keys, display))
+            asyncio.run(run_web(args, keys, display, missing=missing))
         elif args.ui == "window":
             display, stopped = run_window(args, keys, terminal)
             if stopped:
@@ -1639,8 +1676,8 @@ def main(argv: list[str] | None = None) -> int:
             asyncio.run(run(args, keys, display))
     except KeyboardInterrupt:
         display.status("stopped")
-        return EXIT_OK
+        return EXIT_USAGE if missing else EXIT_OK
     except Exception as exc:
         _error(exc, keys, args.verbose)
         return EXIT_ERROR
-    return EXIT_OK
+    return EXIT_USAGE if missing else EXIT_OK

@@ -341,6 +341,23 @@ body.home-open .transcript { display: none; }
 .hint.override { color: var(--amber); }
 .home-path { margin-top: 12px; overflow-wrap: anywhere; }
 .home-error { margin: 0 0 12px; color: var(--danger); }
+.home-keys { margin-top: 12px; }
+.key-row { margin-top: 10px; }
+.key-head { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.key-label { font-size: 14px; }
+.key-state { color: var(--faint); font-size: 12px; text-align: right; }
+.key-state.set { color: var(--accent); }
+.key-form { display: flex; gap: 8px; margin-top: 6px; }
+.key-form input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
 
 .teams { margin: 6px 0 0; padding-left: 16px; color: var(--muted); }
 .teams .default { margin-left: 6px; color: var(--faint); font-size: 12px; }

@@ -18,11 +18,11 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper import cli, packages
+from dg_link_helper import cli, keychain, packages
 from dg_link_helper.engine.docs_index import Chunk, DocsIndex, LoadedDocs
 from dg_link_helper.eval import scorecard
 from dg_link_helper.events import TranscriptEvent
-from tests.fakes import FakeLlm, critic_json
+from tests.fakes import FakeKeychain, FakeLlm, critic_json
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -75,6 +75,22 @@ def _answer_cache_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) -> P
     folder = tmp_path_factory.mktemp("answers") / "answers"
     monkeypatch.setattr(cli, "ANSWERS_DIR", folder)
     return folder
+
+
+@pytest.fixture(autouse=True)
+def fake_keychain(monkeypatch: pytest.MonkeyPatch) -> FakeKeychain:
+    """Tests never touch the real macOS Keychain or run `security` (T63): `cli.make_keychain`
+    returns an empty in-memory FakeKeychain (this fixture, so tests can fill it), and the real
+    adapter's default subprocess runner fails loudly. Tests of `SecurityKeychain` inject a fake
+    `runner`."""
+    store = FakeKeychain()
+
+    def no_subprocess(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("tests must not run the real security tool")
+
+    monkeypatch.setattr(cli, "make_keychain", lambda: store)
+    monkeypatch.setattr(keychain, "_run", no_subprocess)
+    return store
 
 
 # ---------- background docs refresh (T36) ----------

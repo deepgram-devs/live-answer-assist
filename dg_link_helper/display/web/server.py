@@ -25,6 +25,12 @@ Security model (the page shows call content, so only this user's own page may re
   page as a ``settings`` message and its applies-now changes go to ``on_settings``; a bad one is
   answered to that page only with an ``error`` and nothing is saved. ``prefs`` is mirrored into
   the settings too.
+- Keys (Home view, T63): ``keys_get``, ``key_set`` (``name`` + ``value``) and ``key_clear``
+  (``name``) go to an injected ``keys`` object (cli.py's KeysService), which validates the name
+  against a fixed list and the value's shape and writes the macOS Keychain. Pages only ever get
+  a ``keys`` message with set / not set and the source per key, never a value. A key value is
+  never logged, echoed in an error or kept here; errors name the problem only. Keychain calls
+  run in a worker thread so a slow ``security`` tool can't stall the event loop.
 
 Pushing never blocks the caller: each client has a bounded queue (oldest message dropped when
 full) drained by its own sender task. Imports only ``dg_link_helper.events``, the stdlib and
@@ -92,10 +98,15 @@ OPEN_SCHEMES = ("http", "https")
 PREF_MODES = ("solid", "see-through")
 MIN_OPACITY, MAX_OPACITY = 20, 100
 SETTINGS_MESSAGE = "settings"
+KEYS_MESSAGE = "keys"
 # Debug outcomes that always follow a card with the same id (the others have no card).
 CARD_OUTCOMES = ("card", CARD_NO_ANSWER)
 
 log = logging.getLogger("dg_link_helper.display.web")
+# The websockets library logs every frame's content at DEBUG; frames can carry a key typed in
+# the Keys section, so the server's protocol logger never goes below INFO (even with -vv).
+ws_log = logging.getLogger("dg_link_helper.display.web.ws")
+ws_log.setLevel(logging.INFO)
 
 
 class SettingsBackend(Protocol):
@@ -104,6 +115,20 @@ class SettingsBackend(Protocol):
     def snapshot(self) -> dict[str, Any]: ...
 
     def update(self, values: Any) -> dict[str, Any]: ...
+
+
+class KeysBackend(Protocol):
+    """What the server needs for the Keys section (cli.py injects a KeysService).
+
+    `set`/`clear` raise ValueError for a bad name or value and RuntimeError when the Keychain
+    fails; neither message contains a key value.
+    """
+
+    def snapshot(self) -> dict[str, Any]: ...
+
+    def set(self, name: Any, value: Any) -> None: ...
+
+    def clear(self, name: Any) -> None: ...
 
 
 def _csp(port: int) -> str:
@@ -158,6 +183,7 @@ class EventServer:
         on_prefs: Callable[[str, int], None] | None = None,
         settings: SettingsBackend | None = None,
         on_settings: Callable[[dict[str, Any]], None] | None = None,
+        keys: KeysBackend | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         # opener(url) opens an approved link; resolved at call time so tests can patch it.
@@ -170,6 +196,8 @@ class EventServer:
         # Home view settings (validated by `settings`); applies-now changes go to on_settings.
         self._settings = settings
         self._on_settings = on_settings
+        # Keys section (Keychain; status only ever leaves this object, never values).
+        self._keys = keys
         self._clock = clock
         self._opened: dict[str, float] = {}  # url -> when it was last opened
         self._open_tasks: set[asyncio.Task[None]] = set()
@@ -219,6 +247,7 @@ class EventServer:
             server_header=None,
             max_size=MAX_CLIENT_MESSAGE_BYTES,
             close_timeout=CLOSE_TIMEOUT_S / 2,  # a stuck page never delays shutdown for long
+            logger=ws_log,  # never logs frame contents (see ws_log)
         )
 
     async def close(self) -> None:
@@ -375,6 +404,10 @@ class EventServer:
             self._reply_settings(queue)
         elif kind == "settings_put" and self._settings is not None:
             self._put_settings(data.get("values"), queue)
+        elif kind == "keys_get" and self._keys is not None and queue is not None:
+            await self._reply_keys(queue)
+        elif kind in ("key_set", "key_clear") and self._keys is not None:
+            await self._change_key(kind, data, queue)
 
     # ---------- settings ----------
 
@@ -424,6 +457,57 @@ class EventServer:
             except Exception as exc:
                 log.warning("web display: settings callback failed (%s)", type(exc).__name__)
 
+    # ---------- keys ----------
+
+    async def _keys_message(self, error: str = "") -> str | None:
+        """The page's `keys` message (status only), or None if it can't be built."""
+        try:
+            payload = dict(await asyncio.to_thread(self._keys.snapshot))  # type: ignore[union-attr]
+        except Exception as exc:
+            log.warning("web display: keys status unavailable (%s)", type(exc).__name__)
+            return None
+        payload.update({"type": KEYS_MESSAGE, "v": 1})
+        if error:
+            payload["error"] = error
+        return json.dumps(payload, ensure_ascii=False)
+
+    async def _reply_keys(self, queue: asyncio.Queue[str], error: str = "") -> None:
+        message = await self._keys_message(error)
+        if message is not None:
+            self._enqueue(queue, message)
+
+    async def _change_key(
+        self, kind: str, data: dict[str, Any], queue: asyncio.Queue[str] | None
+    ) -> None:
+        """Store or clear a key via the keys backend; broadcast the new status.
+
+        The value is passed straight through, never stored here; errors never include it (the
+        backend's messages name the problem only; `_safe_error` double-checks).
+        """
+        assert self._keys is not None
+        name, value = data.get("name"), data.pop("value", None)
+        try:
+            if kind == "key_set":
+                await asyncio.to_thread(self._keys.set, name, value)
+            else:
+                await asyncio.to_thread(self._keys.clear, name)
+        except (ValueError, RuntimeError) as exc:  # InvalidKeyError / KeychainError
+            error = _safe_error(exc, value, "could not save the key")
+            if isinstance(exc, RuntimeError):
+                log.warning("web display: %s", error)
+            if queue is not None:
+                await self._reply_keys(queue, error)
+            return
+        except Exception as exc:
+            log.warning("web display: could not change a key (%s)", type(exc).__name__)
+            if queue is not None:
+                await self._reply_keys(queue, "could not save the key")
+            return
+        message = await self._keys_message()
+        if message is not None:
+            for client in self._clients:
+                self._enqueue(client, message)
+
     def _mirror_prefs(self, mode: str, opacity: int) -> None:
         """Keep the settings' window look in step with the header toggle (window mode)."""
         if self._settings is None:
@@ -457,6 +541,16 @@ class EventServer:
             await asyncio.to_thread(opener, url)
         except Exception as exc:
             log.warning("web display: could not open a link (%s)", type(exc).__name__)
+
+
+def _safe_error(exc: BaseException, value: Any, fallback: str) -> str:
+    """The exception's message for the page, or `fallback` if it is empty or could contain the
+    submitted key value (defense in depth: the keys backend never puts values in messages)."""
+    message = " ".join(str(exc).split())[:200]
+    secret = value.strip() if isinstance(value, str) else ""
+    if not message or (secret and secret in message):
+        return fallback
+    return message
 
 
 def valid_prefs(mode: Any, opacity: Any) -> tuple[str, int] | None:

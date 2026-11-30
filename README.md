@@ -86,15 +86,45 @@ Always run the tool and tests through `.venv/bin/...` (for example `.venv/bin/dg
 
 ### API keys
 
-Set both keys in your shell. There is no `.env` file support, by design.
+Set both keys in your shell, or save them once in **Settings → Keys** (see
+[Keys](#keys-settings--keys) below). There is no `.env` file support, by design.
 
 ```sh
 export DEEPGRAM_API_KEY=your-deepgram-key
 export ANTHROPIC_API_KEY=your-anthropic-key
 ```
 
-If either is missing, the tool stops with an error that names the missing variable. Keys are passed
-to the Deepgram and Anthropic clients directly and are never printed or logged.
+Each key is read from its environment variable first, then from the macOS Keychain. If a key is
+in neither, the tool stops with an error that names it (with `--ui window` / `--ui browser` it
+opens the window on Settings instead, so you can add the key, then restart). Keys are passed to
+the Deepgram and Anthropic clients directly and are never printed or logged.
+
+#### Keys (Settings → Keys)
+
+The Home view (gear) has a **Keys** section with fields for the Anthropic, Deepgram and Notion
+keys (`ANTHROPIC_API_KEY`, `DEEPGRAM_API_KEY`, `NOTION_TOKEN`; the Notion key is only stored
+for now, for the in-app FAQ sync later). Paste a key and press Save:
+
+- It is stored in your **macOS login Keychain** as a generic password (service
+  `dg-link-helper`, account = the key name), using the `security` tool that ships with macOS.
+  You can see or delete it in Keychain Access.
+- The fields are **write-only**: the field clears as soon as you press Save, and the page only
+  ever shows **set / not set** and where the key comes from. A key value is never sent back to
+  the page, logged, written to `settings.json`, the session log, or an error message.
+- **Environment variables win.** If `ANTHROPIC_API_KEY` is exported, the section says "Set by
+  environment variable … (Keychain value unused)".
+- A key saved during a call is used from the **next call** (keys are fixed when a call starts).
+- **Clear** removes a key from the Keychain.
+- The server checks the key name (one of the three above) and its shape (not empty, at most 512
+  characters, no spaces or control characters) before storing it.
+- How the value reaches the Keychain: `security add-generic-password -w KEY` would put the key on
+  a command line, which any local user can read with `ps`. Instead the app runs `security -i`
+  and writes the `add-generic-password … -X <hex>` command to its standard input, so the key is
+  never on any process's command line. It then reads the key back to confirm the write. Reading
+  uses `security find-generic-password -w`, whose output goes through a pipe.
+- macOS may ask once whether `security` may use the Keychain item; allow it.
+- Not on macOS (or no `security` tool): the section says the Keychain is not available, and the
+  app works with environment variables as before.
 
 **Privacy (model training).** Every Deepgram streaming request is sent with `mip_opt_out=true`
 (always on, no flag), so call audio is excluded from Deepgram's Model Improvement Program. Deepgram's
@@ -450,6 +480,7 @@ returns). Each setting is labelled **applies now** or **next call**:
 | Package and audience | one of the packages in `packages/`; shows its routing teams | next call |
 | Window look | Solid / See-through + opacity (20-100%) | applies now |
 | Session log | on / off (same as `--session-log`) | next call |
+| Keys | Anthropic, Deepgram, Notion keys, stored in the macOS Keychain (see [Keys](#keys-settings--keys)) | next call |
 
 "Next call" means the next time you start the app: models, threshold, debug, package and session
 log are fixed when a call starts (the answer cache is keyed on them, and drafts are only built
@@ -1291,7 +1322,8 @@ integration are possible future phases. They are not part of this version.
 ## Troubleshooting
 
 **Error naming `DEEPGRAM_API_KEY` or `ANTHROPIC_API_KEY` at startup.** The key isn't set. Export it in the
-same shell you run the tool from (see API keys above). `.env` files are not read.
+same shell you run the tool from, or save it in Settings → Keys (see API keys above). `.env` files
+are not read.
 
 **"no system-audio input device matching 'BlackHole'".** BlackHole isn't installed or isn't visible
 yet. Install it, log out and back in, and check `dg-link-helper --list-devices`. If you use a
