@@ -23,6 +23,7 @@ import warnings
 import webbrowser
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Protocol
 
@@ -70,14 +71,20 @@ from dg_link_helper.engine.docs_index import (  # noqa: E402
     DOC_FETCHED,
     DOC_LINK_ONLY,
     DOC_STALE,
+    MANIFEST_FILE,
     Chunk,
+    DocsCache,
     DocsIndex,
     LoadedDocs,
     estimate_tokens,
     load_docs_index,
     run_in_daemon_thread,
 )
-from dg_link_helper.engine.docs_refresh import REFRESH_DEADLINE_S, refresh_docs  # noqa: E402
+from dg_link_helper.engine.docs_refresh import (  # noqa: E402
+    REFRESH_DEADLINE_S,
+    STALE_AFTER_S,
+    refresh_docs,
+)
 from dg_link_helper.engine.extra_sources import (  # noqa: E402
     LoadedExtras,
     extras_status,
@@ -86,12 +93,12 @@ from dg_link_helper.engine.extra_sources import (  # noqa: E402
 )
 from dg_link_helper.engine.faq import FaqHintRetriever, faq_chunks, faq_hints  # noqa: E402
 from dg_link_helper.engine.guards import check_card  # noqa: E402
+from dg_link_helper.engine.knowledge import is_docs_url  # noqa: E402
 from dg_link_helper.engine.llm import AnthropicLlm, LlmClient  # noqa: E402
 from dg_link_helper.engine.notes import (  # noqa: E402
     DEFAULT_MAX_FILES as NOTES_MAX_FILES,
     LoadedNotes,
     NoteCappedRetriever,
-    is_faq_chunk,
     is_internal_chunk,
     load_notes,
     with_notes,
@@ -119,6 +126,17 @@ from dg_link_helper.engine.stt import DEFAULT_MODEL as DEFAULT_STT_MODEL  # noqa
 from dg_link_helper.engine.stt import DEFAULT_STT, STT_ENGINES, DeepgramStt  # noqa: E402
 from dg_link_helper.engine.toc import build_toc, toc_page_count  # noqa: E402
 from dg_link_helper.events import CardEvent, DebugEvent, TranscriptEvent  # noqa: E402
+from dg_link_helper.knowledge_overlay import (  # noqa: E402
+    UPLOAD_KEY_PREFIX,
+    KnowledgeService,
+    OverlayError,
+    UrlOverlay,
+    knowledge_root,
+    merge_sources,
+    quartz_pdf_extractor,
+    uploads_path,
+    urls_path,
+)
 from dg_link_helper.packages import (  # noqa: E402
     DEFAULT_PACKAGE,
     LoadedFaq,
@@ -199,6 +217,9 @@ PROGRESS_FIRST_S = 2.0
 PROGRESS_EVERY_S = 5.0
 # Pre-call brief (--brief FILE / --brief-text): a few short lines, context only (T43b).
 BRIEF_MAX_BYTES = 2048
+# Window / browser page: at every Start, check the docs for changed pages in the background
+# unless the last full check is younger than this (rapid restarts don't refetch every page).
+START_CHECK_AFTER_S = 3600.0
 
 log = logging.getLogger("dg_link_helper.cli")
 
@@ -1077,6 +1098,7 @@ async def load_index(
         notes = await asyncio.to_thread(load_notes, args.notes_dir)
         status(_notes_status(notes))
         added.extend(notes.chunks)
+    added.extend(await load_uploads(args, status))
     added.extend(await load_faq(args, status))
     if added:
         index = await asyncio.to_thread(with_notes, index, added)
@@ -1154,8 +1176,50 @@ async def load_faq(
 
 
 def has_internal(args: argparse.Namespace, index: DocsIndex) -> bool:
-    """True if retrieval must cap internal chunks (notes on, or FAQ rows in the index)."""
-    return args.notes_dir is not None or any(is_faq_chunk(c) for c in index.chunks)
+    """True if retrieval must cap internal chunks (notes on, or FAQ rows or uploaded files in
+    the index)."""
+    return args.notes_dir is not None or any(is_internal_chunk(c) for c in index.chunks)
+
+
+# ---------- the user's own knowledge (T65): uploaded files, added approved URLs ----------
+
+
+def user_uploads_dir(args: argparse.Namespace) -> Path | None:
+    """`<user knowledge>/<package>/` for this run's package, or None without a user knowledge
+    folder (`args.user_knowledge_dir`, set by main / UiCalls)."""
+    root = getattr(args, "user_knowledge_dir", None)
+    if root is None:
+        return None
+    package = getattr(args, "knowledge_package", None)
+    try:
+        return uploads_path(Path(root), package.name if package is not None else DEFAULT_PACKAGE)
+    except OverlayError:
+        return None
+
+
+def user_urls_file(args: argparse.Namespace) -> Path | None:
+    """The user's approved-URLs overlay file, or None without a user knowledge folder."""
+    root = getattr(args, "user_knowledge_dir", None)
+    return urls_path(Path(root)) if root is not None else None
+
+
+async def load_uploads(
+    args: argparse.Namespace, status: Callable[[str], None]
+) -> list[Chunk]:
+    """The user's uploaded files for this package, loaded exactly like internal notes (URLs
+    neutralized, "internal note: <title>", never linked); [] if there are none."""
+    folder = user_uploads_dir(args)
+    if folder is None or not folder.is_dir():
+        return []
+    loaded = await asyncio.to_thread(load_notes, folder, key_prefix=UPLOAD_KEY_PREFIX)
+    if loaded.files or loaded.skipped:
+        status(f"your files: {loaded.files} loaded ({len(loaded.chunks)} chunks, knowledge "
+               f"only){_skipped_suffix(loaded)}")
+    return loaded.chunks
+
+
+def _skipped_suffix(notes: LoadedNotes) -> str:
+    return f", {len(notes.skipped)} skipped" if notes.skipped else ""
 
 
 def start_docs_refresh(
@@ -1169,12 +1233,15 @@ def start_docs_refresh(
 
     Skipped with --refresh-sources (already refreshed at startup) or --no-auto-refresh. Nothing
     waits on it, so its fetch deadline is REFRESH_DEADLINE_S (or --fetch-deadline if longer).
+    The cache counts as stale after `args.docs_check_after_s` (window / browser page: every
+    Start, see START_CHECK_AFTER_S), else STALE_AFTER_S.
     """
     if args.refresh_sources or not getattr(args, "auto_refresh", True):
         return None
     return asyncio.create_task(refresh_docs(
         sources, cache_dir=args.cache_dir, current=index, swap=swap, status=status,
         deadline_s=max(args.fetch_deadline, REFRESH_DEADLINE_S), load=load_docs_index,
+        stale_after_s=float(getattr(args, "docs_check_after_s", STALE_AFTER_S)),
         load_extra=extra_sources_loader(
             args, sources, refresh=True,
             deadline_s=max(args.fetch_deadline, REFRESH_DEADLINE_S),
@@ -1364,12 +1431,16 @@ def knowledge_key(args: argparse.Namespace) -> tuple[Any, ...]:
     """What the loaded knowledge depends on: the sources file (path + mtime/size), the docs
     cache folder's path, the notes (the files inside: count, newest mtime, total size,
     names), the package (name, version, FAQ file path + mtime/size), the extra sources'
-    paths, semantic search on/off and the fetch deadline. Same key at the next Start = the
-    knowledge is reused as is. Docs pages changed in the cache folder are not part of it: the
-    background docs refresh swaps those into the kept index."""
+    paths, semantic search on/off, the fetch deadline, and the user's own knowledge (the
+    approved-URLs overlay file's mtime/size, the uploaded files like the notes). Same key at
+    the next Start = the knowledge is reused as is. Docs pages changed in the cache folder are
+    not part of it: the background docs refresh swaps those into the kept index."""
     package = getattr(args, "knowledge_package", None)
     faq_path = getattr(args, "faq_path", None)
+    uploads, urls = user_uploads_dir(args), user_urls_file(args)
     return (
+        str(urls) if urls is not None else None, _stamp(urls),
+        str(uploads) if uploads is not None else None, _notes_stamp(uploads),
         str(args.sources), _stamp(args.sources), str(args.cache_dir),
         str(args.notes_dir) if args.notes_dir is not None else None,
         _notes_stamp(args.notes_dir),
@@ -1416,17 +1487,64 @@ class Knowledge:
             ttl, WARM_REUSE_S["5m"])
 
 
+class DocsRefreshState:
+    """The docs check the Knowledge section shows (window / browser page): which one is running
+    ("manual" for Refresh docs, "start" for the check at Start, "" for none) and its last
+    status line. Changed on the loop thread only; `on_change` (also on the loop thread) tells
+    the page."""
+
+    def __init__(self) -> None:
+        self.running = ""
+        self.line = ""
+        self.at = 0.0  # time.time() of `line`
+        self.task: asyncio.Task[Any] | None = None
+        self.on_change: Callable[[], None] | None = None
+
+    def changed(self) -> None:
+        if self.on_change is not None:
+            try:
+                self.on_change()
+            except Exception as exc:
+                log.warning("docs status update failed: %s", type(exc).__name__)
+
+    def status(self, show: Callable[[str], None]) -> Callable[[str], None]:
+        """A status callback that records the line, then shows it with `show`."""
+        def status(line: str) -> None:
+            self.line, self.at = line, time.time()
+            show(line)
+            self.changed()
+
+        return status
+
+    def track(self, task: asyncio.Task[Any], kind: str) -> None:
+        """Mark `task` as the running docs check until it ends (or is cancelled)."""
+        self.running, self.task = kind, task
+
+        def done(finished: asyncio.Task[Any]) -> None:
+            if self.task is finished:
+                self.running, self.task = "", None
+                self.changed()
+
+        task.add_done_callback(done)
+        self.changed()
+
+    def view(self) -> dict[str, Any]:
+        when = (datetime.fromtimestamp(self.at).strftime("%Y-%m-%d %H:%M") if self.at else "")
+        return {"running": self.running, "last": self.line, "last_at": when}
+
+
 class KnowledgeCache:
     """Keeps the last call's Knowledge for the next Start (window / browser page only).
 
     Only what doesn't depend on the call is kept: per-call state (search history, capture, STT,
     pipeline, answer cache, logs) is built fresh at every Start. When the key changes (another
-    package, a changed FAQ or sources file…) everything is loaded again and the old semantic
-    search is closed.
+    package, a changed FAQ or sources file, an uploaded file or added URL…) everything is loaded
+    again and the old semantic search is closed. `docs` tracks the background docs checks.
     """
 
     def __init__(self) -> None:
         self.current: Knowledge | None = None
+        self.docs = DocsRefreshState()
 
     def matches(self, args: argparse.Namespace) -> bool:
         return self.current is not None and self.current.key == knowledge_key(args)
@@ -1487,10 +1605,16 @@ def note_semantic_missing(knowledge: Knowledge, args: argparse.Namespace) -> Non
 
 
 def approved_sources(args: argparse.Namespace) -> list[Source]:
-    """The customer_safe=yes sources (SourcesError if there are none)."""
+    """The customer_safe=yes sources (SourcesError if there are none), plus the user's added
+    approved URLs (T65 overlay: approved Deepgram hosts only, checked again here; never a page
+    the sources file marks not customer-safe, never removing one)."""
     sources = load_sources(args.sources)
     if not sources:
         raise SourcesError(f"no customer_safe=yes sources in {args.sources}")
+    urls = user_urls_file(args)
+    added = UrlOverlay(urls).rows() if urls is not None else []
+    if added:
+        sources = merge_sources(sources, added, load_unsafe_urls(args.sources))
     return sources
 
 
@@ -1752,7 +1876,16 @@ async def _run(
         swap = semantic_swapper(
             semantic, semantic_task, index_swapper(search, retriever, loaded), pending_swaps
         )
-        refresh_task = start_docs_refresh(args, sources, index, swap, display.status)
+        docs_state = knowledge.docs if knowledge is not None else None
+        if docs_state is not None and docs_state.running:
+            display.status("docs refresh still running; this call uses the current docs")
+        else:
+            refresh_task = start_docs_refresh(
+                args, sources, index, swap,
+                docs_state.status(display.status) if docs_state is not None else display.status,
+            )
+            if refresh_task is not None and docs_state is not None:
+                docs_state.track(refresh_task, "start")
         async with contextlib.aclosing(stt.stream(capture.chunks())) as transcripts:
             sink = _transcript_sink(on_transcript, session)
             if sink is not None:
@@ -1861,6 +1994,7 @@ class UiCalls:
         settings: SettingsService | None = None,
         keys_service: KeysService | None = None,
         autostart: bool = False,
+        pdf_loader: Callable[[], Any] = quartz_pdf_extractor,
     ) -> None:
         self.base = base
         self.environ = environ
@@ -1877,6 +2011,14 @@ class UiCalls:
                                          apply_info=self.apply_info,
                                          describe_error=self.describe_error,
                                          on_end=self._on_end)
+        # The user's own knowledge (T65): uploaded files and added approved URLs, user level.
+        self.knowledge_root = knowledge_root(environ)
+        self.knowledge_service = KnowledgeService(
+            self.knowledge_root, package=self.upload_package, docs_status=self.docs_status,
+            refresh=self.refresh_docs, known_urls=self.known_urls, write_page=self.cache_page,
+            pdf_loader=pdf_loader,
+        )
+        self.knowledge.docs.on_change = self.knowledge_service.changed
 
     # ---------- per Start ----------
 
@@ -1889,6 +2031,8 @@ class UiCalls:
         text. Assigns nothing shared: the caller applies the overrides and defaults to the
         Home view on the loop thread (`apply_settings_view`)."""
         args = copy.deepcopy(self.base)
+        args.user_knowledge_dir = self.knowledge_root
+        args.docs_check_after_s = START_CHECK_AFTER_S  # check for changed pages per Start
         user = self.store.load()
         overridden = settings_overrides(args, self.environ)
         package = resolve_user_package(args, user, default_packages_dir(),
@@ -1995,9 +2139,87 @@ class UiCalls:
             self.apply_settings_view(view["overridden"], view["defaults"])
         return info
 
+    # ---------- Knowledge section (T65) ----------
+
+    def upload_package(self) -> str:
+        """The package the next Start uses (its uploaded files folder). Blocking."""
+        return resolve_user_package(self.base, self.store.load(), default_packages_dir(),
+                                    default_profiles_dir()).name
+
+    def known_urls(self) -> tuple[set[str], set[str]]:
+        """(approved, not customer-safe) URLs of the sources file the next Start uses. Blocking."""
+        args = self.resolve(brief=False)[0]
+        return ({source.url for source in load_sources(args.sources)},
+                set(load_unsafe_urls(args.sources)))
+
+    def cache_page(self, url: str, text: str) -> None:
+        """Keep an added docs page in the docs cache (the next Start needn't fetch it)."""
+        DocsCache(Path(self.base.cache_dir)).write(url, text)
+
+    def docs_status(self) -> dict[str, Any]:
+        """The Knowledge section's docs lines (blocking: reads the docs cache folder): cache
+        version and date, docs pages (+ how many are cached), when the last full check
+        finished, and the running / last background check."""
+        view: dict[str, Any] = {"version": DOCS_CACHE_VERSION, **self.knowledge.docs.view()}
+        try:
+            args = self.resolve(brief=False)[0]
+            sources = approved_sources(args)
+        except Exception as exc:
+            view["error"] = self.shown_message(exc)
+            return view
+        cache = DocsCache(Path(args.cache_dir))
+        urls = list(dict.fromkeys(s.url for s in sources if is_docs_url(s.url)))
+        refreshed = cache.refreshed_at(urls) if (cache.dir / MANIFEST_FILE).is_file() else None
+        view.update({
+            "pages": len(urls),
+            "cached": sum(1 for url in urls if cache.page_path(url).is_file()),
+            "date": docs_cache_date(cache.dir) or "",
+            "checked": (datetime.fromtimestamp(refreshed).strftime("%Y-%m-%d %H:%M")
+                        if refreshed else ""),
+        })
+        return view
+
+    def refresh_docs(self) -> str:
+        """Refresh docs (the Knowledge section's button; loop thread): refetch every docs page
+        in the background. "" when started, else why not. Never blocks a call: the running
+        call keeps its index; the next Start uses the refreshed pages."""
+        docs = self.knowledge.docs
+        if docs.running:
+            return "a docs check is already running"
+        docs.track(asyncio.create_task(self._refresh_docs()), "manual")
+        return ""
+
+    async def _refresh_docs(self) -> None:
+        display = self.display
+        docs = self.knowledge.docs
+        status = docs.status(display.status if display is not None else (lambda line: None))
+        started = time.time()
+        try:
+            args = (await asyncio.to_thread(self.resolve, brief=False))[0]
+            sources = await asyncio.to_thread(approved_sources, args)
+            kept = self.knowledge.current
+            current = kept.index if kept is not None else DocsIndex([])
+            swap = kept.swap_index if kept is not None else (lambda index: None)
+            deadline = max(args.fetch_deadline, REFRESH_DEADLINE_S)
+            outcome = await refresh_docs(
+                sources, cache_dir=args.cache_dir, current=current, swap=swap, status=status,
+                deadline_s=deadline, stale_after_s=0.0, load=load_docs_index,
+                load_extra=extra_sources_loader(args, sources, refresh=True,
+                                                deadline_s=deadline),
+            )
+            if outcome is None and docs.at < started:  # nothing cached yet: no line
+                status("docs not cached yet: they are fetched at the next Start")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.warning("docs refresh failed: %s", type(exc).__name__)
+            status(f"docs refresh failed: {self.shown_message(exc)}")
+
     async def close(self) -> None:
-        """The app is closing: stop a running call, then drop the kept knowledge."""
+        """The app is closing: stop a running call and docs refresh, then drop the kept
+        knowledge."""
         await self.controller.shutdown()
+        await stop_task(self.knowledge.docs.task)
         self.knowledge.close()
 
 
@@ -2018,6 +2240,10 @@ async def run_app(
     assert display is not None, "set UiCalls.display before run_app"
     server = display.server
     calls.controller.on_change = server.broadcast_app
+    service = getattr(calls, "knowledge_service", None)
+    if service is not None:
+        service.on_change = server.broadcast_knowledge
+        service.preload()  # PDFKit import in a worker thread, never on the loop
     await server.start()
     try:
         calls.controller.refresh()
@@ -2074,7 +2300,7 @@ def run_window(
     server = EventServer(
         on_close=window.close, on_collapse=window.collapse, on_prefs=window.save_prefs,
         settings=settings, on_settings=on_settings, keys=getattr(args, "keys_service", None),
-        calls=calls.controller,
+        calls=calls.controller, knowledge=calls.knowledge_service,
     )
     display = WebDisplay(server, echo=terminal.status)
     calls.display = display
@@ -2103,7 +2329,8 @@ def run_browser(args: argparse.Namespace, calls: UiCalls, terminal: TerminalDisp
             task.cancel()
 
         server = EventServer(on_close=close, settings=getattr(args, "settings_service", None),
-                             keys=getattr(args, "keys_service", None), calls=calls.controller)
+                             keys=getattr(args, "keys_service", None), calls=calls.controller,
+                             knowledge=calls.knowledge_service)
         calls.display = WebDisplay(server, echo=terminal.status)
         try:
             await run_app(calls, autostart=bool(getattr(args, "autostart", False)))
@@ -2191,6 +2418,7 @@ def main(argv: list[str] | None = None) -> int:
         return list_packages(default_packages_dir(), default_profiles_dir())
     store = SettingsStore(environ=os.environ)
     user = store.load()  # never raises; bad values are warnings
+    args.user_knowledge_dir = knowledge_root(os.environ)  # uploaded files, added URLs (T65)
     base = copy.deepcopy(args)  # the launch flags; each Start applies the settings again
     overridden = settings_overrides(args, os.environ)
     try:

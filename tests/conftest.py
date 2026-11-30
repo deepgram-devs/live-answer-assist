@@ -70,6 +70,15 @@ def _settings_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) -> Path:
 
 
 @pytest.fixture(autouse=True)
+def _user_knowledge_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) -> Path:
+    """Every test's user knowledge folder (T65: uploaded files, added approved URLs) is a fresh
+    temp folder, never the real ~/Library/Application Support/dg-link-helper/knowledge."""
+    folder = tmp_path_factory.mktemp("user-knowledge") / "knowledge"
+    monkeypatch.setenv("DG_LINK_HELPER_KNOWLEDGE", str(folder))
+    return folder
+
+
+@pytest.fixture(autouse=True)
 def _answer_cache_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) -> Path:
     """Every test's answer cache goes to a fresh temp folder, never the repo's .cache/."""
     folder = tmp_path_factory.mktemp("answers") / "answers"

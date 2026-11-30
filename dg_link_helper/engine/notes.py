@@ -228,12 +228,15 @@ def load_notes(
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     max_chunks: int = DEFAULT_MAX_CHUNKS,
     max_chunk_tokens: int = MAX_CHUNK_TOKENS,
+    key_prefix: str = "",
 ) -> LoadedNotes:
     """Load and chunk every `.md` note under `notes_dir` (sorted, so the result is stable).
 
-    Files beyond `max_files`, files over `max_file_bytes` and files whose chunks don't fit the
-    remaining `max_chunks` budget are skipped and logged. Raises NotesError if `notes_dir` is
-    not a directory.
+    Each chunk's key is `note:<key_prefix><relative path>`. A prefix keeps two note folders
+    (e.g. --notes-dir and the user's uploaded files) from sharing keys. Files beyond
+    `max_files`, files over `max_file_bytes` and files whose chunks don't fit the remaining
+    `max_chunks` budget are skipped and logged. Raises NotesError if `notes_dir` is not a
+    directory.
     """
     root = Path(notes_dir)
     if not root.is_dir():
@@ -253,7 +256,7 @@ def load_notes(
         except OSError as exc:
             skipped.append((rel, f"unreadable: {exc.strerror or type(exc).__name__}"))
             continue
-        pieces = note_chunks(text, key=rel, title=note_title(path.name),
+        pieces = note_chunks(text, key=key_prefix + rel, title=note_title(path.name),
                              max_tokens=max_chunk_tokens)
         if len(chunks) + len(pieces) > max_chunks:
             skipped.append((rel, f"chunk budget of {max_chunks} reached"))

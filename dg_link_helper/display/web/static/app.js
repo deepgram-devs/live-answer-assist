@@ -9,6 +9,9 @@
 // Start screen: the server's "app" message (call state + status info) shows the start screen
 // between calls; Start and Stop are sent as "start" / "stop" and guarded again in Python.
 // When the call count changes, the last call's cards and transcript are cleared.
+// Knowledge (Home view): docs status + "Refresh docs", your files (sent as base64 chunks over
+// the WebSocket, knowledge only, never links) and added approved URLs. Python validates every
+// file and URL again; URLs here are plain text, never clickable.
 "use strict";
 
 (function () {
@@ -341,6 +344,7 @@
     else if (event.type === "settings") handleSettings(event);
     else if (event.type === "keys") renderKeys(event);
     else if (event.type === "app") handleApp(event);
+    else if (event.type === "knowledge") renderKnowledge(event);
   }
 
   function send(message) {
@@ -357,6 +361,7 @@
       reset(); // the server replays its recent events on every connect
       send({ type: "settings_get" }); // no reply when this run offers no settings
       send({ type: "keys_get" });
+      send({ type: "knowledge_get" });
     });
     ws.addEventListener("message", (msg) => handle(msg.data));
     ws.addEventListener("close", () => {
@@ -438,6 +443,7 @@
     if (open) {
       send({ type: "settings_get" });
       send({ type: "keys_get" });
+      send({ type: "knowledge_get" });
     }
   }
 
@@ -649,6 +655,178 @@
       : "Keychain not available on this system: set the environment variables instead."));
     $("home-keys").replaceChildren(box);
     $("home-keys").hidden = false;
+  }
+
+  // ---------- home (knowledge) ----------
+
+  let uploading = false;
+
+  function kib(bytes) {
+    const n = Number(bytes) || 0;
+    return n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB";
+  }
+
+  function knowledgeSection(title) {
+    const box = el("section", "setting");
+    const head = el("div", "setting-head");
+    head.append(el("h3", null, title), el("span", "applies", APPLIES_LABEL.next_call));
+    box.append(head);
+    return box;
+  }
+
+  function removeRow(label, sub, onRemove) {
+    const li = el("li");
+    const name = el("span", "kn-name", label);
+    if (sub) name.append(el("span", "host", sub));
+    const remove = el("button", "text-btn", "Remove");
+    remove.type = "button";
+    remove.addEventListener("click", () => { remove.disabled = true; onRemove(); });
+    li.append(name, remove);
+    return li;
+  }
+
+  function toBase64(bytes) {
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 8192) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+    }
+    return btoa(binary);
+  }
+
+  // One upload at a time: numbered base64 chunks; Python checks name, size and content.
+  async function upload(file, chunkBytes, maxBytes) {
+    if (uploading || !file) return;
+    if (file.size > maxBytes) { knowledgeNotice("", "The file is over " + kib(maxBytes) + "."); return; }
+    uploading = true;
+    knowledgeNotice("Uploading " + file.name + "…", "");
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const id = Math.random().toString(36).slice(2, 12) || "u";
+      const step = Math.max(1024, Number(chunkBytes) || 196608);
+      let seq = 0;
+      for (let at = 0; at < bytes.length || seq === 0; at += step) {
+        const part = bytes.subarray(at, Math.min(at + step, bytes.length));
+        const msg = { type: "upload_chunk", upload: id, seq: seq, data: toBase64(part),
+          last: at + step >= bytes.length };
+        if (seq === 0) { msg.name = file.name; msg.size = bytes.length; }
+        send(msg);
+        seq += 1;
+        if (msg.last) break;
+      }
+    } catch (e) {
+      knowledgeNotice("", "Could not read the file.");
+    } finally {
+      uploading = false;
+    }
+  }
+
+  function knowledgeNotice(notice, error) {
+    const box = $("home-knowledge");
+    let line = box.querySelector(".kn-status");
+    if (!line) return;
+    line.className = "kn-status " + (error ? "home-error" : "kn-notice");
+    line.textContent = clean(error || notice);
+    line.hidden = !(error || notice);
+  }
+
+  function renderKnowledge(message) {
+    if (!message || message.unavailable) {
+      if (message && message.error) knowledgeNotice("", message.error);
+      return;
+    }
+    const out = [];
+    const status = el("p", "kn-status", "");
+    status.hidden = true;
+    out.push(status);
+
+    const docs = (message.docs && typeof message.docs === "object") ? message.docs : {};
+    const docsBox = knowledgeSection("Public docs");
+    if (docs.error) docsBox.append(el("p", "home-error", docs.error));
+    if (docs.pages != null) {
+      docsBox.append(el("p", "hint", Number(docs.pages) + " docs pages, " + Number(docs.cached) +
+        " cached · cache " + clean(docs.version) + (docs.date ? " from " + clean(docs.date) : "")));
+    }
+    if (docs.checked) docsBox.append(el("p", "hint", "Last full check: " + clean(docs.checked)));
+    if (docs.last) {
+      docsBox.append(el("p", "hint", "Last result: " + defangText(docs.last) +
+        (docs.last_at ? " (" + clean(docs.last_at) + ")" : "")));
+    }
+    const docsActions = el("div", "kn-actions");
+    const refresh = el("button", "text-btn", docs.running ? "Checking…" : "Refresh docs");
+    refresh.type = "button";
+    refresh.disabled = Boolean(docs.running);
+    refresh.addEventListener("click", () => { refresh.disabled = true; send({ type: "docs_refresh" }); });
+    docsActions.append(refresh);
+    docsBox.append(docsActions, el("p", "hint",
+      "Runs in the background; a running call keeps its docs. Changed pages are also checked " +
+      "at each Start (skipped if the last full check is under an hour old)."));
+    out.push(docsBox);
+
+    const limits = message.limits || {};
+    const filesBox = knowledgeSection("Your files" + (message.package ? " (" + clean(message.package) + ")" : ""));
+    if (message.package_error) filesBox.append(el("p", "home-error", message.package_error));
+    const files = el("ul", "kn-list");
+    (message.files || []).forEach((f) => files.append(removeRow(f.shown, kib(f.bytes),
+      () => send({ type: "file_remove", name: f.name }))));
+    if (files.childElementCount) filesBox.append(files);
+    else filesBox.append(el("p", "hint", "No files yet."));
+    const input = document.createElement("input");
+    input.type = "file";
+    input.className = "kn-file";
+    input.accept = message.pdf_available ? ".pdf,.md,.markdown,.txt" : ".md,.markdown,.txt";
+    input.setAttribute("aria-label", "Add a file");
+    input.addEventListener("change", () => {
+      const file = input.files && input.files[0];
+      input.value = "";
+      upload(file, message.chunk_bytes, Number(limits.max_upload_bytes) || 10485760);
+    });
+    const fileActions = el("div", "kn-actions");
+    fileActions.append(input);
+    filesBox.append(fileActions);
+    if (message.pdf_message) filesBox.append(el("p", "hint override", message.pdf_message));
+    filesBox.append(el("p", "hint", "PDF, Markdown or text, up to " +
+      kib(limits.max_upload_bytes || 10485760) + ". Knowledge only: cards never link these files; " +
+      "links inside them are hidden."));
+    out.push(filesBox);
+
+    const urlsBox = knowledgeSection("Approved URLs you added");
+    const urls = el("ul", "kn-list");
+    (message.urls || []).forEach((u) => urls.append(removeRow(u.title, u.url,
+      () => send({ type: "url_remove", url: u.url }))));
+    if (urls.childElementCount) urlsBox.append(urls);
+    else urlsBox.append(el("p", "hint", "None yet."));
+    const form = el("form", "kn-form");
+    // A re-render (e.g. a docs status update) keeps what is being typed, unless just sent.
+    const typed = message.notice ? null : $("home-knowledge").querySelector("form");
+    const url = document.createElement("input");
+    url.type = "url";
+    url.placeholder = "Page URL on " + ((limits.hosts || [])[1] ? clean(limits.hosts[1]) : "deepgram.com");
+    url.setAttribute("aria-label", "Page URL");
+    const title = document.createElement("input");
+    title.type = "text";
+    title.placeholder = "Title (optional)";
+    title.setAttribute("aria-label", "Page title");
+    const add = el("button", "text-btn", "Add URL");
+    add.type = "submit";
+    if (typed) {
+      url.value = typed.querySelector('input[type="url"]').value;
+      title.value = typed.querySelector('input[type="text"]').value;
+    }
+    form.append(url, title, add);
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (!url.value.trim()) return;
+      add.disabled = true;
+      knowledgeNotice("Checking the page…", "");
+      send({ type: "url_add", url: url.value.trim(), title: title.value.trim() || null });
+    });
+    urlsBox.append(form, el("p", "hint", "Only https pages on " +
+      (limits.hosts || []).map(clean).join(", ") + ". The page is fetched once to check it."));
+    out.push(urlsBox);
+
+    $("home-knowledge").replaceChildren(...out);
+    $("home-knowledge").hidden = false;
+    knowledgeNotice(message.notice || "", message.error || "");
   }
 
   function toggle(buttonId, apply) {

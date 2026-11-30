@@ -40,6 +40,15 @@ Security model (the page shows call content, so only this user's own page may re
   that page only with a ``notice``. After a settings or key change the start screen's info is
   re-read. ``reset_call`` (at each Start) forgets the previous call's cards, drafts, transcript
   and status lines, so a page that reconnects sees only the current call.
+- Knowledge (Home view, T65): ``knowledge_get``, ``docs_refresh``, ``upload_chunk``,
+  ``file_remove``, ``url_add`` and ``url_remove`` go to an injected ``knowledge`` object (cli.py's
+  KnowledgeService), which validates every value in Python (file name, kind, magic bytes, size,
+  URL host) before anything is stored; nothing from the page reaches the engine directly (the
+  files and URLs apply at the next Start). Uploads come as base64 chunks of at most
+  ``UPLOAD_CHUNK_BYTES`` (the HTTP side takes no request bodies), one upload at a time per
+  page, numbered in order, never more than the announced size or ``MAX_UPLOAD_BYTES``; a bad
+  chunk drops the upload. Pages get a ``knowledge`` message (docs status, files, added URLs);
+  errors and notices go to the sending page only. Blocking work runs in worker threads.
 
 Pushing never blocks the caller: each client has a bounded queue (oldest message dropped when
 full) drained by its own sender task. Imports only ``dg_link_helper.events``, the stdlib and
@@ -52,15 +61,19 @@ floating window (which must own the main thread on macOS) just loads ``server.ur
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import email.utils
 import json
 import logging
+import re
 import secrets
 import socket
 import time
 import webbrowser
 from collections import deque
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import parse_qs, urlsplit
@@ -98,7 +111,14 @@ TRANSCRIPT_BUFFER = 50
 STATUS_BUFFER = 5
 # Per-client queue; when a client falls this far behind, its oldest messages are dropped.
 CLIENT_QUEUE = 256
-MAX_CLIENT_MESSAGE_BYTES = 4096  # the page only sends small control messages
+# The page sends small control messages, and file uploads in base64 chunks (Knowledge):
+# UPLOAD_CHUNK_BYTES of file data is 4/3 as much base64, plus a little JSON.
+UPLOAD_CHUNK_BYTES = 192 * 1024
+_UPLOAD_CHUNK_B64 = 4 * ((UPLOAD_CHUNK_BYTES + 2) // 3)
+MAX_CLIENT_MESSAGE_BYTES = _UPLOAD_CHUNK_B64 + 4096
+# Transport cap per upload (the knowledge backend checks its own, equal cap again).
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+UPLOAD_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 CLOSE_TIMEOUT_S = 2.0
 OPEN_DEDUPE_S = 2.0  # a double click (or two pages) opens a link once
 PAGE_METHODS = ("GET", "HEAD")
@@ -109,6 +129,7 @@ MIN_OPACITY, MAX_OPACITY = 20, 100
 SETTINGS_MESSAGE = "settings"
 KEYS_MESSAGE = "keys"
 APP_MESSAGE = "app"
+KNOWLEDGE_MESSAGE = "knowledge"
 # Debug outcomes that always follow a card with the same id (the others have no card).
 CARD_OUTCOMES = ("card", CARD_NO_ANSWER)
 
@@ -155,6 +176,41 @@ class CallsBackend(Protocol):
     def stop(self) -> str: ...
 
     def refresh(self) -> None: ...
+
+
+class KnowledgeBackend(Protocol):
+    """What the server needs for the Knowledge section (cli.py injects a KnowledgeService).
+
+    `snapshot`, `check_upload`, `add_file`, `remove_file` and `remove_url` may block (run in a
+    worker thread, except `check_upload`, which is cheap); `add_url` is a coroutine;
+    `refresh_docs` runs on the loop thread and returns "" when accepted, else a reason.
+    Refusals raise ValueError with a message for the page.
+    """
+
+    def snapshot(self) -> dict[str, Any]: ...
+
+    def check_upload(self, name: Any, size: Any) -> None: ...
+
+    def add_file(self, name: Any, data: bytes) -> str: ...
+
+    def remove_file(self, name: Any) -> str: ...
+
+    async def add_url(self, url: Any, title: Any = None) -> str: ...
+
+    def remove_url(self, url: Any) -> str: ...
+
+    def refresh_docs(self) -> str: ...
+
+
+@dataclass
+class _Upload:
+    """One page's upload in progress: id, announced name and size, data so far, next chunk."""
+
+    id: str
+    name: Any
+    size: int
+    data: bytearray = field(default_factory=bytearray)
+    seq: int = 0
 
 
 def _csp(port: int) -> str:
@@ -211,6 +267,7 @@ class EventServer:
         on_settings: Callable[[dict[str, Any]], None] | None = None,
         keys: KeysBackend | None = None,
         calls: CallsBackend | None = None,
+        knowledge: KnowledgeBackend | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         # opener(url) opens an approved link; resolved at call time so tests can patch it.
@@ -227,6 +284,12 @@ class EventServer:
         self._keys = keys
         # Start screen: call state and Start / Stop (see CallsBackend).
         self._calls = calls
+        # Knowledge section: docs status/refresh, uploaded files, added approved URLs.
+        self._knowledge = knowledge
+        self._uploads: dict[asyncio.Queue[str], _Upload] = {}  # per page, one at a time
+        self._knowledge_tasks: set[asyncio.Task[None]] = set()
+        self._knowledge_broadcast: asyncio.Task[None] | None = None
+        self._knowledge_again = False
         self._clock = clock
         self._opened: dict[str, float] = {}  # url -> when it was last opened
         self._open_tasks: set[asyncio.Task[None]] = set()
@@ -288,7 +351,7 @@ class EventServer:
         if self._server is None:
             return
         server, self._server = self._server, None
-        for task in [*self._open_tasks, *self._key_tasks]:
+        for task in [*self._open_tasks, *self._key_tasks, *self._knowledge_tasks]:
             task.cancel()  # a worker thread itself finishes on its own
         server.close()
         try:
@@ -403,6 +466,7 @@ class EventServer:
             pass
         finally:
             self._clients.discard(queue)
+            self._uploads.pop(queue, None)
             sender.cancel()
             await asyncio.gather(sender, return_exceptions=True)
 
@@ -460,6 +524,172 @@ class EventServer:
             self._reply_app(queue)
         elif kind in ("start", "stop") and self._calls is not None:
             self._start_stop(kind, queue)
+        elif self._knowledge is not None and queue is not None:
+            self._on_knowledge(kind, data, queue)
+
+    # ---------- knowledge (Home view) ----------
+
+    def _on_knowledge(self, kind: Any, data: dict[str, Any], queue: asyncio.Queue[str]) -> None:
+        """Knowledge section messages (see module docstring); unknown types are ignored."""
+        backend = self._knowledge
+        assert backend is not None
+        if kind == "knowledge_get":
+            self._knowledge_task(self._reply_knowledge(queue))
+        elif kind == "docs_refresh":
+            try:
+                refused = backend.refresh_docs()
+            except Exception as exc:
+                log.warning("web display: docs refresh failed (%s)", type(exc).__name__)
+                refused = "could not start the docs refresh"
+            if refused:
+                self._knowledge_task(self._reply_knowledge(queue, error=str(refused)[:200]))
+        elif kind == "upload_chunk":
+            self._upload_chunk(data, queue)
+        elif kind == "file_remove":
+            self._knowledge_task(self._knowledge_action(
+                queue, lambda: asyncio.to_thread(backend.remove_file, data.get("name"))))
+        elif kind == "url_add":
+            url, title = data.get("url"), data.get("title")
+            self._knowledge_task(self._knowledge_action(
+                queue, lambda: backend.add_url(url, title)))
+        elif kind == "url_remove":
+            self._knowledge_task(self._knowledge_action(
+                queue, lambda: asyncio.to_thread(backend.remove_url, data.get("url"))))
+
+    def _knowledge_task(self, work: Any) -> None:
+        task = asyncio.create_task(work)
+        self._knowledge_tasks.add(task)
+        task.add_done_callback(self._knowledge_tasks.discard)
+
+    def _upload_refused(self, queue: asyncio.Queue[str], error: str) -> None:
+        self._uploads.pop(queue, None)
+        self._knowledge_task(self._reply_knowledge(queue, error=error))
+
+    def _upload_chunk(self, data: dict[str, Any], queue: asyncio.Queue[str]) -> None:
+        """Collect one base64 chunk of the page's upload; the last one hands the file to the
+        backend (in a worker thread). Any bad chunk drops the whole upload."""
+        assert self._knowledge is not None
+        upload_id, seq = data.get("upload"), data.get("seq")
+        chunk, last = data.get("data"), data.get("last")
+        if (not isinstance(upload_id, str) or not UPLOAD_ID_RE.match(upload_id)
+                or isinstance(seq, bool) or not isinstance(seq, int)
+                or not isinstance(chunk, str) or not isinstance(last, bool)):
+            self._upload_refused(queue, "upload refused: malformed message")
+            return
+        if seq == 0:  # a new upload (replaces one this page left unfinished)
+            size = data.get("size")
+            if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
+                self._upload_refused(queue, "the file is empty")
+                return
+            if size > MAX_UPLOAD_BYTES:
+                self._upload_refused(
+                    queue, f"the file is over {MAX_UPLOAD_BYTES // (1024 * 1024)} MB")
+                return
+            try:
+                self._knowledge.check_upload(data.get("name"), size)
+            except ValueError as exc:
+                self._upload_refused(queue, _short(exc, "upload refused"))
+                return
+            except Exception as exc:
+                log.warning("web display: upload check failed (%s)", type(exc).__name__)
+                self._upload_refused(queue, "upload refused")
+                return
+            current = _Upload(upload_id, data.get("name"), size)
+            self._uploads[queue] = current
+        else:
+            current = self._uploads.get(queue)
+            if current is None or current.id != upload_id or seq != current.seq:
+                self._upload_refused(queue, "upload interrupted; try again")
+                return
+        if len(chunk) > _UPLOAD_CHUNK_B64:
+            self._upload_refused(queue, "upload refused: chunk too large")
+            return
+        try:
+            raw = base64.b64decode(chunk, validate=True)
+        except (binascii.Error, ValueError):
+            self._upload_refused(queue, "upload refused: bad data")
+            return
+        if len(current.data) + len(raw) > current.size:
+            self._upload_refused(queue, "upload refused: more data than the file size")
+            return
+        current.data += raw
+        current.seq += 1
+        if not last:
+            return
+        self._uploads.pop(queue, None)
+        if len(current.data) != current.size:
+            self._knowledge_task(self._reply_knowledge(
+                queue, error="upload incomplete; try again"))
+            return
+        backend = self._knowledge
+        name, body = current.name, bytes(current.data)
+        self._knowledge_task(self._knowledge_action(
+            queue, lambda: asyncio.to_thread(backend.add_file, name, body)))
+
+    async def _knowledge_action(self, queue: asyncio.Queue[str], work: Callable[[], Any]) -> None:
+        """Run a change (`work()` returns an awaitable notice); on success every page gets the
+        new state and the sender the notice, on a refusal the sender gets the error."""
+        try:
+            notice = await work()
+        except ValueError as exc:  # OverlayError: our own wording for the page
+            await self._reply_knowledge(queue, error=_short(exc, "refused"))
+            return
+        except Exception as exc:
+            log.warning("web display: knowledge change failed (%s)", type(exc).__name__)
+            await self._reply_knowledge(queue, error="could not change the knowledge")
+            return
+        payload = await self._knowledge_payload()
+        if payload is None:
+            return
+        for client in self._clients:
+            if client is not queue:
+                self._enqueue(client, json.dumps(payload, ensure_ascii=False))
+        payload["notice"] = str(notice or "")[:200]
+        self._enqueue(queue, json.dumps(payload, ensure_ascii=False))
+
+    async def _knowledge_payload(self) -> dict[str, Any] | None:
+        try:
+            payload = dict(await asyncio.to_thread(self._knowledge.snapshot))  # type: ignore[union-attr]
+        except Exception as exc:
+            log.warning("web display: knowledge status unavailable (%s)", type(exc).__name__)
+            return None
+        payload.update({"type": KNOWLEDGE_MESSAGE, "v": 1, "chunk_bytes": UPLOAD_CHUNK_BYTES})
+        return payload
+
+    async def _reply_knowledge(
+        self, queue: asyncio.Queue[str], error: str = "", notice: str = ""
+    ) -> None:
+        payload = await self._knowledge_payload()
+        if payload is None:
+            payload = {"type": KNOWLEDGE_MESSAGE, "v": 1, "unavailable": True}
+        if error:
+            payload["error"] = error
+        if notice:
+            payload["notice"] = notice
+        self._enqueue(queue, json.dumps(payload, ensure_ascii=False))
+
+    def broadcast_knowledge(self) -> None:
+        """Push the knowledge state to every page (e.g. a docs check started or ended). Call on
+        the loop thread; calls while one is being built are folded into one more push."""
+        if self._knowledge is None:
+            return
+        if self._knowledge_broadcast is not None and not self._knowledge_broadcast.done():
+            self._knowledge_again = True
+            return
+        self._knowledge_broadcast = asyncio.create_task(self._push_knowledge())
+        self._knowledge_tasks.add(self._knowledge_broadcast)
+        self._knowledge_broadcast.add_done_callback(self._knowledge_tasks.discard)
+
+    async def _push_knowledge(self) -> None:
+        while True:
+            self._knowledge_again = False
+            payload = await self._knowledge_payload()
+            if payload is not None:
+                message = json.dumps(payload, ensure_ascii=False)
+                for client in self._clients:
+                    self._enqueue(client, message)
+            if not self._knowledge_again:
+                return
 
     # ---------- calls (start screen) ----------
 
@@ -671,6 +901,11 @@ class EventServer:
             await asyncio.to_thread(opener, url)
         except Exception as exc:
             log.warning("web display: could not open a link (%s)", type(exc).__name__)
+
+
+def _short(exc: BaseException, fallback: str) -> str:
+    """The exception's message on one line (at most 200 characters), or `fallback`."""
+    return " ".join(str(exc).split())[:200] or fallback
 
 
 def _safe_error(exc: BaseException, value: Any, fallback: str) -> str:

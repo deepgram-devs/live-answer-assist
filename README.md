@@ -979,6 +979,58 @@ deal details, unreleased plans).
 card request, like the docs. Only use notes you are allowed to send there, and keep them out of
 git.
 
+### Knowledge (Home view): docs, your files, added URLs
+
+In the window or browser page, the gear opens Home; its **Knowledge** sections show and change
+what the next call knows. Everything here is labelled **next Start**: a running call keeps the
+knowledge it started with, and the next press of Start reloads it (only when something changed).
+
+- **Public docs.** The docs cache version and date, how many docs pages there are (and how
+  many are cached), when the last full check finished and the last check's result.
+  **Refresh docs** refetches every docs page in the background (the same loader, deadline and
+  failure handling as the automatic refresh); it never blocks Start or a call, and a running
+  call keeps its docs. The window also checks for changed pages in the background at every
+  Start (skipped when the last full check is less than an hour old, so quick restarts don't
+  refetch everything). If a refresh is still running when you press Start, the call starts on
+  the current docs.
+- **Your files.** Add PDF, Markdown (`.md`) or text (`.txt`) files, up to 10 MB each, at most
+  50 per package. They are **knowledge only, never links**: they are treated exactly like
+  internal notes (see above): every URL in them becomes `[internal link]`, they show up as
+  `internal note: <file name>`, at most 2 internal chunks per question, and the allowlist drops
+  any card that tries to link them. Each file is checked in Python: extension, content
+  (a PDF must start with `%PDF-`; a text file must be UTF-8 with no binary content), size and
+  name (no paths, no hidden files). The text is kept (first 300 PDF pages, at most 200 KB of
+  text per file), not the original. PDF text extraction uses macOS PDFKit, which comes with
+  the window extra (`.venv/bin/pip install -e '.[ui]'`); without it PDF upload is turned off
+  with a message, and Markdown and text still work. Scanned PDFs (images only) have no text,
+  and a file whose text takes over 30 seconds to read is not added.
+  Files are sent to the app over the page's own token-protected connection, never to a server.
+- **Approved URLs you added.** Add a public Deepgram page that sources.csv doesn't list yet.
+  Only `https://` URLs on exactly `deepgram.com`, `www.deepgram.com` or
+  `developers.deepgram.com` are accepted: no other hosts or subdomains, no user name, port, IP
+  address, query, `%`-encoding, `..` segments or non-ASCII look-alike characters. The page is
+  fetched once to check it (and to read its title, or give your own); a page that doesn't load
+  within 20 seconds is not added. Redirects are followed by hand (at most 5), and every hop
+  must be `https` on one of those three hosts, so a redirect elsewhere or to `http` fails the
+  check. A page that sources.csv marks not customer-safe can't be added in any spelling of
+  its URL (http or https, `www.` or not, a default port, a query or `#fragment`, `%`-encoding,
+  doubled or trailing `/`, path case, or the docs page's `.md` copy). Added URLs join the allowlist from the next Start, so cards
+  may link them, and docs pages are indexed like any other. They can only add: a page that
+  `sources.csv` marks `customer_safe=no` can't be added, and nothing in sources.csv can be
+  removed from here. Remove buttons take your own additions off again.
+
+Where they are kept (user level, never in the repo; files 0600 in 0700 folders):
+
+| What | Where |
+|---|---|
+| Your files | `~/Library/Application Support/dg-link-helper/knowledge/<package>/` (one `.md` per file) |
+| Added URLs | `~/Library/Application Support/dg-link-helper/knowledge/approved_urls.csv` (sources.csv columns, all `customer_safe=yes`) |
+
+Set `DG_LINK_HELPER_KNOWLEDGE` to use another folder (default: `knowledge/` next to the
+settings file). The terminal UI (`--ui terminal`) reads the same folder at start. A hand-edited
+`approved_urls.csv` is checked again on every read: rows on other hosts, not `https`, or not
+`customer_safe=yes` are ignored.
+
 ### List audio devices
 
 ```sh

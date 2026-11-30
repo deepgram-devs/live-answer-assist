@@ -119,7 +119,8 @@ async def refresh_docs(
 ) -> RefreshOutcome | None:
     """Refresh the docs cache if it is stale and swap in the new index (None if fresh/empty).
 
-    Status lines: "docs cache is N days old — refreshing in background…", then
+    Status lines: "docs cache is N days old — refreshing in background…" (or "checking the
+    docs for changed pages in background…" when it is less than a day old), then
     "docs refreshed: X pages (Y changed | no changes, Z failed[, N not refreshed (deadline)])" or
     "docs refresh failed: <reason>; using cache from <date>". The index is swapped only if a
     page changed. `clock` is wall-clock time (age check and failure cache). `load_extra()`
@@ -139,7 +140,9 @@ async def refresh_docs(
     if age_s < stale_after_s:
         return None
     since = _cache_date(refreshed_at)
-    status(f"docs cache is {int(age_s // DAY_S)} days old — refreshing in background…")
+    days = int(age_s // DAY_S)
+    status(f"docs cache is {days} days old — refreshing in background…" if days
+           else "checking the docs for changed pages in background…")
     try:
         return await _refresh(
             sources, cache, current=current, swap=swap, status=status, since=since,

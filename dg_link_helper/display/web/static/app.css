@@ -363,6 +363,32 @@ body.home-open .transcript { display: none; }
 .teams .default,
 .choice .default { margin-left: 6px; color: var(--faint); font-size: 12px; }
 
+.kn-list { margin: 6px 0 0; padding: 0; list-style: none; }
+.kn-list li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 0;
+  border-top: 1px solid var(--border);
+}
+.kn-list li:first-child { border-top: 0; }
+.kn-name { min-width: 0; color: var(--muted); overflow-wrap: anywhere; }
+.kn-name .host { display: block; color: var(--faint); font-size: 12px; }
+.kn-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.kn-notice { margin: 0 0 12px; color: var(--accent); }
+.kn-form { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.kn-form input[type="url"],
+.kn-form input[type="text"] {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+.kn-file { color: var(--muted); font-size: 12px; max-width: 100%; }
+
 /* ---------- start screen (between calls) ---------- */
 
 .start {
