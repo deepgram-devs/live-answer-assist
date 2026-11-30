@@ -33,40 +33,41 @@ class _StubDisplay:
         self.statuses.append(text)
 
 
-def test_window_missing_keys_opens_settings_only_and_exits_2_on_close(
+def test_window_missing_keys_opens_start_screen_and_exits_0_on_close(
     fakes, monkeypatch, capsys
 ) -> None:
+    """T64: missing keys no longer mean a settings-only page and exit 2; the start screen
+    disables Start, and closing the window is a normal exit."""
     monkeypatch.delenv("DEEPGRAM_API_KEY")
     monkeypatch.setattr(cli, "check_ui", lambda ui: None)  # no pywebview needed
     seen: dict[str, Any] = {}
 
-    def fake_run_window(args, keys, terminal):
-        seen.update(keys=dict(keys), missing=list(args.missing_keys),
-                    service=args.keys_service)
+    def fake_run_window(args, calls, terminal):
+        seen.update(info=calls.info(), service=args.keys_service)
         return _StubDisplay(), True  # the user closed the window
 
     monkeypatch.setattr(cli, "run_window", fake_run_window)
-    assert cli.main(_replay_args(fakes, "--ui", "window")) == 2
-    assert seen["keys"] == {} and seen["missing"] == ["DEEPGRAM_API_KEY"]
+    assert cli.main(_replay_args(fakes, "--ui", "window")) == 0
+    assert seen["info"]["keys_missing"] == ["Deepgram"]
     assert isinstance(seen["service"], KeysService)
     assert fakes["llm_keys"] == []
 
 
-def test_browser_missing_keys_ctrl_c_is_exit_2(fakes, monkeypatch) -> None:
+def test_browser_missing_keys_ctrl_c_is_exit_0(fakes, monkeypatch) -> None:
     monkeypatch.delenv("ANTHROPIC_API_KEY")
 
-    async def interrupted(*args: Any, **kw: Any) -> None:
+    def interrupted(*args: Any, **kw: Any) -> None:
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(cli, "run_web", interrupted)
-    assert cli.main(_replay_args(fakes, "--ui", "browser")) == 2
+    monkeypatch.setattr(cli, "run_browser", interrupted)
+    assert cli.main(_replay_args(fakes, "--ui", "browser")) == 0
 
 
 def test_browser_with_keys_ctrl_c_is_still_exit_0(fakes, monkeypatch) -> None:
-    async def interrupted(*args: Any, **kw: Any) -> None:
+    def interrupted(*args: Any, **kw: Any) -> None:
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(cli, "run_web", interrupted)
+    monkeypatch.setattr(cli, "run_browser", interrupted)
     assert cli.main(_replay_args(fakes, "--ui", "browser")) == 0
 
 
@@ -123,6 +124,9 @@ def test_key_clear_with_a_stray_value_never_echoes_it() -> None:
             {"type": "key_clear", "name": "NOTION_TOKEN", "value": SECRET}), queue)
         await server._on_message(json.dumps(
             {"type": "key_set", "name": SECRET, "value": SECRET}), queue)
+        # T64: Keychain work runs in background tasks, off the page's receive loop
+        while server._key_tasks:  # type: ignore[attr-defined]
+            await asyncio.gather(*server._key_tasks)  # type: ignore[attr-defined]
         out = []
         while not queue.empty():
             out.append(queue.get_nowait())

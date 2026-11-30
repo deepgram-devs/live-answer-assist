@@ -30,7 +30,16 @@ Security model (the page shows call content, so only this user's own page may re
   against a fixed list and the value's shape and writes the macOS Keychain. Pages only ever get
   a ``keys`` message with set / not set and the source per key, never a value. A key value is
   never logged, echoed in an error or kept here; errors name the problem only. Keychain calls
-  run in a worker thread so a slow ``security`` tool can't stall the event loop.
+  run in a worker thread, in a background task, so a slow ``security`` tool stalls neither the
+  event loop nor the page's other control messages.
+- Calls (start screen, T64): ``app_get``, ``start`` and ``stop`` go to an injected ``calls``
+  object (cli.py's CallController), which guards double Start, Start while stopping and Stop
+  when idle. Pages get an ``app`` message (call state, how the last call ended, an error line
+  for the start screen and status info such as package, keys set / not set, audio and model,
+  never a key value); it is broadcast on every change, and a refused Start/Stop is answered to
+  that page only with a ``notice``. After a settings or key change the start screen's info is
+  re-read. ``reset_call`` (at each Start) forgets the previous call's cards, drafts, transcript
+  and status lines, so a page that reconnects sees only the current call.
 
 Pushing never blocks the caller: each client has a bounded queue (oldest message dropped when
 full) drained by its own sender task. Imports only ``dg_link_helper.events``, the stdlib and
@@ -99,6 +108,7 @@ PREF_MODES = ("solid", "see-through")
 MIN_OPACITY, MAX_OPACITY = 20, 100
 SETTINGS_MESSAGE = "settings"
 KEYS_MESSAGE = "keys"
+APP_MESSAGE = "app"
 # Debug outcomes that always follow a card with the same id (the others have no card).
 CARD_OUTCOMES = ("card", CARD_NO_ANSWER)
 
@@ -129,6 +139,22 @@ class KeysBackend(Protocol):
     def set(self, name: Any, value: Any) -> None: ...
 
     def clear(self, name: Any) -> None: ...
+
+
+class CallsBackend(Protocol):
+    """What the server needs for the start screen (cli.py injects a CallController).
+
+    `start`/`stop` return "" when accepted, else a short reason (no secrets); `refresh`
+    re-reads the start screen's info in the background. Called on the loop thread.
+    """
+
+    def snapshot(self) -> dict[str, Any]: ...
+
+    def start(self) -> str: ...
+
+    def stop(self) -> str: ...
+
+    def refresh(self) -> None: ...
 
 
 def _csp(port: int) -> str:
@@ -184,6 +210,7 @@ class EventServer:
         settings: SettingsBackend | None = None,
         on_settings: Callable[[dict[str, Any]], None] | None = None,
         keys: KeysBackend | None = None,
+        calls: CallsBackend | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         # opener(url) opens an approved link; resolved at call time so tests can patch it.
@@ -198,9 +225,12 @@ class EventServer:
         self._on_settings = on_settings
         # Keys section (Keychain; status only ever leaves this object, never values).
         self._keys = keys
+        # Start screen: call state and Start / Stop (see CallsBackend).
+        self._calls = calls
         self._clock = clock
         self._opened: dict[str, float] = {}  # url -> when it was last opened
         self._open_tasks: set[asyncio.Task[None]] = set()
+        self._key_tasks: set[asyncio.Task[None]] = set()  # Keychain work off the receive loop
         self.token = secrets.token_urlsafe(24)
         self._server: Server | None = None
         self._port = 0
@@ -255,8 +285,8 @@ class EventServer:
         if self._server is None:
             return
         server, self._server = self._server, None
-        for task in self._open_tasks:
-            task.cancel()  # the opener thread itself finishes on its own
+        for task in [*self._open_tasks, *self._key_tasks]:
+            task.cancel()  # a worker thread itself finishes on its own
         server.close()
         try:
             await asyncio.wait_for(server.wait_closed(), CLOSE_TIMEOUT_S)
@@ -290,6 +320,16 @@ class EventServer:
             self._statuses.append(entry)
         for queue in self._clients:
             self._enqueue(queue, message)
+
+    def reset_call(self) -> None:
+        """A new call starts: forget the last call's cards, drafts, transcript, status lines
+        and card links (pages clear their own view when the `app` message's call count
+        changes)."""
+        self._cards.clear()
+        self._debug.clear()
+        self._transcript.clear()
+        self._statuses.clear()
+        self._card_urls.clear()
 
     def _enqueue(self, queue: asyncio.Queue[str], message: str) -> None:
         """Put without waiting; a full queue (slow client) loses its oldest message."""
@@ -346,6 +386,9 @@ class EventServer:
 
     async def _handler(self, connection: ServerConnection) -> None:
         queue: asyncio.Queue[str] = asyncio.Queue(CLIENT_QUEUE)
+        app = self._app_message()
+        if app is not None:  # the start screen state first, then the call's events
+            self._enqueue(queue, app)
         for message in self._replay():  # snapshot + register with no await in between
             self._enqueue(queue, message)
         self._clients.add(queue)
@@ -371,7 +414,8 @@ class EventServer:
     async def _on_message(
         self, message: str | bytes, queue: asyncio.Queue[str] | None = None
     ) -> None:
-        """Handle a control message from the page (open, close, collapse, prefs, settings).
+        """Handle a control message from the page (open, close, collapse, prefs, settings,
+        keys, app_get, start, stop).
 
         `queue` is the sending page's queue (settings replies go to that page only).
 
@@ -405,9 +449,64 @@ class EventServer:
         elif kind == "settings_put" and self._settings is not None:
             self._put_settings(data.get("values"), queue)
         elif kind == "keys_get" and self._keys is not None and queue is not None:
-            await self._reply_keys(queue)
+            self._key_task(self._reply_keys(queue))
         elif kind in ("key_set", "key_clear") and self._keys is not None:
-            await self._change_key(kind, data, queue)
+            name, value = data.get("name"), data.pop("value", None)
+            self._key_task(self._change_key(kind, name, value, queue))
+        elif kind == "app_get" and self._calls is not None and queue is not None:
+            self._reply_app(queue)
+        elif kind in ("start", "stop") and self._calls is not None:
+            self._start_stop(kind, queue)
+
+    # ---------- calls (start screen) ----------
+
+    def _app_message(self, notice: str = "") -> str | None:
+        """The page's `app` message, or None without a calls backend (or if it fails)."""
+        if self._calls is None:
+            return None
+        try:
+            payload = dict(self._calls.snapshot())
+        except Exception as exc:
+            log.warning("web display: call state unavailable (%s)", type(exc).__name__)
+            return None
+        payload.update({"type": APP_MESSAGE, "v": 1})
+        if notice:
+            payload["notice"] = notice
+        return json.dumps(payload, ensure_ascii=False)
+
+    def _reply_app(self, queue: asyncio.Queue[str], notice: str = "") -> None:
+        message = self._app_message(notice)
+        if message is not None:
+            self._enqueue(queue, message)
+
+    def broadcast_app(self) -> None:
+        """Push the current call state to every page (the calls backend calls this on every
+        change). Call on the loop thread."""
+        message = self._app_message()
+        if message is not None:
+            for client in self._clients:
+                self._enqueue(client, message)
+
+    def _start_stop(self, kind: str, queue: asyncio.Queue[str] | None) -> None:
+        """Start or Stop a call; a refusal (double Start, Stop when idle…) goes to that page
+        only. Accepted changes are broadcast by the backend itself (`broadcast_app`)."""
+        assert self._calls is not None
+        try:
+            refused = self._calls.start() if kind == "start" else self._calls.stop()
+        except Exception as exc:
+            log.warning("web display: %s failed (%s)", kind, type(exc).__name__)
+            refused = f"could not {kind} the call"
+        if refused and queue is not None:
+            self._reply_app(queue, str(refused)[:200])
+
+    def _refresh_calls(self) -> None:
+        """Settings or keys changed: re-read the start screen's info (in the background)."""
+        if self._calls is None:
+            return
+        try:
+            self._calls.refresh()
+        except Exception as exc:
+            log.warning("web display: call status refresh failed (%s)", type(exc).__name__)
 
     # ---------- settings ----------
 
@@ -451,6 +550,7 @@ class EventServer:
                 self._reply_settings(queue, "could not save settings")
             return
         self._broadcast_settings()
+        self._refresh_calls()
         if applied_now and self._on_settings is not None:
             try:
                 self._on_settings(applied_now)
@@ -458,6 +558,13 @@ class EventServer:
                 log.warning("web display: settings callback failed (%s)", type(exc).__name__)
 
     # ---------- keys ----------
+
+    def _key_task(self, work: Any) -> None:
+        """Run Keychain work in the background, so a slow `security` call never holds up the
+        page's other control messages (Start, Stop, settings)."""
+        task = asyncio.create_task(work)
+        self._key_tasks.add(task)
+        task.add_done_callback(self._key_tasks.discard)
 
     async def _keys_message(self, error: str = "") -> str | None:
         """The page's `keys` message (status only), or None if it can't be built."""
@@ -477,7 +584,7 @@ class EventServer:
             self._enqueue(queue, message)
 
     async def _change_key(
-        self, kind: str, data: dict[str, Any], queue: asyncio.Queue[str] | None
+        self, kind: str, name: Any, value: Any, queue: asyncio.Queue[str] | None
     ) -> None:
         """Store or clear a key via the keys backend; broadcast the new status.
 
@@ -485,7 +592,6 @@ class EventServer:
         backend's messages name the problem only; `_safe_error` double-checks).
         """
         assert self._keys is not None
-        name, value = data.get("name"), data.pop("value", None)
         try:
             if kind == "key_set":
                 await asyncio.to_thread(self._keys.set, name, value)
@@ -507,6 +613,7 @@ class EventServer:
         if message is not None:
             for client in self._clients:
                 self._enqueue(client, message)
+        self._refresh_calls()
 
     def _mirror_prefs(self, mode: str, opacity: int) -> None:
         """Keep the settings' window look in step with the header toggle (window mode)."""
@@ -583,3 +690,7 @@ class WebDisplay:
 
     def transcript(self, event: TranscriptEvent) -> None:
         self.server.push(event)
+
+    def new_call(self) -> None:
+        """A new call starts (Start on the start screen): drop the last call's buffered events."""
+        self.server.reset_call()

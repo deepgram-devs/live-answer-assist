@@ -35,6 +35,7 @@ from tests.test_web_window import (
     _pipeline_threads,
     _shown_window,
     fake_webview,
+    press_start,
 )
 
 NE = FixPoint.NORTH | FixPoint.EAST
@@ -247,6 +248,7 @@ def test_cli_window_live_capture_end_keeps_window_open_until_closed(
     seen: dict[str, Any] = {}
 
     def close_when_finished(window: FakeWindow) -> None:
+        press_start(window)  # T64: the window opens on the start screen
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline and not window.gone.is_set():
             status = servers[0]._statuses[-1] if servers and servers[0]._statuses else None

@@ -44,6 +44,8 @@
             <path d="m6 15 6-6 6 6"/>
           </svg>
         </button>
+        <button id="btn-stop" class="text-btn stop-btn" type="button" title="Stop this call"
+                aria-label="Stop this call" hidden>Stop</button>
         <button id="btn-home" class="icon-btn" type="button" aria-pressed="false"
                 title="Home and settings" aria-label="Open home and settings" hidden>
           <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -51,7 +53,7 @@
             <circle cx="12" cy="12" r="3"/>
           </svg>
         </button>
-        <button id="btn-close" class="icon-btn" type="button" title="Close (stops the app)"
+        <button id="btn-close" class="icon-btn" type="button" title="Close (quits the app)"
                 aria-label="Close and stop" hidden>
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M18 6 6 18"/>
@@ -60,6 +62,21 @@
         </button>
       </div>
     </header>
+
+    <!-- Start screen (T64): shown between calls when the app offers Start / Stop. Built by
+         app.js from the server's "app" message; Start and Stop are checked again in Python. -->
+    <section id="start" class="start" aria-label="Start a call" hidden>
+      <h2 class="start-title">Ready for a call</h2>
+      <p id="start-error" class="start-error" role="alert" hidden></p>
+      <p id="start-notice" class="hint" role="status" hidden></p>
+      <dl id="start-info" class="start-info"></dl>
+      <p id="start-keys" class="start-keys" hidden></p>
+      <div class="start-actions">
+        <button id="btn-start" class="start-btn" type="button">Start</button>
+        <button id="btn-start-settings" class="text-btn" type="button">Settings</button>
+      </div>
+      <p id="start-last" class="hint"></p>
+    </section>
 
     <section id="transcript" class="transcript" aria-label="Live transcript" hidden>
       <h2 class="label">Transcript</h2>

@@ -146,6 +146,10 @@ class FakeKeychain:
         self._check("get", name)
         return self.values.get(name)
 
+    def has(self, name: str) -> bool:
+        self._check("has", name)
+        return bool(self.values.get(name))
+
     def set(self, name: str, value: str) -> None:
         self._check("set", name)
         self.values[name] = value

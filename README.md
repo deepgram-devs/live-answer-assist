@@ -95,9 +95,11 @@ export ANTHROPIC_API_KEY=your-anthropic-key
 ```
 
 Each key is read from its environment variable first, then from the macOS Keychain. If a key is
-in neither, the tool stops with an error that names it (with `--ui window` / `--ui browser` it
-opens the window on Settings instead, so you can add the key, then restart). Keys are passed to
-the Deepgram and Anthropic clients directly and are never printed or logged.
+in neither, the terminal UI stops with an error that names it (exit code 2). With `--ui window` /
+`--ui browser` the app still opens on its [start screen](#start-screen): Start is disabled and the
+screen says which key is missing and to add it in Settings → Keys; once it is saved, press Start
+(no restart needed: keys are read again at every Start). Keys are passed to the Deepgram and
+Anthropic clients directly and are never printed or logged.
 
 #### Keys (Settings → Keys)
 
@@ -113,7 +115,9 @@ for now, for the in-app FAQ sync later). Paste a key and press Save:
   the page, logged, written to `settings.json`, the session log, or an error message.
 - **Environment variables win.** If `ANTHROPIC_API_KEY` is exported, the section says "Set by
   environment variable … (Keychain value unused)".
-- A key saved during a call is used from the **next call** (keys are fixed when a call starts).
+- A key saved during a call is used from the **next Start** (keys are fixed while a call runs and
+  read again, env first, then Keychain, every time you press Start; in the terminal UI, at the
+  next app start).
 - **Clear** removes a key from the Keychain.
 - The server checks the key name (one of the three above) and its shape (not empty, at most 512
   characters, no spaces or control characters) before storing it.
@@ -121,7 +125,9 @@ for now, for the in-app FAQ sync later). Paste a key and press Save:
   a command line, which any local user can read with `ps`. Instead the app runs `security -i`
   and writes the `add-generic-password … -X <hex>` command to its standard input, so the key is
   never on any process's command line. It then reads the key back to confirm the write. Reading
-  uses `security find-generic-password -w`, whose output goes through a pipe.
+  a key for a call uses `security find-generic-password -w`, whose output goes through a pipe.
+  Showing **set / not set** runs `security find-generic-password` *without* `-w` (exit status 0
+  = set, 44 = not set), so the value is never read just to show a status.
 - macOS may ask once whether `security` may use the Keychain item; allow it.
 - Not on macOS (or no `security` tool): the section says the Keychain is not available, and the
   app works with environment variables as before.
@@ -257,8 +263,13 @@ dg-link-helper --replay call.wav | --live | --list-devices | --list-profiles | -
   --ui terminal|window|browser
                            where cards appear (default: terminal); browser opens the card
                            page in your default browser (see Card page); window is the
-                           floating card window (needs the ui extra)
-  --debug                  testing only: also show each draft (not approved) with its score
+                           floating card window (needs the ui extra). Window and browser open
+                           on a start screen (see Start screen)
+  --autostart              window/browser: skip the start screen, start the call right away
+                           and exit when it ends on its own (for scripted runs)
+  --debug/--no-debug       testing only: also show each draft (not approved) with its score;
+                           --no-debug turns off a debug panel saved in Settings (default:
+                           settings file, else off)
   --min-score N            critic score a card needs, 1-10 (default: env MIN_CRITIC_SCORE,
                            else profile min_score, else 8)
   --quote-check/--no-quote-check
@@ -282,8 +293,10 @@ dg-link-helper --replay call.wav | --live | --list-devices | --list-profiles | -
   -vv                      also log raw writer/critic output (DEBUG)
 ```
 
-You can also run `.venv/bin/python -m dg_link_helper ...`. Start it manually before or during the
-call and stop it with Ctrl-C.
+You can also run `.venv/bin/python -m dg_link_helper ...`. In the terminal UI it starts listening
+right away; start it manually before or during the call and stop it with Ctrl-C. The card window
+and card page open on a [start screen](#start-screen) instead: press **Start** for each call and
+**Stop** to end it.
 
 ### Live call
 
@@ -311,7 +324,7 @@ To test the window, redirect cards and drafts in one go (needs the `ui` extra):
 .venv/bin/dg-link-helper --live --mic-as-customer --ui window --debug
 ```
 
-Ask a question the docs cover (a card), one they can't answer, such as "why is that limit what it
+Press **Start**, then ask a question the docs cover (a card), one they can't answer, such as "why is that limit what it
 is?" (a "No approved answer — ask: <team>" card plus the DEBUG panel with the draft and its score),
 and some small talk (nothing).
 
@@ -425,7 +438,7 @@ Status lines still print in the terminal in every mode.
 ```
 
 A small dark window (about 380×560) opens at the top right of the screen and stays on top of the
-meeting. The newest card is on top and older ones are dimmed below it (the last 10 are kept);
+meeting. It opens on the [start screen](#start-screen); press Start for the call. The newest card is on top and older ones are dimmed below it (the last 10 are kept);
 "No approved answer — ask: <team>" cards are amber, and with `--debug` a dashed "DEBUG — draft,
 not approved" panel sits under its card. The header has:
 
@@ -437,13 +450,63 @@ not approved" panel sits under its card. The header has:
 - a **transcript** toggle: a collapsible live transcript (finals only, You / Customer), collapsed
   by default, for catching up;
 - **collapse**: shrink the window to a small pill (click again to expand);
-- **close**: stops the app (same as Ctrl-C).
+- **Stop** (during a call): ends the call and returns to the start screen (see below);
+- the **gear**: the Home view (settings), also during a call;
+- **close**: quits the app, stopping any call (same as Ctrl-C).
 
 Drag the window by its header (the status area). Clicking a link opens it in your default
 browser; only links that were on an approved card can be opened. Each card shows its latency and
-confidence as small labels. When the replay finishes or `--live` capture ends, the window stays
-open ("replay finished — close this window to exit", or "capture ended — …") so you can read the
-cards; close it to exit.
+confidence as small labels. When the replay finishes or `--live` capture ends, the window goes
+back to the start screen and keeps the last call's cards readable (dimmed) below it until the
+next Start.
+
+### Start screen
+
+`--ui window` and `--ui browser` open on a start screen instead of listening right away. It
+shows what the next call will run with:
+
+- the package and its FAQ age (with the 7-day warning), the docs cache date, and whether the
+  knowledge is already loaded (a later Start reuses it);
+- the keys, **set / not set** only (never a value);
+- the audio: the replay file, or the selected mic → You and system device → Customer (or solo
+  test mode);
+- the model preset, strictness, debug panel and session log, plus any flag that overrides a
+  saved setting this run.
+
+Press **Start** to begin a call: capture, Deepgram, the engine and (if on) a new session log file
+start. **Stop** (in the header) ends the call cleanly: capture, the Deepgram connection, the
+engine's tasks and the session log are closed, and the start screen comes back. Press Start again
+for the next call; the app keeps running. Closing the window (or the close button, or Ctrl-C)
+stops everything and quits.
+
+- **Every Start reads the settings file and the keys again** (env first, then Keychain), so a
+  setting labelled *next Start* and a key saved in Settings → Keys apply from the next Start.
+  Command-line flags still win, as always.
+- **Start is disabled while a key is missing**, with a note pointing to Settings → Keys. Start
+  can't be pressed twice, while a call is still stopping, and Stop does nothing when no call
+  runs (checked in Python, not just in the page).
+- **Errors end the call, not the app.** If a call fails (for example Deepgram refuses the
+  connection), the call stops and the start screen shows a one-line error: our own messages as
+  they are (missing key, no approved sources, bad settings), anything else by its type only
+  (`SttError (details in the terminal)`); the full message goes to the terminal with any key
+  value replaced by `***`.
+- **Expensive startup is not repeated.** The approved sources, docs index (with FAQ, notes and
+  extra sources) and semantic search are kept between calls and reused while nothing they
+  depend on changed (package and version, FAQ file, sources file, notes folder, docs cache
+  folder, semantic on/off, fetch deadline); choosing another package reloads them. A docs
+  refresh that finished during a call is kept too. The prompt-cache warm-up is skipped while
+  the same prompt (models, prompts, teams) was warmed less than 4 minutes ago (55 with
+  `--cache-ttl 1h`). Per-call state (search history, answer cache, redirect and session logs,
+  capture, Deepgram) is always new. The per-card path is unchanged.
+- The pre-call brief (`--brief`) given at launch applies to every call of that run.
+- With `--replay`, each Start replays the file again.
+
+**`--autostart`** (scripted runs) skips the start screen: the call starts right away and the app
+exits when it ends on its own (replay finished, capture ended) or fails. If you press Stop during
+it, the app stays open on the start screen instead. In the terminal UI it changes nothing.
+
+**Exit codes** (window and browser): 0 when you close the app, also with keys missing; 1 when the
+last call ended with an error (or the app itself couldn't run); 2 for bad flags, as before.
 
 > **Screen sharing: share a single window or tab, never the entire screen.** The window asks macOS
 > to keep it out of screen captures (`NSWindow.sharingType = none`), but newer capture paths
@@ -459,9 +522,9 @@ cards; close it to exit.
 
 Instead of printing cards in the terminal, this opens the same card page in your default browser
 (the page URL is printed once). Use it when the window extra isn't installed. Everything above
-works except always-on-top, see-through over other apps and shrinking the window to a pill.
-The page has no close button: stop the app with Ctrl-C in the terminal (closing the tab doesn't
-stop it).
+works except always-on-top, see-through over other apps and shrinking the window to a pill,
+including the start screen with Start / Stop. The page's close button (or Ctrl-C in the terminal)
+quits the app; closing the tab doesn't.
 
 Both modes use a small local server: it listens on `127.0.0.1` only, on a random port, and the
 page URL carries a random per-run token, so only that page can read the cards. Don't share the
@@ -470,22 +533,25 @@ URL. The screen-sharing warning above applies to a browser tab too.
 ### Settings (Home view)
 
 In the card window or card page, the **gear** in the header opens the Home view ("Back to cards"
-returns). Each setting is labelled **applies now** or **next call**:
+returns). Each setting is labelled **applies now** or **next Start**:
 
 | Setting | Choices | When |
 |---|---|---|
-| Model | Best answers (recommended) = `claude-sonnet-5-5` writer + critic; Cheapest / fastest = `claude-haiku-5-5` | next call |
-| Strictness | Strict = critic score ≥ 9, Balanced = ≥ 8 | next call |
-| Debug panel | on / off (same as `--debug`) | next call |
-| Package and audience | one of the packages in `packages/`; shows its routing teams | next call |
+| Model | Best answers (recommended) = `claude-sonnet-5-5` writer + critic; Cheapest / fastest = `claude-haiku-5-5` | next Start |
+| Strictness | Strict = critic score ≥ 9, Balanced = ≥ 8 | next Start |
+| Debug panel | on / off (same as `--debug` / `--no-debug`) | next Start |
+| Package and audience | one of the packages in `packages/`; shows its routing teams | next Start |
 | Window look | Solid / See-through + opacity (20-100%) | applies now |
-| Session log | on / off (same as `--session-log`) | next call |
-| Keys | Anthropic, Deepgram, Notion keys, stored in the macOS Keychain (see [Keys](#keys-settings--keys)) | next call |
+| Session log | on / off (same as `--session-log`) | next Start |
+| Keys | Anthropic, Deepgram, Notion keys, stored in the macOS Keychain (see [Keys](#keys-settings--keys)) | next Start |
 
-"Next call" means the next time you start the app: models, threshold, debug, package and session
-log are fixed when a call starts (the answer cache is keyed on them, and drafts are only built
-when debug is on from the start). The view also shows what the current call is running with and
-names any flag or env var that overrides a saved choice this run.
+"Next Start" means the next time you press Start on the [start screen](#start-screen): models,
+threshold, debug, package, session log and keys are fixed while a call runs (the answer cache is
+keyed on them, and drafts are only built when debug is on from the start) and read again at every
+Start. (In the terminal UI, which has no Home view, saved settings apply at the next app start.)
+The view also shows what the current call is running with and names any flag or env var that
+overrides a saved choice this run. When nothing is saved for Model or Strictness, the option that
+applies anyway (the package's own setting, else the built-in default) is marked **default**.
 
 Settings are saved to `~/Library/Application Support/dg-link-helper/settings.json` (never in the
 repo; file mode 0600, folder 0700; set `DG_LINK_HELPER_SETTINGS` to use another path). The file
@@ -495,7 +561,8 @@ so a bad file never stops the app. Values are checked again in Python before the
 Precedence: **CLI flag > env var > settings file > profile/package > built-in default.** For
 example `--min-score 7` or `MIN_CRITIC_SCORE` beat Strictness, `WRITER_MODEL` / `CRITIC_MODEL`
 beat the model preset, `--package` beats the saved package, `--[no-]session-log` beats the saved
-session log, `--debug` turns debug on whatever is saved. With no settings file, nothing changes.
+session log, `--debug` / `--no-debug` turn debug on / off whatever is saved (with debug on from
+the settings file, the debug status line says so). With no settings file, nothing changes.
 The terminal UI (`--ui terminal`) uses the saved settings too; it just has no Home view.
 
 ### No approved answer (redirect cards)

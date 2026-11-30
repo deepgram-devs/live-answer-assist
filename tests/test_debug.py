@@ -367,7 +367,9 @@ def test_terminal_display_shows_debug_events() -> None:
 def test_flags_parse() -> None:
     args = _args("--debug", "--min-score", "5")
     assert args.debug is True and args.min_score == "5"
-    assert _args().debug is False and _args().min_score is None
+    # T64: --debug/--no-debug; unset (None) means the settings file decides, else off
+    assert _args().debug is None and _args().min_score is None
+    assert _args("--no-debug").debug is False
 
 
 @pytest.mark.parametrize(("flag", "env", "profile", "expected"), [

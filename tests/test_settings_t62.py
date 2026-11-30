@@ -534,7 +534,7 @@ def test_page_settings_messages_contract() -> None:
     assert 'send({ type: "settings_get" });' in js
     assert 'send({ type: "settings_put", values: values });' in js
     assert 'else if (event.type === "settings") handleSettings(event);' in js
-    assert 'now: "applies now", next_call: "next call"' in js
+    assert 'now: "applies now", next_call: "next Start"' in js  # T64: read at every Start
     assert "innerHTML" not in js  # every value goes through textContent
 
 

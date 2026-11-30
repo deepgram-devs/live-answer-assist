@@ -13,6 +13,8 @@ crash). Writes are atomic (temp file + rename), the file 0600 in a 0700 folder.
 Precedence (resolved in cli.py): CLI flag > env var > this file > profile/package > default.
 
 Each setting either applies now (to the running call) or on the next call; see ``APPLIES``.
+In the window / browser page the next call is the next press of Start (T64: settings are read
+again at every Start); in the terminal UI it is the next app start.
 Only the window look applies now: model, strictness, debug, package and session log are fixed
 when a call starts (the engine gets them as constructor arguments; the answer cache key
 includes the threshold, and the engine builds DebugEvents only when constructed with debug).
@@ -269,7 +271,9 @@ class SettingsService:
     against the allowed enums/ranges and the existing packages, saves, and returns the
     applies-now values that changed (the full window look when either look key changed).
     `current` is what this call is running with; `overridden` maps a setting to the flag or
-    env var name that wins over the file (names only, never values).
+    env var name that wins over the file (names only, never values); `defaults` maps
+    model_preset / strictness to the option that applies when nothing is saved (None if the
+    package's own value matches no option). cli.py updates these at every Start.
     """
 
     def __init__(
@@ -279,11 +283,13 @@ class SettingsService:
         packages: Sequence[PackageInfo] = (),
         current: Mapping[str, Any] | None = None,
         overridden: Mapping[str, str] | None = None,
+        defaults: Mapping[str, str | None] | None = None,
     ) -> None:
         self.store = store
         self.packages = tuple(packages)
         self.current = dict(current or {})
         self.overridden = dict(overridden or {})
+        self.defaults = dict(defaults or {})
 
     def snapshot(self) -> dict[str, Any]:
         settings = self.store.load()
@@ -303,6 +309,7 @@ class SettingsService:
             "packages": [asdict(p) | {"teams": list(p.teams)} for p in self.packages],
             "current": dict(self.current),
             "overridden": dict(self.overridden),
+            "defaults": dict(self.defaults),
             "path": str(self.store.path),
         }
 

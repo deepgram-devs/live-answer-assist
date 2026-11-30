@@ -10,13 +10,16 @@ command line, where ``ps`` shows it to every local user. Instead ``SecurityKeych
 ``add-generic-password ... -X <hex>`` command to its stdin: the value never appears in any
 process's argv. ``security -i`` exits 0 even when a command fails, so every write is read back
 and compared. Reading (``find-generic-password -w``) prints the value on stdout, captured by a
-pipe; only its account and service names are on argv.
+pipe; only its account and service names are on argv. The Keys section only needs set / not set,
+so `has` runs ``find-generic-password`` WITHOUT ``-w`` (exit 0 = present, 44 = not found): the
+value is never pulled into this process just to show a status.
 
 Never log, print or raise a key value: every error here names the key at most, never the value,
 and is raised without the underlying subprocess exception (which can carry its output).
 
-Precedence (resolved in cli.py): an environment variable wins over the Keychain. A key saved
-mid-run is used from the next call (the engine gets keys as constructor arguments at start).
+Precedence (resolved in cli.py): an environment variable wins over the Keychain. Keys are read
+again at every Start (window / browser page), so a key saved mid-call is used from the next
+Start (the engine gets keys as constructor arguments when a call starts).
 
 Stdlib only; imports nothing from the engine, capture or display. The web display reaches it
 through the ``KeysService`` object cli.py injects into the server.
@@ -41,7 +44,7 @@ KEY_NAMES = tuple(KEY_LABELS)
 MAX_KEY_LENGTH = 512
 TIMEOUT_S = 10.0
 SOURCE_ENV, SOURCE_KEYCHAIN = "env", "keychain"
-APPLIES = "next_call"  # keys reach the engine as constructor args when a call starts
+APPLIES = "next_call"  # keys are read again at every Start (constructor args of the call)
 # `security find-generic-password` exit status when there is no such item.
 NOT_FOUND = 44
 
@@ -64,6 +67,8 @@ class KeyStore(Protocol):
     def available(self) -> bool: ...
 
     def get(self, name: str) -> str | None: ...
+
+    def has(self, name: str) -> bool: ...
 
     def set(self, name: str, value: str) -> None: ...
 
@@ -142,6 +147,16 @@ class SecurityKeychain:
         value = (done.stdout or "").rstrip("\n")
         return value or None
 
+    def has(self, name: str) -> bool:
+        """Whether a key is stored, without reading its value (no ``-w``: exit 0 / 44)."""
+        check_name(name)
+        done = self._call(["find-generic-password", "-s", self.service, "-a", name])
+        if done.returncode == NOT_FOUND:
+            return False
+        if done.returncode != 0:
+            raise KeychainError(f"could not check {name} in the Keychain")
+        return True
+
     def set(self, name: str, value: str) -> None:
         """Store (or replace) a key; the value goes to `security -i` on stdin, never argv."""
         check_name(name)
@@ -168,6 +183,9 @@ class NoKeychain:
 
     def get(self, name: str) -> str | None:
         return None
+
+    def has(self, name: str) -> bool:
+        return False
 
     def set(self, name: str, value: str) -> None:
         raise KeychainError("macOS Keychain not available")
@@ -213,12 +231,16 @@ class KeysService:
             available = self.store.available()
             for name in KEY_NAMES:
                 try:
-                    found[name] = available and bool(self.store.get(name))
+                    found[name] = available and self.store.has(name)
                 except KeychainError as exc:
                     log.warning("%s", exc)
                     found[name] = False
             self._in_keychain = found
         return self._in_keychain
+
+    def refresh(self) -> None:
+        """Forget the cached Keychain status (re-checked on the next snapshot, e.g. at Start)."""
+        self._in_keychain = None
 
     def snapshot(self) -> dict[str, Any]:
         in_keychain = self._load()

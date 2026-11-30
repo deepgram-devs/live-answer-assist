@@ -621,26 +621,56 @@ def test_importing_window_module_does_not_import_webview() -> None:
 
 # ---------- cli --ui window ----------
 
-FINISHED_HINT = "close this window to exit"
+# T64: after a call the window goes back to the start screen ("<reason> — press Start for a new
+# call") and stays open until the user closes it.
+FINISHED_HINT = cli.START_HINT
+
+
+def press_start(window: Any) -> None:
+    """Like the rep pressing Start on the start screen: a page client sends `start` and
+    waits until the call runs (runs in the fake GUI thread)."""
+    async def send() -> None:
+        ws_url, origin = _ws_url(window.kwargs["url"])
+        async with connect(ws_url, origin=origin, proxy=None) as ws:
+            await ws.send(json.dumps({"type": "start"}))
+            while True:
+                data = json.loads(await asyncio.wait_for(ws.recv(), 5))
+                if data.get("type") == "app" and data.get("calls", 0) >= 1:
+                    return
+
+    asyncio.run(send())
+
+
+def _last_status(server: EventServer) -> dict[str, Any] | None:
+    return json.loads(server._statuses[-1][1]) if server._statuses else None
 
 
 def _window_cli(fakes, monkeypatch, tmp_path, on_start=None, page=None, *extra: str):
     """Run `--ui window` with a fake webview; `page(url)` is an async fake page client.
 
-    By default the user closes the window once it says the replay finished (it stays open).
+    The window opens on the start screen; the fake user presses Start first (T64). By default
+    the user closes the window once the call has ended (it stays open on the start screen:
+    "replay finished — press Start…", or an error status).
     """
     servers: list[EventServer] = []
 
     def close_when_finished(window: FakeWindow) -> None:
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline and not window.gone.is_set():
-            status = servers[0]._statuses[-1] if servers and servers[0]._statuses else None
-            if status is not None and FINISHED_HINT in status[1]:
+            status = _last_status(servers[0]) if servers else None
+            if status is not None and (FINISHED_HINT in status["message"]
+                                       or status["state"] == "error"):
                 window.user_close()
                 return
             time.sleep(0.01)
 
-    module = fake_webview(on_start=on_start or close_when_finished)
+    user = on_start or close_when_finished
+
+    def start_then_user(window: FakeWindow) -> None:
+        press_start(window)
+        user(window)
+
+    module = fake_webview(on_start=start_then_user)
     monkeypatch.setitem(sys.modules, "webview", module)
     monkeypatch.setattr(cli, "WINDOW_PREFS", tmp_path / "window.json")
     real_server = cli.EventServer
@@ -693,9 +723,10 @@ def test_cli_ui_window_shows_cards_and_stays_open_after_replay_until_closed(
     assert window.close_results == [False] and window.hidden == 1 and window.destroyed == 1
     assert "replay finished" in out and "ANSWER:" not in out
     assert out.rstrip().endswith(f"replay finished — {FINISHED_HINT}\nstopped")
-    cards = [e for e in map(parse_event, got) if isinstance(e, CardEvent)]
+    events = [parse_event(m) for m in got if json.loads(m).get("type") != "app"]
+    cards = [e for e in events if isinstance(e, CardEvent)]
     assert len(cards) == 1 and cards[0].question == QUESTION
-    statuses = [e for e in map(parse_event, got) if isinstance(e, StatusEvent)]
+    statuses = [e for e in events if isinstance(e, StatusEvent)]
     assert statuses[-1].state == "stopped" and FINISHED_HINT in statuses[-1].message
     with pytest.raises(OSError):
         asyncio.run(asyncio.open_connection(HOST, servers[0].port))
@@ -752,16 +783,19 @@ def test_cli_ui_window_collapse_and_prefs_messages(fakes, monkeypatch, capsys, t
     assert load_prefs(tmp_path / "window.json") == ("see-through", 40)
 
 
-def test_cli_ui_window_pipeline_error_exits_1_and_closes_window(
+def test_cli_ui_window_call_error_back_on_start_screen_then_close_exits_1(
         fakes, monkeypatch, capsys, tmp_path):
+    """T64: a failed call returns to the start screen (the app keeps running); closing the
+    window afterwards exits 1 because the last call failed."""
     from dg_link_helper.engine.stt import SttError
 
     async def page(url: str, server: EventServer) -> None:
         raise SttError("boom dg-test-SECRET-123")
 
-    code, module, _ = _window_cli(fakes, monkeypatch, tmp_path, None, page)
+    code, module, servers = _window_cli(fakes, monkeypatch, tmp_path, None, page)
     err = capsys.readouterr().err
     assert code == 1 and "boom" in err and "SECRET" not in err
+    assert module.created[0].close_results == [False]  # still open until the user closed it
     assert module.created[0].destroyed == 1
 
 

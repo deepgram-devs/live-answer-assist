@@ -6,6 +6,9 @@
 // "settings_put" and checked again in Python (the page is never trusted).
 // Keys (Home view): write-only. A key typed here is sent once ("key_set") and the field is
 // cleared; the server only ever reports set / not set and where it comes from, never a value.
+// Start screen: the server's "app" message (call state + status info) shows the start screen
+// between calls; Start and Stop are sent as "start" / "stop" and guarded again in Python.
+// When the call count changes, the last call's cards and transcript are cleared.
 "use strict";
 
 (function () {
@@ -30,7 +33,10 @@
   let closedByUser = false;
   let settings = null; // the last "settings" message from the server (null: not offered)
   let keysError = "";
-  const APPLIES_LABEL = { now: "applies now", next_call: "next call" };
+  let app = null; // the last "app" message (null: no start screen, cards only)
+  let lastCall; // the call count seen since this connection opened (undefined: none yet)
+  // "next call" settings are read again at every press of Start.
+  const APPLIES_LABEL = { now: "applies now", next_call: "next Start" };
 
   // ---------- helpers ----------
 
@@ -256,6 +262,73 @@
     $("transcript-lines").replaceChildren();
   }
 
+  // ---------- start screen ----------
+
+  function handleApp(message) {
+    if (!message || typeof message.state !== "string") return;
+    const calls = Number(message.calls) || 0;
+    if (lastCall !== undefined && calls !== lastCall) {
+      reset(); // a new call: the last call's cards and transcript go
+      send({ type: "settings_get" }); // "This call" lines
+    }
+    lastCall = calls;
+    app = message;
+    renderStart();
+  }
+
+  function infoRow(list, label, text, className) {
+    if (!text) return;
+    list.append(el("dt", null, label), el("dd", className || null, text));
+  }
+
+  function renderStart() {
+    const idle = app.state === "idle";
+    const stopping = app.state === "stopping";
+    document.body.classList.toggle("app-idle", idle);
+    document.body.classList.toggle("app-running", !idle);
+    $("start").hidden = !idle;
+    $("btn-close").hidden = false; // quits the app (window and browser page)
+    const stop = $("btn-stop");
+    stop.hidden = idle;
+    stop.disabled = stopping;
+    stop.textContent = stopping ? "Stopping…" : "Stop";
+    const info = (app.info && typeof app.info === "object") ? app.info : {};
+    const missing = Array.isArray(info.keys_missing) ? info.keys_missing.map(clean) : [];
+    $("btn-start").disabled = !idle || missing.length > 0;
+    const error = clean(app.error || info.error || "");
+    $("start-error").hidden = !error;
+    $("start-error").textContent = error;
+    $("start-notice").hidden = !app.notice;
+    $("start-notice").textContent = clean(app.notice || "");
+    $("start-keys").hidden = missing.length === 0;
+    $("start-keys").textContent = missing.length
+      ? "Missing API key: " + missing.join(", ") + ". Add it in Settings → Keys, then press Start."
+      : "";
+    const list = $("start-info");
+    list.replaceChildren();
+    infoRow(list, "Package", info.package);
+    infoRow(list, "FAQ", info.faq);
+    infoRow(list, "", info.faq_warning, "warn");
+    infoRow(list, "Docs", info.docs);
+    infoRow(list, "Knowledge", info.knowledge);
+    if (Array.isArray(info.keys)) {
+      infoRow(list, "Keys", info.keys.filter((k) => k.required || k.set)
+        .map((k) => clean(k.label) + (k.set ? " set" : " not set")).join(" · "));
+    }
+    infoRow(list, "Audio", info.audio);
+    infoRow(list, "Model", info.model);
+    infoRow(list, "Strictness", info.strictness);
+    if (typeof info.debug === "boolean") infoRow(list, "Debug panel", info.debug ? "on" : "off");
+    if (typeof info.session_log === "boolean") {
+      infoRow(list, "Session log", info.session_log ? "on" : "off");
+    }
+    const overridden = Object.entries(info.overridden || {}).map(([, name]) => clean(name));
+    if (overridden.length) infoRow(list, "Flags", "this run: " + overridden.join(", "));
+    const last = { finished: "Last call ended.", stopped: "Last call stopped.",
+      error: "Last call ended with an error." }[app.last] || "";
+    $("start-last").textContent = last;
+  }
+
   function handle(data) {
     let event;
     try { event = JSON.parse(data); } catch (e) { return; }
@@ -266,6 +339,7 @@
     else if (event.type === "status") setStatus(event.message, event.state);
     else if (event.type === "settings") handleSettings(event);
     else if (event.type === "keys") renderKeys(event);
+    else if (event.type === "app") handleApp(event);
   }
 
   function send(message) {
@@ -278,6 +352,7 @@
     socket = ws;
     ws.addEventListener("open", () => {
       attempts = 0;
+      lastCall = undefined; // the server sends its call state first, then replays the call
       reset(); // the server replays its recent events on every connect
       send({ type: "settings_get" }); // no reply when this run offers no settings
       send({ type: "keys_get" });
@@ -415,9 +490,16 @@
     return wrap;
   }
 
+  // With nothing saved, the option that applies anyway (the package's own value or the
+  // built-in default) is marked "default".
   function radios(box, key, options, current) {
-    options.forEach((opt) => box.append(choice("radio", "set-" + key, opt.value, opt.label,
-      current === opt.value, (input) => { if (input.checked) sendSettings({ [key]: opt.value }); })));
+    const fallback = current == null ? (settings.defaults || {})[key] : null;
+    options.forEach((opt) => {
+      const row = choice("radio", "set-" + key, opt.value, opt.label, current === opt.value,
+        (input) => { if (input.checked) sendSettings({ [key]: opt.value }); });
+      if (fallback && fallback === opt.value) row.append(el("span", "default", "default"));
+      box.append(row);
+    });
   }
 
   function toggleRow(box, key, label, current) {
@@ -561,7 +643,7 @@
     if (keysError) box.append(el("p", "home-error", keysError));
     message.keys.forEach((key) => box.append(keyRow(key, message.available === true)));
     box.append(el("p", "hint", message.available
-      ? "Stored in your macOS login Keychain. A key saved now is used from the next call. " +
+      ? "Stored in your macOS login Keychain. A key saved now is used from the next Start. " +
         "Environment variables win over the Keychain."
       : "Keychain not available on this system: set the environment variables instead."));
     $("home-keys").replaceChildren(box);
@@ -577,7 +659,18 @@
 
   function init() {
     if (inWindow) document.documentElement.classList.add("window");
-    $("btn-close").hidden = !inWindow; // closing a browser tab is enough there
+    // The browser page gets a close button once the server offers the start screen (closing
+    // the tab doesn't stop the app); the window always has one.
+    $("btn-close").hidden = !inWindow;
+    $("btn-start").addEventListener("click", () => {
+      $("btn-start").disabled = true; // until the server's next "app" message
+      send({ type: "start" });
+    });
+    $("btn-stop").addEventListener("click", () => {
+      $("btn-stop").disabled = true;
+      send({ type: "stop" });
+    });
+    $("btn-start-settings").addEventListener("click", () => setHome(true));
     setSeeThrough(initialMode() === "see-through", false);
     $("btn-see-through").addEventListener("click", () =>
       setSeeThrough(!document.body.classList.contains("see-through")));

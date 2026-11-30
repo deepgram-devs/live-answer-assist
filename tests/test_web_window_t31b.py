@@ -30,6 +30,7 @@ from tests.test_web_display import _wait_for
 from tests.test_web_window import (
     FINISHED_HINT,
     FakeWindow,
+    press_start,
     FixPoint,
     _app,
     _pipeline_threads,
@@ -55,6 +56,7 @@ def _ctrl_c_once_finished(monkeypatch, tmp_path, fakes):
         for handler in window.events.before_show.handlers:
             handler(window)
         window.events.shown.fire()
+        press_start(window)
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
             status = servers[0]._statuses[-1] if servers and servers[0]._statuses else None
@@ -104,9 +106,9 @@ def test_window_close_while_kept_open_closes_server_and_exits_0(
         asyncio.run(asyncio.open_connection("127.0.0.1", servers[0].port))
 
 
-# ---------- error after page_ready: no keep_open ----------
+# ---------- error during a call: back on the start screen (T64) ----------
 
-def test_error_after_page_ready_closes_window_exit_1_no_keep_open(
+def test_error_after_page_ready_returns_to_start_screen_then_exit_1(
         fakes, monkeypatch, capsys, tmp_path):
     from dg_link_helper.engine.stt import SttError
 
@@ -124,16 +126,17 @@ def test_error_after_page_ready_closes_window_exit_1_no_keep_open(
 
     monkeypatch.setattr(EventServer, "push", record)
     started = time.monotonic()
-    # on_start does nothing: if keep_open kicked in, the fake GUI loop would hang and fail.
-    code, module, _ = _window_cli(fakes, monkeypatch, tmp_path, lambda w: None, page)
+    # The default fake user closes the window once the error status shows.
+    code, module, _ = _window_cli(fakes, monkeypatch, tmp_path, None, page)
     out, err = capsys.readouterr()
     assert code == 1 and "boom" in err
     assert time.monotonic() - started < 6
     window = module.created[0]
-    assert window.destroyed == 1 and window.close_results == [] and window.hidden == 0
+    assert window.destroyed == 1 and window.close_results == [False]
     assert FINISHED_HINT not in out
     assert all(FINISHED_HINT not in s.message for s in statuses)
-    assert statuses and statuses[-1].state == "error"
+    # the error status is the last one before the user closed the window ("stopped")
+    assert statuses[-1].message == "stopped" and statuses[-2].state == "error"
     assert not _pipeline_threads()
 
 
@@ -145,7 +148,7 @@ def test_terminal_replay_has_no_keep_open_hint(fakes, capsys):
     assert out.rstrip().endswith("replay finished") and FINISHED_HINT not in out
 
 
-def test_browser_replay_exits_on_finish_without_keep_open(fakes, monkeypatch, capsys):
+def test_browser_autostart_replay_exits_on_finish(fakes, monkeypatch, capsys):
     monkeypatch.setattr(cli.webbrowser, "open", lambda url: True)
     messages: list[str] = []
     servers: list[EventServer] = []
@@ -153,7 +156,8 @@ def test_browser_replay_exits_on_finish_without_keep_open(fakes, monkeypatch, ca
 
     def make_server(**kw: Any) -> EventServer:
         servers.append(real_server(**kw))
-        assert "on_close" not in kw  # browser mode has no window callbacks
+        # T64: the page's close button quits the app; no other window callbacks
+        assert not {"on_collapse", "on_prefs"} & set(kw)
         return servers[-1]
 
     real_push = EventServer.push
@@ -166,7 +170,8 @@ def test_browser_replay_exits_on_finish_without_keep_open(fakes, monkeypatch, ca
     monkeypatch.setattr(EventServer, "push", record)
     result: dict[str, int] = {}
     thread = threading.Thread(
-        target=lambda: result.setdefault("code", cli.main(_replay_args(fakes, "--ui", "browser"))),
+        target=lambda: result.setdefault("code", cli.main(
+            _replay_args(fakes, "--ui", "browser", "--autostart"))),
         daemon=True)
     thread.start()
     thread.join(10)
@@ -178,10 +183,10 @@ def test_browser_replay_exits_on_finish_without_keep_open(fakes, monkeypatch, ca
     assert statuses[-1].message == "replay finished" and statuses[-1].state == "stopped"
 
 
-def test_run_web_keep_open_defaults_to_false() -> None:
+def test_run_app_autostart_defaults_to_false() -> None:
     import inspect
 
-    assert inspect.signature(cli.run_web).parameters["keep_open"].default is False
+    assert inspect.signature(cli.run_app).parameters["autostart"].default is False
 
 
 # ---------- close before the window is shown ----------

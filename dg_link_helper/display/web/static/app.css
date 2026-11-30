@@ -360,7 +360,61 @@ body.home-open .transcript { display: none; }
 }
 
 .teams { margin: 6px 0 0; padding-left: 16px; color: var(--muted); }
-.teams .default { margin-left: 6px; color: var(--faint); font-size: 12px; }
+.teams .default,
+.choice .default { margin-left: 6px; color: var(--faint); font-size: 12px; }
+
+/* ---------- start screen (between calls) ---------- */
+
+.start {
+  flex: none;
+  padding: 16px 12px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.start-title { margin: 0 0 12px; font-size: 16px; font-weight: 300; }
+.start-error { margin: 0 0 10px; color: var(--danger); }
+.start-keys { margin: 0 0 10px; color: var(--amber); }
+
+.start-info {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 12px;
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.start-info dt { color: var(--faint); font-size: 12px; line-height: 21px; }
+.start-info dd { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+.start-info dd.warn { color: var(--amber); }
+
+.start-actions { display: flex; align-items: center; gap: 10px; }
+
+.start-btn {
+  padding: 8px 22px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: rgba(19, 239, 147, 0.12);
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 150ms ease;
+}
+
+.start-btn:hover { background: rgba(19, 239, 147, 0.2); }
+.start-btn:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+.start-btn:disabled,
+.stop-btn:disabled { opacity: 0.45; cursor: default; }
+
+.stop-btn { color: var(--text); }
+
+/* Between calls the last call's cards stay readable under the start screen, dimmed. */
+body.app-idle .cards .item { opacity: 0.6; }
+body.app-idle #empty { display: none; }
+body.home-open .start,
+body.collapsed .start { display: none; }
 
 body.collapsed .home { display: none; }
 
@@ -368,7 +422,8 @@ body.collapsed .home { display: none; }
 
 body.see-through .card,
 body.see-through .debug,
-body.see-through .setting {
+body.see-through .setting,
+body.see-through .start-info {
   background: rgba(20, 20, 22, calc(var(--panel-alpha) + 0.25));
 }
 

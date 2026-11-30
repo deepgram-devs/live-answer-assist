@@ -251,32 +251,39 @@ def test_main_terminal_missing_keys_still_exit_2(fakes, monkeypatch, capsys) -> 
     assert fakes["llm_keys"] == []
 
 
-def test_main_ui_missing_keys_opens_settings_only(fakes, monkeypatch, capsys) -> None:
+def test_main_ui_missing_keys_opens_start_screen(fakes, monkeypatch, capsys) -> None:
+    """T64 replaces the T63 settings-only page: the app opens on its start screen (Start
+    disabled until the key is set) and closing it is exit 0."""
     monkeypatch.delenv("ANTHROPIC_API_KEY")
     seen: dict[str, Any] = {}
 
-    async def fake_run_web(args, keys, display, open_page=None, keep_open=False, missing=()):
-        seen.update(keys=dict(keys), missing=list(missing),
-                    keys_service=display.server._keys)
+    def fake_run_browser(args, calls, terminal):
+        seen.update(keys_service=args.keys_service, info=calls.info())
+        return WebDisplay(EventServer())
 
-    monkeypatch.setattr(cli, "run_web", fake_run_web)
-    assert cli.main(_replay_args(fakes, "--ui", "browser")) == 2
-    assert seen["missing"] == ["ANTHROPIC_API_KEY"] and seen["keys"] == {}
+    monkeypatch.setattr(cli, "run_browser", fake_run_browser)
+    assert cli.main(_replay_args(fakes, "--ui", "browser")) == 0
     assert isinstance(seen["keys_service"], KeysService)
+    assert seen["info"]["keys_missing"] == ["Anthropic"]
+    assert fakes["llm_keys"] == []
 
 
-def test_run_web_with_missing_keys_waits_on_settings_and_never_runs(monkeypatch) -> None:
+def test_run_app_with_missing_keys_waits_on_start_screen_and_never_runs(monkeypatch) -> None:
     async def boom(*args: Any, **kw: Any) -> None:
-        raise AssertionError("no call without keys")
+        raise AssertionError("no call without Start")
 
     monkeypatch.setattr(cli, "run", boom)
     statuses: list[str] = []
+    calls = SimpleNamespace(controller=cli.CallController(boom), display=None)
+
+    async def close() -> None:
+        await calls.controller.shutdown()
+
+    calls.close = close
 
     async def main() -> None:
-        display = WebDisplay(EventServer(), echo=statuses.append)
-        task = asyncio.create_task(cli.run_web(SimpleNamespace(), {}, display,
-                                               open_page=lambda url: None,
-                                               missing=["ANTHROPIC_API_KEY"]))
+        calls.display = WebDisplay(EventServer(calls=calls.controller), echo=statuses.append)
+        task = asyncio.create_task(cli.run_app(calls, open_page=lambda url: None))
         await _wait_for(lambda: bool(statuses))
         assert not task.done()
         task.cancel()
@@ -284,7 +291,7 @@ def test_run_web_with_missing_keys_waits_on_settings_and_never_runs(monkeypatch)
             await task
 
     asyncio.run(main())
-    assert "Anthropic" in statuses[0] and "Settings → Keys" in statuses[0]
+    assert "press Start when the call begins" in statuses[0]
 
 
 # ---------- KeysService ----------
@@ -427,7 +434,8 @@ def test_bad_key_messages_are_rejected_to_the_sender_only(message, error, caplog
 
     with caplog.at_level(logging.DEBUG, logger="dg_link_helper"):
         _serve(store, test)
-    assert store.values == {} and not [c for c in store.calls if c[0] != "get"]
+    # status checks only (T64: presence via `has`, never reading a value for the status)
+    assert store.values == {} and not [c for c in store.calls if c[0] not in ("get", "has")]
     for raw in seen:
         assert SECRET not in raw and "y" * 600 not in raw
     assert SECRET not in caplog.text

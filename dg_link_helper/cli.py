@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import copy
 import hashlib
 import importlib.util
 import json
@@ -20,7 +21,8 @@ import time
 import traceback
 import warnings
 import webbrowser
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Protocol
 
@@ -29,6 +31,7 @@ warnings.filterwarnings(
     "ignore", message=r"websockets\.legacy is deprecated", category=DeprecationWarning
 )
 
+from dg_link_helper.call_control import FAILED, STOPPED, CallController  # noqa: E402
 from dg_link_helper.capture.live import LiveCapture, list_input_devices  # noqa: E402
 from dg_link_helper.capture.replay import ReplayCapture  # noqa: E402
 from dg_link_helper.display.terminal import TerminalDisplay  # noqa: E402
@@ -138,6 +141,8 @@ from dg_link_helper.profiles import (  # noqa: E402
 from dg_link_helper.redirect_log import LogContext, RedirectLog, docs_cache_date  # noqa: E402
 from dg_link_helper.session_log import SessionLog  # noqa: E402
 from dg_link_helper.settings_store import (  # noqa: E402
+    MODEL_PRESETS,
+    STRICTNESS,
     PackageInfo,
     SettingsService,
     SettingsStore,
@@ -218,8 +223,8 @@ class MissingKeysError(RuntimeError):
         self.names = names
         super().__init__(
             f"missing required API key(s): {', '.join(names)}. Export the environment "
-            "variable(s), or add the key(s) in Settings → Keys (gear in --ui window/browser) "
-            "and restart (see README, API keys)."
+            "variable(s), or add the key(s) in Settings → Keys (gear in --ui window/browser; "
+            "used from the next Start) (see README, API keys)."
         )
 
 
@@ -324,9 +329,14 @@ def build_parser() -> argparse.ArgumentParser:
                         help="where cards appear: terminal (default), window (floating card "
                              "window, needs the ui extra) or browser (the same page in your "
                              "default browser)")
-    parser.add_argument("--debug", action="store_true",
+    parser.add_argument("--autostart", action="store_true",
+                        help="--ui window/browser: skip the start screen and start the call "
+                             "right away; the app exits when that call ends on its own (replay "
+                             "finished, capture ended or an error); for scripted runs")
+    parser.add_argument("--debug", action=argparse.BooleanOptionalAction, default=None,
                         help="testing only: also show each draft card (not approved) with its "
-                             "critic score, threshold and outcome")
+                             "critic score, threshold and outcome; --no-debug turns off a "
+                             "debug panel saved in Settings (default: settings file, else off)")
     parser.add_argument("--session-log", action=argparse.BooleanOptionalAction, default=None,
                         help="write this call to ./.cache/sessions/<UTC time>.jsonl (transcript, "
                              "cards, drafts and critic results; local only, kept 30 days; "
@@ -472,8 +482,15 @@ def apply_profile(
     )
     args.min_score = resolve_min_score(args.min_score, environ, settings.get("min_score"),
                                        user.min_score)
-    # --debug wins (it can only turn debug on); else the settings file; else off.
-    args.debug = bool(getattr(args, "debug", False) or user.debug)
+    # --debug / --no-debug win; else the settings file; else off. `debug_source` says which
+    # (for the status line): "flag", "settings" or "" (the default).
+    flag = getattr(args, "debug", None)
+    if flag is not None:
+        args.debug, args.debug_source = bool(flag), "flag"
+    elif user.debug is not None:
+        args.debug, args.debug_source = bool(user.debug), "settings"
+    else:
+        args.debug, args.debug_source = False, ""
     args.stt, args.model = resolve_stt(
         getattr(args, "stt", None), getattr(args, "model", None), settings.get("stt")
     )
@@ -566,8 +583,8 @@ def settings_overrides(args: argparse.Namespace, environ: Mapping[str, str]) -> 
         found["strictness"] = "--min-score"
     elif environ.get("MIN_CRITIC_SCORE", "").strip():
         found["strictness"] = "MIN_CRITIC_SCORE"
-    if getattr(args, "debug", False):
-        found["debug"] = "--debug"
+    if getattr(args, "debug", None) is not None:
+        found["debug"] = "--debug" if args.debug else "--no-debug"
     if getattr(args, "package", None) or getattr(args, "profile", None):
         found["package"] = "--package" if args.package else "--profile"
     if getattr(args, "session_log", None) is not None:
@@ -590,6 +607,33 @@ def package_infos(packages_dir: Path, profiles_dir: Path) -> list[PackageInfo]:
     return infos
 
 
+def current_settings(args: argparse.Namespace) -> dict[str, Any]:
+    """What a call resolved from `args` runs with (the Home view's "This call" lines)."""
+    package = getattr(args, "knowledge_package", None)
+    return {
+        "writer_model": args.writer_model,
+        "critic_model": args.critic_model,
+        "min_score": args.min_score,
+        "debug": bool(args.debug),
+        "package": package.name if package is not None else "",
+        "session_log": bool(getattr(args, "session_log", False)),
+    }
+
+
+def setting_defaults(profile: Profile) -> dict[str, str | None]:
+    """The model preset and strictness that apply when the settings file sets neither: the
+    package's own values, else the built-in defaults (None if no option matches them)."""
+    settings = profile.settings
+    writer = settings.get("writer_model", DEFAULT_MODEL)
+    critic = settings.get("critic_model", DEFAULT_MODEL)
+    min_score = settings.get("min_score")
+    score = DEFAULT_MIN_SCORE if min_score is None else min_score
+    preset = next((name for name, p in MODEL_PRESETS.items()
+                   if p.writer_model == writer and p.critic_model == critic), None)
+    strictness = next((name for name, (_, value) in STRICTNESS.items() if value == score), None)
+    return {"model_preset": preset, "strictness": strictness}
+
+
 def make_settings_service(
     args: argparse.Namespace,
     store: SettingsStore,
@@ -598,15 +642,9 @@ def make_settings_service(
 ) -> SettingsService:
     """The Home view's settings contract: the store, packages, and what this call runs with."""
     package = getattr(args, "knowledge_package", None)
-    current = {
-        "writer_model": args.writer_model,
-        "critic_model": args.critic_model,
-        "min_score": args.min_score,
-        "debug": bool(args.debug),
-        "package": package.name if package is not None else "",
-        "session_log": bool(getattr(args, "session_log", False)),
-    }
-    return SettingsService(store, packages=packages, current=current, overridden=overridden)
+    defaults = setting_defaults(package.profile) if package is not None else {}
+    return SettingsService(store, packages=packages, current=current_settings(args),
+                           overridden=overridden, defaults=defaults)
 
 
 def apply_package(
@@ -749,8 +787,9 @@ def progress_printer(
     return progress
 
 
-async def _warm_up(pipeline: CardPipeline, display: Display) -> None:
-    """Fill the prompt cache before listening; a failure only means a slower first card."""
+async def _warm_up(pipeline: CardPipeline, display: Display) -> bool:
+    """Fill the prompt cache before listening; a failure only means a slower first card.
+    True if the cache is warm."""
     display.status("warming up the prompt cache…")
     try:
         result = await pipeline.warm_up()
@@ -759,8 +798,9 @@ async def _warm_up(pipeline: CardPipeline, display: Display) -> None:
         result = None
     if result is not None and result.ok:
         display.status(f"prompt cache warm in {result.timings.get('total_ms', 0.0) / 1000:.1f}s")
-    else:
-        display.status("prompt cache warm-up failed; continuing (first card may be slower)")
+        return True
+    display.status("prompt cache warm-up failed; continuing (first card may be slower)")
+    return False
 
 
 def make_redirect_log(
@@ -1263,6 +1303,147 @@ def semantic_swapper(
     return swap_when_embedded
 
 
+# ---------- knowledge reused across Starts (T64) ----------
+
+# A warm-up is skipped at Start when the same prompt was warmed less than this long ago
+# (per --cache-ttl; a margin below the cache lifetime, so the first card still hits the cache).
+WARM_REUSE_S = {"5m": 240.0, "1h": 3300.0}
+
+
+def _stamp(path: Path | str | None) -> tuple[int, int] | None:
+    """(mtime_ns, size) of a file or folder, or None if it can't be read."""
+    if path is None:
+        return None
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    return stat.st_mtime_ns, stat.st_size
+
+
+def knowledge_key(args: argparse.Namespace) -> tuple[Any, ...]:
+    """What the loaded knowledge depends on: the sources file, docs cache folder, notes,
+    package (version + FAQ file) and extra sources, semantic search on/off and the fetch
+    deadline. Same key at the next Start = the knowledge is reused as is."""
+    package = getattr(args, "knowledge_package", None)
+    faq_path = getattr(args, "faq_path", None)
+    return (
+        str(args.sources), _stamp(args.sources), str(args.cache_dir),
+        str(args.notes_dir) if args.notes_dir is not None else None, _stamp(args.notes_dir),
+        package.name if package is not None else "",
+        package.version if package is not None else "",
+        str(faq_path) if faq_path is not None else None, _stamp(faq_path),
+        tuple(str(s) for s in (getattr(args, "extra_sources", ()) or ())),
+        bool(getattr(args, "semantic", False)), args.fetch_deadline,
+    )
+
+
+def warm_key(args: argparse.Namespace, prompts: Prompts, toc: str) -> str:
+    """What a prompt-cache warm-up depends on (models, efforts, TTL, prompts, teams, TOC)."""
+    parts = (args.writer_model, args.critic_model, args.writer_effort, args.critic_effort,
+             args.cache_ttl, repr(prompts), repr(args.routing), toc,
+             bool(getattr(args, "quote_check", False)))
+    return hashlib.sha256(repr(parts).encode("utf-8")).hexdigest()
+
+
+@dataclass
+class Knowledge:
+    """Sources, docs index (+ FAQ, notes, extra sources) and semantic search loaded for one
+    key; reused by the next Start while the key is the same. A background docs refresh swaps
+    its index too (`swap_index`), so the next call starts on the refreshed docs."""
+
+    key: tuple[Any, ...]
+    sources: list[Source]
+    allowlist: Allowlist
+    index: DocsIndex
+    faq_hints: dict[str, Any]
+    faq_version: str
+    semantic: SemanticSearch | None
+    warm: str = ""  # warm_key of the last successful warm-up
+    warm_at: float = 0.0  # time.monotonic() of it
+
+    def swap_index(self, index: DocsIndex) -> None:
+        self.index = index
+
+    def is_warm(self, key: str, ttl: str, now: float) -> bool:
+        return bool(self.warm) and self.warm == key and now - self.warm_at < WARM_REUSE_S.get(
+            ttl, WARM_REUSE_S["5m"])
+
+
+class KnowledgeCache:
+    """Keeps the last call's Knowledge for the next Start (window / browser page only).
+
+    Only what doesn't depend on the call is kept: per-call state (search history, capture, STT,
+    pipeline, answer cache, logs) is built fresh at every Start. When the key changes (another
+    package, a changed FAQ or sources file…) everything is loaded again and the old semantic
+    search is closed.
+    """
+
+    def __init__(self) -> None:
+        self.current: Knowledge | None = None
+
+    def matches(self, args: argparse.Namespace) -> bool:
+        return self.current is not None and self.current.key == knowledge_key(args)
+
+    async def get(
+        self, args: argparse.Namespace, status: Callable[[str], None]
+    ) -> tuple[Knowledge, bool]:
+        """(knowledge for `args`, reused?): the kept one if its key matches, else loaded now
+        (its semantic search is set by the caller). Sets `args.faq_hints` / `args.faq_version`
+        like `load_index`."""
+        key = knowledge_key(args)
+        kept = self.current
+        if kept is not None and kept.key == key:
+            args.faq_hints, args.faq_version = dict(kept.faq_hints), kept.faq_version
+            status(f"knowledge reused from the last call ({_chunk_counts(kept.index)})")
+            return kept, True
+        self.close()
+        knowledge = await load_knowledge(args, status, key=key)
+        self.current = knowledge
+        return knowledge, False
+
+    def close(self) -> None:
+        """Drop the kept knowledge (stops a running embedding build at its next batch)."""
+        kept, self.current = self.current, None
+        if kept is not None and kept.semantic is not None:
+            kept.semantic.close()
+
+
+def semantic_needs_rebuild(semantic: SemanticSearch | None) -> bool:
+    """On a reused Knowledge: make a new semantic search when there is none (e.g. the first
+    call failed before creating it) or the kept one failed (its error turned it off for good).
+    With semantic search off, `make_semantic` just returns None again."""
+    return semantic is None or bool(semantic.error)
+
+
+def approved_sources(args: argparse.Namespace) -> list[Source]:
+    """The customer_safe=yes sources (SourcesError if there are none)."""
+    sources = load_sources(args.sources)
+    if not sources:
+        raise SourcesError(f"no customer_safe=yes sources in {args.sources}")
+    return sources
+
+
+async def load_knowledge(
+    args: argparse.Namespace,
+    status: Callable[[str], None],
+    *,
+    sources: list[Source] | None = None,
+    key: tuple[Any, ...] | None = None,
+) -> Knowledge:
+    """Load the sources (unless given) and the docs index (+ extras, notes, FAQ) for `args`.
+    Semantic search is left None: the caller creates it (`make_semantic`)."""
+    if sources is None:
+        sources = approved_sources(args)
+    index = await load_index(args, sources, status)
+    return Knowledge(
+        key=knowledge_key(args) if key is None else key, sources=sources,
+        allowlist=Allowlist(sources), index=index,
+        faq_hints=dict(getattr(args, "faq_hints", {}) or {}),
+        faq_version=getattr(args, "faq_version", ""), semantic=None,
+    )
+
+
 def core_options() -> dict[str, float]:
     """Split-question settings for the Core (hold unpunctuated fragments, merge a customer's
     consecutive fragments); shared with the scorecard so both build the Core the same way."""
@@ -1364,19 +1545,23 @@ async def run(
     keys: Mapping[str, str],
     display: Display,
     on_transcript: Callable[[TranscriptEvent], None] | None = None,
+    knowledge: KnowledgeCache | None = None,
 ) -> None:
     """Start up (sources, docs index, prompts) and stream capture -> engine -> display.
 
     `on_transcript`, if given, also receives each finished utterance (the core never sees it).
     With --session-log, status lines, transcript turns, cards and DebugEvents also go to the
-    session log (see `_run`).
+    session log (see `_run`). With `knowledge` (the window / browser page, one call per
+    Start), the sources, docs index and semantic search of the last call are reused when
+    nothing they depend on changed, and a warm-up is skipped while the same prompt is warm.
     """
     session = await make_session_log(args, keys, display.status)
     if session is None:
-        await _run(args, keys, display, on_transcript)
+        await _run(args, keys, display, on_transcript, knowledge=knowledge)
         return
     try:
-        await _run(args, keys, SessionStatusTee(display, session), on_transcript, session)
+        await _run(args, keys, SessionStatusTee(display, session), on_transcript, session,
+                   knowledge=knowledge)
     except Exception as exc:  # the details go to stderr; the log gets the type only
         session.status(f"error: {type(exc).__name__}", "error")
         raise
@@ -1405,6 +1590,8 @@ async def _run(
     display: Display,
     on_transcript: Callable[[TranscriptEvent], None] | None = None,
     session: SessionLog | None = None,
+    *,
+    knowledge: KnowledgeCache | None = None,
 ) -> None:
     """`run` without the session log setup.
 
@@ -1413,10 +1600,8 @@ async def _run(
     else (not to the display, not to the redirect log, which keeps its non-debug records).
     """
     engine_debug = bool(args.debug or session is not None)
-    sources = load_sources(args.sources)
-    if not sources:
-        raise SourcesError(f"no customer_safe=yes sources in {args.sources}")
-    allowlist = Allowlist(sources)
+    # Without a knowledge cache the sources are checked before the capture (as always).
+    sources = approved_sources(args) if knowledge is None else None
     prompts = build_prompts(args)
     capture = _make_capture(args)  # validates the WAV / devices before any network work
     if args.mic_as_customer:
@@ -1427,8 +1612,14 @@ async def _run(
     semantic: SemanticSearch | None = None
     semantic_task: asyncio.Task[Any] | None = None
     pending_swaps: set[asyncio.Task[Any]] = set()
+    loaded: Knowledge | None = None
+    reused = False
     try:
-        index = await load_index(args, sources, display.status)
+        if knowledge is not None:
+            loaded, reused = await knowledge.get(args, display.status)
+        else:
+            loaded = await load_knowledge(args, display.status, sources=sources)
+        sources, allowlist, index = loaded.sources, loaded.allowlist, loaded.index
         if session is not None:
             session.knowledge(
                 faq_version=getattr(args, "faq_version", ""),
@@ -1437,7 +1628,11 @@ async def _run(
             )
         redirects = make_redirect_log(args, display.status)
         args.answer_cache_store = make_answer_cache(args, display.status, allowlist)
-        semantic = make_semantic(args, display.status)
+        if not reused or semantic_needs_rebuild(loaded.semantic):
+            if loaded.semantic is not None:
+                loaded.semantic.close()  # errored: its embedder is unusable
+            loaded.semantic = make_semantic(args, display.status)
+        semantic = loaded.semantic
         if semantic is not None:  # model load + embedding run alongside the warm-up
             semantic_task = asyncio.create_task(
                 prepare_semantic(semantic, index, display.status)
@@ -1455,8 +1650,11 @@ async def _run(
             args, llm, toc=toc, prompts=prompts, retriever=retriever, allowlist=allowlist,
             debug=engine_debug,
         )
-        if not args.no_warmup:
-            await _warm_up(pipeline, display)
+        warm = warm_key(args, prompts, toc)
+        if knowledge is not None and loaded.is_warm(warm, args.cache_ttl, time.monotonic()):
+            display.status("prompt cache still warm from the last call; warm-up skipped")
+        elif not args.no_warmup and await _warm_up(pipeline, display):
+            loaded.warm, loaded.warm_at = warm, time.monotonic()
         brief = getattr(args, "brief_notes", "")
         core = Core(pipeline, observer=search.observe, debug=engine_debug,
                     verbose_reasons=bool(args.debug),
@@ -1467,9 +1665,10 @@ async def _run(
             log.info("brief: %d lines", brief.count("\n") + 1)
             display.status(brief_status(brief, getattr(args, "brief_edits", BriefEdits())))
         if args.debug:
-            display.status(
-                f"debug mode: drafts shown, not approved (min score {args.min_score})"
-            )
+            source = (" (from the settings file; --no-debug turns it off)"
+                      if getattr(args, "debug_source", "") == "settings" else "")
+            display.status(f"debug mode{source}: drafts shown, not approved "
+                           f"(min score {args.min_score})")
         stt = make_stt(args, keys, capture)
         if getattr(args, "stt", DEFAULT_STT) == "flux":
             display.status(f"speech-to-text: Flux ({args.model}), one connection per speaker")
@@ -1479,7 +1678,7 @@ async def _run(
         source = f"replaying {args.replay}" if args.replay is not None else "listening"
         display.status(f"{source} (Ctrl-C to stop)", state="listening")
         swap = semantic_swapper(
-            semantic, semantic_task, index_swapper(search, retriever), pending_swaps
+            semantic, semantic_task, index_swapper(search, retriever, loaded), pending_swaps
         )
         refresh_task = start_docs_refresh(args, sources, index, swap, display.status)
         async with contextlib.aclosing(stt.stream(capture.chunks())) as transcripts:
@@ -1509,7 +1708,7 @@ async def _run(
             with contextlib.suppress(Exception):  # counts only, never question text
                 display.status(pipeline.answer_cache_stats.summary())
         await stop_task(refresh_task)
-        if semantic is not None:
+        if semantic is not None and knowledge is None:
             semantic.close()  # a running chunk embedding stops at its next batch
         for task in [semantic_task, *pending_swaps]:
             await stop_task(task)
@@ -1521,42 +1720,205 @@ def _finished_status(args: argparse.Namespace) -> str:
     return "replay finished" if args.replay is not None else "capture ended"
 
 
-async def run_web(
-    args: argparse.Namespace,
-    keys: Mapping[str, str],
-    display: WebDisplay,
-    open_page: Callable[[str], Any] | None = None,
-    keep_open: bool = False,
-    missing: Sequence[str] = (),
-) -> None:
-    """--ui browser/window: start the local card page server, open the page, then `run`.
+# Errors whose message is our own wording (no secrets) and useful on the start screen; any
+# other error shows its type there, with the details in the terminal.
+SHOWN_ERRORS = (SettingError, BriefError, PackageError, ProfileError, SourcesError)
+START_HINT = "press Start for a new call"
 
-    The server starts first so the page can connect while sources load; it is closed on exit,
-    Ctrl-C or error. `open_page(url)` shows the page (default: the default browser).
-    With `keep_open` (the floating window), a pipeline that ends on its own leaves the page
-    connected with a "close this window to exit" status until this task is cancelled.
-    With `missing` key names, no call starts: the page only offers Settings (e.g. Keys) and
-    waits until it is closed (or Ctrl-C).
+
+def audio_label(args: argparse.Namespace) -> str:
+    """The start screen's audio line: the replay file or the selected devices."""
+    if args.replay is not None:
+        return f"replay: {Path(args.replay).name}"
+    mic = f"mic {args.mic_device}" if args.mic_device is not None else "default mic"
+    if args.mic_as_customer:
+        return f"solo test: {mic} → Customer (rep channel silent)"
+    system = (str(args.system_device) if args.system_device is not None
+              else 'first "BlackHole" device')
+    return f"{mic} → You · {system} → Customer"
+
+
+def model_label(args: argparse.Namespace) -> str:
+    """The preset's label when the models match one, else the model names."""
+    for preset in MODEL_PRESETS.values():
+        if (preset.writer_model, preset.critic_model) == (args.writer_model, args.critic_model):
+            return f"{preset.label} ({args.writer_model})"
+    return f"writer {args.writer_model} · critic {args.critic_model}"
+
+
+def strictness_label(min_score: int) -> str:
+    for label, score in STRICTNESS.values():
+        if score == min_score:
+            return f"{label} (critic score ≥ {min_score})"
+    return f"critic score ≥ {min_score}"
+
+
+class UiCalls:
+    """The calls of the card window / browser page (T64): one call per Start.
+
+    Every Start re-reads the settings file and the keys (env first, then Keychain) and
+    resolves the flags again from the launch arguments (`base`, as parsed, before any
+    settings were applied), then runs `run` with a KnowledgeCache shared by all Starts. The
+    `controller` (CallController) guards Start/Stop and turns a failed call into a start-screen
+    error. `display` (WebDisplay) is set before `run_app`.
     """
+
+    def __init__(
+        self,
+        base: argparse.Namespace,
+        *,
+        environ: Mapping[str, str],
+        store: SettingsStore,
+        keystore: KeyStore,
+        settings: SettingsService | None = None,
+        keys_service: KeysService | None = None,
+        autostart: bool = False,
+    ) -> None:
+        self.base = base
+        self.environ = environ
+        self.store = store
+        self.keystore = keystore
+        self.settings = settings
+        self.keys_service = keys_service or KeysService(keystore, environ)
+        self.autostart = autostart
+        self.display: WebDisplay | None = None
+        self.knowledge = KnowledgeCache()
+        self.keys: dict[str, str] = {}  # the last call's keys, only to redact errors
+        self.first_end: asyncio.Future[str] | None = None  # --autostart: the first call ended
+        self.controller = CallController(self.start_call, info=self.info,
+                                         describe_error=self.describe_error,
+                                         on_end=self._on_end)
+
+    # ---------- per Start ----------
+
+    def resolve(self) -> tuple[argparse.Namespace, dict[str, str]]:
+        """The call's args from the launch flags + the settings file as saved now (blocking
+        file reads: run in a thread). Also updates the Home view's overrides and defaults."""
+        args = copy.deepcopy(self.base)
+        user = self.store.load()
+        overridden = settings_overrides(args, self.environ)
+        package = resolve_user_package(args, user, default_packages_dir(),
+                                       default_profiles_dir())
+        apply_package(args, package, self.environ, user)
+        if args.notes_dir is not None and not Path(args.notes_dir).is_dir():
+            raise SettingError(f"notes directory not found: {args.notes_dir}")
+        if self.settings is not None:
+            self.settings.overridden = overridden
+            self.settings.defaults = setting_defaults(package.profile)
+        return args, overridden
+
+    async def start_call(self) -> None:
+        """One call (the controller runs it as a task; Stop cancels it)."""
+        display = self.display
+        assert display is not None, "set UiCalls.display before starting a call"
+        display.new_call()
+        args, _ = await asyncio.to_thread(self.resolve)
+        if self.settings is not None:
+            self.settings.current = current_settings(args)
+        self.keys = {}
+        self.keys = await asyncio.to_thread(read_keys, self.environ, self.keystore)
+        await run(args, self.keys, display, on_transcript=display.transcript,
+                  knowledge=self.knowledge)
+
+    def describe_error(self, exc: BaseException) -> str:
+        """Print the error (redacted) to stderr; the start screen's one-line message."""
+        _error(exc, self.keys, bool(getattr(self.base, "verbose", 0)))
+        if self.display is not None:
+            self.display.status(f"error: {type(exc).__name__}", state="error")
+        if isinstance(exc, MissingKeysError):
+            labels = ", ".join(KEY_LABELS.get(name, name) for name in exc.names)
+            return f"missing API key: {labels} — add it in Settings → Keys (gear), then Start"
+        return self.shown_message(exc)
+
+    def shown_message(self, exc: BaseException) -> str:
+        if isinstance(exc, SHOWN_ERRORS):
+            return _redact(" ".join(str(exc).split()), self.keys)[:200]
+        return f"{type(exc).__name__} (details in the terminal)"
+
+    def _on_end(self, result: str) -> None:
+        first = self.first_end
+        if first is not None and not first.done():
+            first.set_result(result)
+            if result != STOPPED:
+                return  # --autostart: the app exits now
+        if self.display is not None and result != FAILED:
+            ended = "call stopped" if result == STOPPED else _finished_status(self.base)
+            self.display.status(f"{ended} — {START_HINT}", state="stopped")
+
+    # ---------- start screen ----------
+
+    def info(self) -> dict[str, Any]:
+        """The start screen's status (blocking: the controller runs it in a thread). Key
+        presence only, never a value."""
+        try:
+            args, overridden = self.resolve()
+        except Exception as exc:
+            return {"error": self.shown_message(exc)}
+        package = args.knowledge_package
+        faq = read_faq(package.faq_path) if package.faq_path is not None else None
+        faq_lines = faq_status(package, faq)
+        self.keys_service.refresh()
+        rows = self.keys_service.snapshot()["keys"]
+        missing = [row["label"] for row in rows if row["name"] in KEY_VARS and not row["set"]]
+        docs_date = docs_cache_date(Path(args.cache_dir) / f"docs-{DOCS_CACHE_VERSION}")
+        return {
+            "package": package.name,
+            "faq": faq_lines[0],
+            "faq_warning": " ".join(faq_lines[1:]),
+            "docs": (f"docs cache from {docs_date}" if docs_date
+                     else "docs not cached yet: fetched at Start"),
+            "knowledge": ("loaded, reused at Start" if self.knowledge.matches(args)
+                          else "loaded at Start"),
+            "keys": [{"name": row["name"], "label": row["label"], "set": row["set"],
+                      "source": row["source"], "required": row["name"] in KEY_VARS}
+                     for row in rows],
+            "keys_missing": missing,
+            "audio": audio_label(args),
+            "model": model_label(args),
+            "strictness": strictness_label(args.min_score),
+            "debug": bool(args.debug),
+            "session_log": bool(getattr(args, "session_log", False)),
+            "overridden": overridden,
+        }
+
+    async def close(self) -> None:
+        """The app is closing: stop a running call, then drop the kept knowledge."""
+        await self.controller.shutdown()
+        self.knowledge.close()
+
+
+async def run_app(
+    calls: UiCalls,
+    open_page: Callable[[str], Any] | None = None,
+    autostart: bool = False,
+) -> None:
+    """--ui browser/window: start the local card page server, open the page on the start
+    screen, and run calls on Start / Stop until the page or window is closed (or Ctrl-C).
+
+    The server starts first so the page can connect at once; it is closed on exit, Ctrl-C or
+    error, after any running call has stopped. `open_page(url)` shows the page (default: the
+    default browser). With `autostart` the first call starts right away and the app returns
+    when that call ends on its own or fails (a Stop pressed during it keeps the app open).
+    """
+    display = calls.display
+    assert display is not None, "set UiCalls.display before run_app"
     server = display.server
+    calls.controller.on_change = server.broadcast_app
     await server.start()
     try:
+        calls.controller.refresh()
         print(f"card page: {server.url}", flush=True)  # local only; the token is per run
         await asyncio.to_thread(open_page or webbrowser.open, server.url)
-        if missing:
-            labels = ", ".join(KEY_LABELS.get(name, name) for name in missing)
-            display.status(f"missing API key: {labels} — add it in Settings → Keys (gear), "
-                           "then restart", state="error")
-            await asyncio.Future()  # until the page/window is closed or Ctrl-C
-        await run(args, keys, display, on_transcript=display.transcript)
-        if keep_open:
-            display.status(f"{_finished_status(args)} — close this window to exit",
-                           state="stopped")
-            await asyncio.Future()  # until the window is closed (or Ctrl-C) cancels us
-    except Exception as exc:
-        display.status(f"error: {type(exc).__name__}", state="error")  # details go to stderr
-        raise
+        if autostart:
+            calls.first_end = asyncio.get_running_loop().create_future()
+            calls.controller.start()
+            if await calls.first_end != STOPPED:
+                return
+        else:
+            display.status("ready — press Start when the call begins")
+        await asyncio.Future()  # until the page/window is closed or Ctrl-C
     finally:
+        await calls.close()
         await server.close()
 
 
@@ -1574,16 +1936,15 @@ def check_ui(ui: str) -> str | None:
 
 
 def run_window(
-    args: argparse.Namespace, keys: Mapping[str, str], terminal: TerminalDisplay
+    args: argparse.Namespace, calls: UiCalls, terminal: TerminalDisplay
 ) -> tuple[WebDisplay, bool]:
-    """--ui window: the floating window on this (main) thread, the pipeline in the background.
+    """--ui window: the floating window on this (main) thread, the app (page server + calls)
+    in a background thread with its own event loop (see `run_app`).
 
     Returns the display and True if the user stopped the app (window/close button/Ctrl-C).
-    When the replay or capture ends on its own, the window stays open until the user closes it.
     The window look set in the Home view (applies now) is mirrored to WINDOW_PREFS, which the
     window reads for its page URL at the next start. The Home view's settings and keys
     services, if any, are `args.settings_service` / `args.keys_service` (set by `main`).
-    With `args.missing_keys` the window opens on Settings only (see `run_web`).
     """
     window = FloatingWindow(prefs_path=WINDOW_PREFS)
     settings = getattr(args, "settings_service", None)
@@ -1596,17 +1957,107 @@ def run_window(
     server = EventServer(
         on_close=window.close, on_collapse=window.collapse, on_prefs=window.save_prefs,
         settings=settings, on_settings=on_settings, keys=getattr(args, "keys_service", None),
+        calls=calls.controller,
     )
     display = WebDisplay(server, echo=terminal.status)
+    calls.display = display
     stopped = window.run(
-        lambda: run_web(args, keys, display, open_page=window.page_ready, keep_open=True,
-                        missing=getattr(args, "missing_keys", ()))
+        lambda: run_app(calls, open_page=window.page_ready,
+                        autostart=bool(getattr(args, "autostart", False)))
     )
     return display, stopped
 
 
+def run_browser(args: argparse.Namespace, calls: UiCalls, terminal: TerminalDisplay) -> WebDisplay:
+    """--ui browser: the card page in the default browser; the page's close button (or
+    Ctrl-C) stops the app. Raises KeyboardInterrupt on Ctrl-C."""
+    closed: list[bool] = []
+
+    async def main() -> None:
+        task = asyncio.current_task()
+        assert task is not None
+
+        def close() -> None:  # the page's close button
+            # Once only, like FloatingWindow.request_stop: a second cancel would interrupt
+            # the running call's cleanup while the app shuts down.
+            if closed:
+                return
+            closed.append(True)
+            task.cancel()
+
+        server = EventServer(on_close=close, settings=getattr(args, "settings_service", None),
+                             keys=getattr(args, "keys_service", None), calls=calls.controller)
+        calls.display = WebDisplay(server, echo=terminal.status)
+        try:
+            await run_app(calls, autostart=bool(getattr(args, "autostart", False)))
+        except asyncio.CancelledError:
+            if not closed:
+                raise  # Ctrl-C: asyncio.run turns it into KeyboardInterrupt
+
+    asyncio.run(main())
+    if calls.display is None:  # never started
+        return WebDisplay(EventServer(), echo=terminal.status)
+    if closed:
+        calls.display.status("stopped")
+    return calls.display
+
+
+def run_terminal(args: argparse.Namespace, keystore: KeyStore) -> int:
+    """--ui terminal: read the keys, run one call now, exit (unchanged by the start screen)."""
+    try:
+        keys = read_keys(os.environ, keystore)
+    except MissingKeysError as exc:
+        print(f"{PROG}: error: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    display = TerminalDisplay()
+    try:
+        asyncio.run(run(args, keys, display))
+    except KeyboardInterrupt:
+        display.status("stopped")
+        return EXIT_OK
+    except Exception as exc:
+        _error(exc, keys, args.verbose)
+        return EXIT_ERROR
+    return EXIT_OK
+
+
+def run_ui(
+    args: argparse.Namespace,
+    base: argparse.Namespace,
+    store: SettingsStore,
+    keystore: KeyStore,
+    overridden: Mapping[str, str],
+) -> int:
+    """--ui window/browser: the start screen app. Keys are not needed to open it (Start is
+    disabled until they are set). Exit 0 when the user closes it (or Ctrl-C), 1 if the last
+    call failed (or the app itself could not run)."""
+    terminal = TerminalDisplay()
+    args.settings_service = make_settings_service(
+        args, store, overridden, package_infos(default_packages_dir(), default_profiles_dir())
+    )
+    args.keys_service = KeysService(keystore, os.environ)
+    calls = UiCalls(base, environ=os.environ, store=store, keystore=keystore,
+                    settings=args.settings_service, keys_service=args.keys_service,
+                    autostart=bool(args.autostart))
+    display: Display = terminal
+    try:
+        if args.ui == "browser":
+            display = run_browser(args, calls, terminal)
+        else:
+            display, stopped = run_window(args, calls, terminal)
+            if stopped:
+                display.status("stopped")
+    except KeyboardInterrupt:
+        display.status("stopped")
+    except Exception as exc:
+        _error(exc, calls.keys, args.verbose)
+        return EXIT_ERROR
+    return EXIT_ERROR if calls.controller.last == FAILED else EXIT_OK
+
+
 def main(argv: list[str] | None = None) -> int:
-    """Parse arguments, check keys, run. Exit 0 ok/Ctrl-C, 1 runtime error, 2 usage/keys."""
+    """Parse arguments, run. Exit 0 ok/Ctrl-C/window closed, 1 runtime error (or, with
+    --ui window/browser, the last call failed), 2 usage error or (terminal UI) missing keys."""
     parser = build_parser()
     args = parser.parse_args(argv)
     check_args(parser, args)
@@ -1623,6 +2074,7 @@ def main(argv: list[str] | None = None) -> int:
         return list_packages(default_packages_dir(), default_profiles_dir())
     store = SettingsStore(environ=os.environ)
     user = store.load()  # never raises; bad values are warnings
+    base = copy.deepcopy(args)  # the launch flags; each Start applies the settings again
     overridden = settings_overrides(args, os.environ)
     try:
         package = resolve_user_package(args, user, default_packages_dir(),
@@ -1639,45 +2091,12 @@ def main(argv: list[str] | None = None) -> int:
     except BriefError as exc:
         print(f"{PROG}: error: {exc}", file=sys.stderr)
         return EXIT_USAGE
+    base.brief_notes, base.brief_edits = args.brief_notes, args.brief_edits
     ui_error = check_ui(args.ui)
     if ui_error is not None:
         print(f"{PROG}: error: {ui_error}", file=sys.stderr)
         return EXIT_USAGE
     keystore = make_keychain()
-    missing: list[str] = []
-    try:
-        keys = read_keys(os.environ, keystore)
-    except MissingKeysError as exc:
-        print(f"{PROG}: error: {exc}", file=sys.stderr)
-        if args.ui == "terminal":
-            return EXIT_USAGE
-        keys, missing = {}, exc.names  # open the window/page on Settings → Keys only
-    args.missing_keys = missing
-    terminal = TerminalDisplay()
-    display: Display = terminal
-    args.settings_service = None
-    args.keys_service = None
-    if args.ui != "terminal":
-        args.settings_service = make_settings_service(
-            args, store, overridden, package_infos(default_packages_dir(), default_profiles_dir())
-        )
-        args.keys_service = KeysService(keystore, os.environ)
-    try:
-        if args.ui == "browser":
-            display = WebDisplay(EventServer(settings=args.settings_service,
-                                             keys=args.keys_service),
-                                 echo=terminal.status)
-            asyncio.run(run_web(args, keys, display, missing=missing))
-        elif args.ui == "window":
-            display, stopped = run_window(args, keys, terminal)
-            if stopped:
-                display.status("stopped")
-        else:
-            asyncio.run(run(args, keys, display))
-    except KeyboardInterrupt:
-        display.status("stopped")
-        return EXIT_USAGE if missing else EXIT_OK
-    except Exception as exc:
-        _error(exc, keys, args.verbose)
-        return EXIT_ERROR
-    return EXIT_USAGE if missing else EXIT_OK
+    if args.ui == "terminal":
+        return run_terminal(args, keystore)
+    return run_ui(args, base, store, keystore, overridden)

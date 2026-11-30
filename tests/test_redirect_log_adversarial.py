@@ -166,15 +166,16 @@ def test_run_web_logs_redirects(cli_replay, monkeypatch) -> None:
     monkeypatch.setattr(cli, "AnthropicLlm", lambda api_key, **kw: FakeLlm(handler=lambda c: (
         critic_json(score=5, passes=False) if "# Card to review" in c.user
         else card_text("draft", question="Can you send the docs?"))))
+    from tests.fakes import FakeKeychain
+
     parser = cli.build_parser()
     args = parser.parse_args(cli_replay["argv"]("--ui", "browser"))
     cli.check_args(parser, args)
-    package = cli.resolve_package(cli.package_name(args), cli.default_packages_dir(),
-                                  cli.default_profiles_dir())
-    cli.apply_package(args, package, {})
-    display = WebDisplay(EventServer(), echo=lambda *a, **k: None)
-    keys = {"DEEPGRAM_API_KEY": "dg-test-key", "ANTHROPIC_API_KEY": "an-test-key"}
-    asyncio.run(cli.run_web(args, keys, display, open_page=lambda url: None))
+    args.brief_notes, args.brief_edits = "", cli.BriefEdits()
+    calls = cli.UiCalls(args, environ=cli.os.environ,
+                        store=cli.SettingsStore(environ=cli.os.environ), keystore=FakeKeychain())
+    calls.display = WebDisplay(EventServer(calls=calls.controller), echo=lambda *a, **k: None)
+    asyncio.run(cli.run_app(calls, open_page=lambda url: None, autostart=True))
     files = sorted(cli.REDIRECTS_DIR.glob("*.jsonl"))
     assert len(files) == 1
     [record] = [json.loads(x) for x in files[0].read_text(encoding="utf-8").splitlines()]

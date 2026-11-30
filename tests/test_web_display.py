@@ -580,7 +580,10 @@ def test_ui_terminal_unchanged(fakes, monkeypatch, capsys):
 
 
 def _browser_run(fakes, monkeypatch, *extra: str) -> dict[str, Any]:
-    """Run `--ui browser` with a fake page that connects once STT starts."""
+    """Run `--ui browser --autostart` with a fake page that connects once STT starts.
+
+    `messages` holds the event messages only (the start screen's `app` messages, T64, are
+    left out); with --autostart the app exits when the replay ends."""
     state: dict[str, Any] = {"opened": [], "messages": [], "servers": []}
     monkeypatch.setattr(cli.webbrowser, "open", state["opened"].append)
     real_server = cli.EventServer
@@ -601,7 +604,8 @@ def _browser_run(fakes, monkeypatch, *extra: str) -> dict[str, Any]:
         async def collect() -> None:
             try:
                 async for message in ws:
-                    state["messages"].append(message)
+                    if json.loads(message).get("type") != "app":
+                        state["messages"].append(message)
             except Exception:
                 pass
 
@@ -610,7 +614,7 @@ def _browser_run(fakes, monkeypatch, *extra: str) -> dict[str, Any]:
         await _wait_for(lambda: len(server._clients) == 1)
 
     FakeStt.action = page
-    state["code"] = cli.main(_replay_args(fakes, "--ui", "browser", *extra))
+    state["code"] = cli.main(_replay_args(fakes, "--ui", "browser", "--autostart", *extra))
     return state
 
 
@@ -664,7 +668,7 @@ def test_ui_browser_ctrl_c_stops_server_cleanly(fakes, monkeypatch, capsys):
     monkeypatch.setattr(cli, "EventServer", make_server)
     monkeypatch.setattr(cli.webbrowser, "open", lambda url: True)
     FakeStt.action = interrupt
-    code = cli.main(_replay_args(fakes, "--ui", "browser"))
+    code = cli.main(_replay_args(fakes, "--ui", "browser", "--autostart"))
     out, err = capsys.readouterr()
     assert code == 0 and "Traceback" not in err
     assert ends_stopped(out)
@@ -689,7 +693,7 @@ def test_ui_browser_error_pushes_error_status_and_exits_1(fakes, monkeypatch, ca
     monkeypatch.setattr(WebDisplay, "status", record)
     monkeypatch.setattr(cli.webbrowser, "open", lambda url: True)
     FakeStt.action = fail
-    assert cli.main(_replay_args(fakes, "--ui", "browser")) == 1
+    assert cli.main(_replay_args(fakes, "--ui", "browser", "--autostart")) == 1
     assert ("error: SttError", "error") in statuses
     assert all("SECRET" not in msg for msg, _ in statuses)
 
