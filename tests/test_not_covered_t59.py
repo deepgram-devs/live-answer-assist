@@ -212,3 +212,15 @@ def test_debug_event_shows_the_not_covered_route(links, checker) -> None:
     assert debug.outcome == "no_answer" and debug.reason == "not_covered"
     assert debug.id == result.card.id
     assert result.card.reason == "not_covered"
+
+
+def test_addendum_limits_not_covered_to_real_deepgram_questions() -> None:
+    raw = (REPO / "prompts" / "live_addendum.md").read_text(encoding="utf-8")
+    text = " ".join(raw.split())
+    assert ("Use it only for a real question or request about Deepgram, its products, docs, "
+            "the customer's account or the deal.") in text
+    assert ("Personal questions, scheduling, pleasantries and call logistics stay NO_CARD."
+            in text)
+    # The scope rule follows the exact not-covered sentence it limits.
+    assert text.index('exactly "The approved docs don\'t cover this." with LINKS empty') \
+        < text.index("Use it only for a real question")
