@@ -17,6 +17,52 @@ STOP_SEQUENCE = "stop_sequence"
 # pause_turn, ...) means the text must not be used. None = unknown (e.g. simple clients).
 FINISHED_STOP_REASONS = frozenset({STOP_END_TURN, STOP_SEQUENCE, None})
 
+# "Thinking off" is spelled differently per model: Sonnet 5.x rejects {"type": "disabled"}
+# Sonnet 5.5 rejects {"type": "disabled"} (400, "send between_tools instead"); Haiku 5.5
+# (and Sonnet 5) accept it and Haiku rejects {"type": "between_tools"}. Both turn thinking
+# off; with no tools in the request the reply is text blocks only. Rule: model ids starting
+# with a prefix below get between_tools, every other model keeps disabled. Only Haiku 5.5
+# and Sonnet 5.5 are supported thinking-off models in this app (Opus 5.5 and Fable always
+# think and reject "disabled"; they are deliberately not handled here).
+THINKING_DISABLED_TYPE = "disabled"
+THINKING_BETWEEN_TOOLS_TYPE = "between_tools"
+THINKING_OFF_TYPES = frozenset({THINKING_DISABLED_TYPE, THINKING_BETWEEN_TOOLS_TYPE})
+BETWEEN_TOOLS_MODEL_PREFIXES = ("claude-sonnet-5-5",)
+
+
+class _AutoThinking:
+    """Sentinel type: "send this model's thinking-off value" (see `thinking_off`)."""
+
+    def __repr__(self) -> str:
+        return "AUTO_THINKING"
+
+
+# Default for thinking constructor args: resolved per model by `resolve_thinking`.
+AUTO_THINKING = _AutoThinking()
+ThinkingArg = dict[str, Any] | None | _AutoThinking
+
+
+def thinking_off(model: str) -> dict[str, Any]:
+    """The `thinking` value that turns thinking off for `model` (a fresh dict).
+
+    Supported thinking-off models: Haiku 5.5 (disabled) and Sonnet 5.5 (between_tools).
+    """
+    if model.startswith(BETWEEN_TOOLS_MODEL_PREFIXES):
+        return {"type": THINKING_BETWEEN_TOOLS_TYPE}
+    return {"type": THINKING_DISABLED_TYPE}
+
+
+def resolve_thinking(thinking: ThinkingArg, model: str) -> dict[str, Any] | None:
+    """AUTO_THINKING -> `thinking_off(model)`; an explicit value (or None) wins, copied."""
+    if isinstance(thinking, _AutoThinking):
+        return thinking_off(model)
+    return dict(thinking) if thinking is not None else None
+
+
+def is_thinking_off(thinking: dict[str, Any] | None) -> bool:
+    """True if `thinking` explicitly turns thinking off (disabled or between_tools)."""
+    return bool(thinking) and thinking.get("type") in THINKING_OFF_TYPES
+
 
 @dataclass(frozen=True)
 class LlmResult:

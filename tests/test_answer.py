@@ -751,7 +751,8 @@ def test_client_with_only_complete_still_works():
 @pytest.mark.parametrize("effort", ["xhigh", "max"])
 @pytest.mark.parametrize("role", ["writer", "critic"])
 def test_disabled_thinking_with_high_effort_rejected(role, effort):
-    with pytest.raises(ValueError, match=f"{role}: thinking is disabled.*{effort}"):
+    off = rf"{role}: thinking is off \(disabled/between_tools\).*{effort}"
+    with pytest.raises(ValueError, match=off):
         _pipeline(_llm(CARD_TEXT), **{f"{role}_effort": effort})
 
 

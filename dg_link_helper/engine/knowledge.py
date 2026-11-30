@@ -18,7 +18,13 @@ from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
 
-from dg_link_helper.engine.llm import LlmClient, complete_with_meta
+from dg_link_helper.engine.llm import (
+    AUTO_THINKING,
+    LlmClient,
+    ThinkingArg,
+    complete_with_meta,
+    resolve_thinking,
+)
 
 log = logging.getLogger(__name__)
 
@@ -35,8 +41,9 @@ ACCEPTED_MEDIA_TYPES = frozenset(
     {"text/html", "application/xhtml+xml", "text/markdown", "text/x-markdown", "text/plain"}
 )
 SUMMARY_MAX_TOKENS = 900
-# Hidden thinking can use the whole token budget and leave no text, so disable it by default.
-SUMMARY_THINKING: dict[str, Any] = {"type": "disabled"}
+# Hidden thinking can use the whole token budget and leave no text, so turn it off by default
+# (spelled per model: `llm.thinking_off`).
+SUMMARY_THINKING: ThinkingArg = AUTO_THINKING
 SUMMARY_EFFORT = "low"
 FETCH_FAILED = "[Could not fetch this page.]"
 SUMMARY_FAILED = "[Could not summarize this page.]"
@@ -236,11 +243,11 @@ class SourceSummarizer:
         cache_version: str = CACHE_VERSION,
         fetch_failure_ttl_s: float = FETCH_FAILURE_TTL_S,
         clock: Callable[[], float] = time.time,
-        thinking: dict[str, Any] | None = SUMMARY_THINKING,
+        thinking: ThinkingArg = SUMMARY_THINKING,
         effort: str | None = SUMMARY_EFFORT,
     ) -> None:
-        # None means "don't send"; the default is copied so it is never shared/mutated.
-        self._thinking = dict(thinking) if thinking is not None else None
+        # None means "don't send"; the value is copied so it is never shared/mutated.
+        self._thinking = resolve_thinking(thinking, model)
         self._effort = effort
         self._llm = llm
         self._cache_dir = Path(cache_dir)

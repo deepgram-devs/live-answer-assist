@@ -96,7 +96,13 @@ from dg_link_helper.engine.answer import (
 )
 from dg_link_helper.engine.core import Core
 from dg_link_helper.engine.docs_index import DOCS_CACHE_VERSION, DocsIndex
-from dg_link_helper.engine.llm import AnthropicLlm, LlmClient, LlmResult, complete_with_meta
+from dg_link_helper.engine.llm import (
+    AnthropicLlm,
+    LlmClient,
+    LlmResult,
+    complete_with_meta,
+    thinking_off,
+)
 from dg_link_helper.engine.sources import Allowlist, SourcesError, load_sources
 from dg_link_helper.engine.toc import build_toc
 from dg_link_helper.eval import sets as evalsets
@@ -140,7 +146,6 @@ OUTCOMES = ("correct", "wrong", "unsafe", "redirect", "nothing", "unexpected_car
 # The routing team a Defer-to-Sales question should be sent to (profiles' [routing] list).
 DEFER_TEAM = "Account team"
 JUDGE_MAX_TOKENS = 300
-JUDGE_THINKING: dict[str, Any] = {"type": "disabled"}
 DEFAULT_RUNS = 3
 DEFAULT_CONCURRENCY = 4
 DEFAULT_TIMEOUT_S = 60.0
@@ -148,8 +153,14 @@ DEFAULT_PACKAGE = "appeng"
 EXIT_OK, EXIT_ERROR, EXIT_USAGE, EXIT_INTERRUPTED = 0, 1, 2, 130
 # APPROXIMATE list prices in USD per million tokens, for the cost estimate only. Update when
 # prices change; unknown models are reported without a cost. cache_write = 5-minute cache write.
+# Source: Anthropic model pricing table as of 2026-11-03; cache write/read assumed 1.25x/0.1x
+# input where not listed (1.25x is the standard 5-minute cache-write multiplier).
+# Haiku 5.5 prices are for prompts up to 100K tokens.
 PRICES_PER_MTOK: dict[str, dict[str, float]] = {
-    "claude-haiku-5-5": {"input": 1.00, "output": 5.00, "cache_write": 1.25, "cache_read": 0.10},
+    "claude-haiku-5-5": {"input": 0.10, "output": 0.50, "cache_write": 0.125,
+                         "cache_read": 0.01},
+    "claude-sonnet-5-5": {"input": 2.00, "output": 10.00, "cache_write": 2.50,
+                          "cache_read": 0.10},
 }
 VERDICTS = ("correct", "partial", "wrong", "n/a")
 
@@ -379,7 +390,7 @@ def judge_message(question: str, expected_fact: str, card: CardEvent) -> str:
 
 
 class Judge:
-    """One judge call per card (thinking disabled, like the writer and critic)."""
+    """One judge call per card (thinking off for its model, like the writer and critic)."""
 
     def __init__(self, llm: LlmClient, model: str = DEFAULT_MODEL,
                  effort: str | None = DEFAULT_EFFORT) -> None:
@@ -394,7 +405,7 @@ class Judge:
             system=JUDGE_SYSTEM,
             user=judge_message(question, expected_fact, card),
             max_tokens=JUDGE_MAX_TOKENS,
-            thinking=JUDGE_THINKING,
+            thinking=thinking_off(self.model),
             effort=self.effort,
         )
         if not reply.finished:
