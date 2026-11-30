@@ -226,11 +226,12 @@ def test_unanswerable_technical_question_gives_no_answer_with_team(checker) -> N
     assert _roles(llm) == ["writer"]  # no critic call: zero extra LLM calls, less latency
 
 
-def test_not_covered_with_a_link_goes_to_the_critic_as_usual(checker) -> None:
+def test_not_covered_with_a_link_redirects_without_the_link(checker) -> None:
+    # T59: a not-covered answer redirects even with links; the links are dropped.
     llm = _llm(card_text("The approved docs don't cover this.", f"- Diarization — {DIAR}"))
     result = _run(_pipeline(llm, checker))
-    assert result.reason == "card" and result.card.kind == "answer"
-    assert _roles(llm) == ["writer", "critic"]
+    assert is_redirect(result.card) and result.reason == "not_covered"
+    assert _roles(llm) == ["writer"]
 
 
 def test_pricing_ask_still_gets_the_deflection_card(checker) -> None:

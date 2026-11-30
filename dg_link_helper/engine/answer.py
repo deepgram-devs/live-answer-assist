@@ -188,11 +188,70 @@ _TOKEN_RE = re.compile(r"\S+")
 _EDGE_PUNCT = "\"'()<>.,;:!?"
 URL_REDACTION = "[link]"
 _EMPTY_VALUES = {"", "none", "n/a", "-", "(none)"}
-# The writer's "the approved docs don't cover this" answer (live_addendum.md). Matched only when
-# it is the whole SAY THIS (one sentence, see `is_not_covered`), never inside a partial answer.
-_NOT_COVERED_RE = re.compile(
-    r"\b(?:docs|documentation|sources)\s+(?:don['’]t|do\s+not)\s+cover\b"
-    r"|\bnot\s+covered\s+(?:in|by)\s+the\s+(?:approved\s+)?(?:docs|documentation|sources)\b",
+# The writer's "the approved docs don't cover this" answer (live_addendum.md) and its general
+# variants ("the docs don't say / specify / mention ..."). Matched only as the main clause that
+# opens SAY THIS (see `is_not_covered`), never after a fact ("X works; the docs don't cover Y").
+_DOCS_SUBJECT = (
+    r"(?:(?:the|our|these|those|deepgram['’]s)\s+)?"
+    r"(?:(?:approved|public|available|current|retrieved|provided)\s+)*"
+    r"(?:docs|documentation|sources?|pages?|sections)\b"
+)
+_NOT_COVERED_VERBS = (
+    r"(?:cover|say|specify|mention|state|address|list|include|document|describe|explain"
+    r"|answer|detail|give|provide|confirm|indicate|show|discuss|have|contain)"
+)
+_PASSIVE_VERBS = (
+    r"(?:covered|documented|specified|mentioned|stated|addressed|described|listed|explained"
+    r"|detailed|confirmed)"
+)
+# "<the docs> don't <cover|say|...>", "nothing in <the docs> <covers|says|...>".
+_NOT_COVERED_ACTIVE_RE = re.compile(
+    _DOCS_SUBJECT + r"\s+(?:(?:don['’]t|do\s+not|doesn['’]t|does\s+not|never)\s+"
+    + _NOT_COVERED_VERBS + r"\b(?!\s+(?:to|up|off)\b)|(?:are|is)\s+silent\b)"
+    r"|\bnothing\s+in\s+" + _DOCS_SUBJECT + r"\s+" + _NOT_COVERED_VERBS
+    + r"s?\b(?!\s+(?:to|up|off)\b)",
+    re.IGNORECASE,
+)
+# "<it / the thing asked> isn't <covered|documented|...> in <the docs>".
+_NOT_COVERED_PASSIVE_RE = re.compile(
+    r"(?:\bnot|n['’]t)\s+" + _PASSIVE_VERBS + r"\s+(?:in|by)\s+(?:any\s+of\s+)?" + _DOCS_SUBJECT,
+    re.IGNORECASE,
+)
+# Words allowed before an active "the docs don't ..." main clause: openers only, no fact.
+_NOT_COVERED_OPENER_RE = re.compile(
+    r"(?:(?:unfortunately|sorry|honestly|currently|right\s+now|today|at\s+the\s+moment"
+    r"|however|actually|so|no)\b[\s,—–-]*)*",
+    re.IGNORECASE,
+)
+# "The <product> docs don't ...": a determiner plus at most two qualifier words.
+_DOCS_QUALIFIER_RE = re.compile(r"(?:the|our)\s+[\w'’.-]+(?:\s+[\w'’.-]+)?", re.IGNORECASE)
+# Where the not-covered statement ends: what follows must be a hand-off or a request for
+# details (see `_is_handoff_tail`), else the draft carries a fact and goes to the critic.
+_NOT_COVERED_TAIL_BREAK_RE = re.compile(r"[.;!?:,]\s|\s[—–]\s|\b(?:but|so)\b", re.IGNORECASE)
+# A hand-off or a request for details uses only these words (no fact, number or product claim).
+_HANDOFF_TAIL_ACTIONS = frozenset({
+    "ask", "check", "confirm", "contact", "escalate", "file", "follow", "help", "investigate",
+    "look", "open", "reach", "send", "share",
+})
+_HANDOFF_TAIL_WORDS = _HANDOFF_TAIL_ACTIONS | frozenset({
+    # who
+    "account", "ae", "csm", "engineer", "engineering", "engineers", "manager", "product",
+    "research", "sales", "security", "compliance", "success", "support", "team", "team's",
+    "someone", "rep", "we", "us", "you", "your", "our", "they", "them",
+    # what (details to request)
+    "details", "detail", "id", "ids", "info", "information", "logs", "log", "request",
+    "requests", "example", "sample", "ticket", "specifics", "more", "error",
+    # filler
+    "a", "an", "the", "can", "could", "will", "would", "please", "with", "to", "for", "on",
+    "it", "this", "that", "up", "into", "out", "in", "after", "call", "by", "email", "if",
+    "needed", "and", "or", "best", "is", "are", "who", "about", "further", "happy", "be",
+    "able", "should", "then", "just", "but", "so",
+})
+# A passive clause's subject is the asked thing: a short noun phrase, never a second clause.
+_PASSIVE_SUBJECT_MAX_WORDS = 8
+_PASSIVE_SUBJECT_STOP_RE = re.compile(
+    r"[,—–]|\b(?:and|or|but|while|although|though|whereas|because|since|if|when|which|who"
+    r"|where|yes)\b",
     re.IGNORECASE,
 )
 _SENTENCE_BREAK_RE = re.compile(r"[.;!?:]\s|\bbut\b", re.IGNORECASE)
@@ -485,16 +544,59 @@ def _bullets(lines: Sequence[str]) -> list[str]:
     return [item for item in items if item.lower() not in _EMPTY_VALUES]
 
 
-def is_not_covered(say: str) -> bool:
-    """True if SAY THIS is only the "approved docs don't cover this" statement.
+def _only_openers(prefix: str) -> bool:
+    """True if the words before "the docs don't ..." are openers and at most a short docs
+    qualifier ("Unfortunately, the streaming docs"), never a statement."""
+    opener = _NOT_COVERED_OPENER_RE.match(prefix.strip())
+    rest = prefix.strip()[opener.end():].strip() if opener else prefix.strip()
+    if not rest:
+        return True
+    return bool(_DOCS_QUALIFIER_RE.fullmatch(rest)) and not _PASSIVE_SUBJECT_STOP_RE.search(rest)
 
-    A partial answer that also mentions a gap ("X works; the docs don't cover Y") is not
-    matched: it has more than one clause and still carries a fact.
+
+def is_not_covered(say: str) -> bool:
+    """True if SAY THIS opens with a main clause saying the docs don't cover the asked thing.
+
+    General rule (no question-specific words): the first clause (up to the first sentence
+    break or "but") is either "<the docs> don't cover / say / specify / mention ..." after
+    openers only ("Unfortunately, ..."), or "<the asked thing> isn't covered / documented in
+    <the docs>" with a short noun phrase as subject. After that statement only a hand-off or
+    a request for details may follow ("send the request ID"). Not matched: a fact first and a
+    scope caveat after ("X works; the docs don't cover Y"), a fact after ("the docs don't say;
+    X works"), and any pricing / roadmap / SLA deflection (it keeps its deflection card).
     """
-    text = say.strip()
-    if not _NOT_COVERED_RE.search(text):
+    if not isinstance(say, str):
         return False
-    return not _SENTENCE_BREAK_RE.search(text.rstrip(".!? "))
+    text = say.strip()
+    if not text or is_deflection(text):
+        return False
+    first = _SENTENCE_BREAK_RE.split(text, maxsplit=1)[0]
+    match = _NOT_COVERED_ACTIVE_RE.search(first)
+    if match is None or not _only_openers(first[: match.start()]):
+        match = _NOT_COVERED_PASSIVE_RE.search(first)
+        if match is None:
+            return False
+        subject = first[: match.start()].strip()
+        if (len(subject.split()) > _PASSIVE_SUBJECT_MAX_WORDS
+                or _PASSIVE_SUBJECT_STOP_RE.search(subject)):
+            return False
+    end = _NOT_COVERED_TAIL_BREAK_RE.search(text, match.end())
+    return end is None or _is_handoff_tail(text[end.end():])
+
+
+def _is_handoff_tail(tail: str) -> bool:
+    """True if what follows the not-covered statement is empty, a hand-off or a request for
+    details ("support can check it with the request ID"). A fact or a pricing / roadmap / SLA
+    deflection is not: that draft keeps its old path (critic, or the deflection card)."""
+    segments = [seg for seg in re.split(r"[.;!?:,—–]\s*", tail) if seg.strip()]
+    if is_deflection(tail) or any(is_deflection(seg) for seg in segments):
+        return False
+    words = re.findall(r"[a-z0-9'-]+", tail.lower().replace("’", "'"))
+    if not words:
+        return True
+    return all(word in _HANDOFF_TAIL_WORDS for word in words) and bool(
+        set(words) & _HANDOFF_TAIL_ACTIONS
+    )
 
 
 def parse_card(text: str, *, quote: bool = False) -> DraftCard | None:
@@ -1216,8 +1318,9 @@ class CardPipeline:
         if not draft.say and not links:
             self._drop(result, "checks_failed: empty card (no say and no links)")
             return
-        if not links and is_not_covered(draft.say):
-            # Nothing to say or link: redirect now and skip the critic call (saves latency).
+        if is_not_covered(draft.say):
+            # The writer said the docs don't answer this: redirect now, even with links (a
+            # no_answer card never carries say or links), and skip the critic call.
             self._drop(result, "not_covered")
             return
         if self.quote_check:
@@ -1311,6 +1414,8 @@ class CardPipeline:
             log.warning("answer cache: unusable entry (%s)", type(exc).__name__)
             return None
         if not card.question or not (card.say or card.links):
+            return None
+        if is_not_covered(card.say):  # stored before T59: it now routes to a redirect
             return None
         done = {normalize_question(q) for q in answered}
         if normalize_question(card.question) in done or normalize_question(utterance) in done:
