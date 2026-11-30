@@ -762,6 +762,39 @@
       "at each Start (skipped if the last full check is under an hour old)."));
     out.push(docsBox);
 
+    // Internal FAQ (T66): status of faq.json and "Sync FAQ now" (Python reads Notion with the
+    // read-only token; the page only ever sees status lines, never the token or FAQ rows).
+    const faq = (message.faq && typeof message.faq === "object") ? message.faq : {};
+    if (faq.available || faq.version || faq.faq_error || faq.error) {
+      const faqBox = knowledgeSection("Internal FAQ" + (faq.package ? " (" + clean(faq.package) + ")" : ""));
+      if (faq.error) faqBox.append(el("p", "home-error", faq.error));
+      if (faq.version) {
+        faqBox.append(el("p", "hint", "Version " + clean(faq.version) + " · " + Number(faq.row_count) +
+          " rows · synced " + clean(faq.synced_at) + " (" + clean(faq.age) + ")"));
+      } else if (faq.faq_error) {
+        faqBox.append(el("p", "hint", "FAQ unavailable (" + clean(faq.faq_error) + "): docs only."));
+      }
+      if (faq.warning) faqBox.append(el("p", "hint override", faq.warning));
+      if (faq.last) {
+        faqBox.append(el("p", faq.last_ok ? "hint" : "home-error", "Last sync: " + defangText(faq.last) +
+          (faq.last_at ? " (" + clean(faq.last_at) + ")" : "")));
+      }
+      if (faq.available) {
+        const faqActions = el("div", "kn-actions");
+        const sync = el("button", "text-btn", faq.running ? "Syncing…" : "Sync FAQ now");
+        sync.type = "button";
+        sync.disabled = Boolean(faq.running || faq.disabled);
+        sync.addEventListener("click", () => { sync.disabled = true; send({ type: "faq_sync" }); });
+        faqActions.append(sync);
+        faqBox.append(faqActions);
+        if (faq.disabled) faqBox.append(el("p", "hint override", faq.disabled));
+        faqBox.append(el("p", "hint",
+          "Reads Verified rows from Notion with your read-only Notion token, in the background. " +
+          "Knowledge only: cards never link the FAQ."));
+      }
+      out.push(faqBox);
+    }
+
     const limits = message.limits || {};
     const filesBox = knowledgeSection("Your files" + (message.package ? " (" + clean(message.package) + ")" : ""));
     if (message.package_error) filesBox.append(el("p", "home-error", message.package_error));

@@ -8,3 +8,8 @@ audience = "Applied Engineering"
 profile = "appeng"
 # Written by scripts/build_package.py (sync-faq skill). data/ is gitignored: internal content.
 faq = "data/faq.json"
+
+# The app's "Sync FAQ now" (Home → Knowledge) reads this Notion data source ("AppEng Customer
+# FAQ" → Questions) with the user's read-only Notion integration token (Settings → Keys).
+[faq_sync]
+notion_data_source = "00000000-0000-4000-8000-000000000000"

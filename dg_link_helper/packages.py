@@ -21,6 +21,7 @@ the engine as plain data (`engine.faq.faq_chunks`); the engine never reads packa
 from __future__ import annotations
 
 import json
+import re
 import tomllib
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -44,8 +45,11 @@ FAQ_FILE = "faq.json"
 DEFAULT_PACKAGE = "appeng"
 STALE_AFTER = timedelta(days=7)
 TOP_LEVEL_KEYS = frozenset(
-    {"name", "version", "description", "audience", "profile", "faq", "extra_sources"}
+    {"name", "version", "description", "audience", "profile", "faq", "extra_sources", "faq_sync"}
 )
+# `[faq_sync]`: where the app's "Sync FAQ now" (T66) reads the FAQ (a Notion data source id).
+FAQ_SYNC_KEYS = frozenset({"notion_data_source"})
+_NOTION_ID_RE = re.compile(r"^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$")
 EXTRA_SOURCE_KEYS = frozenset({"url", "kind", "title", "topic", "max_pages"})
 REQUIRED_KEYS = ("name", "version", "description", "audience", "profile")
 # Fields of one faq.json row (written by scripts/build_package.py).
@@ -73,6 +77,8 @@ class Package:
     from_profile: bool = False
     # Extra public Markdown sources (retrieval only, never linked); empty = docs only.
     extra_sources: tuple[ExtraSource, ...] = ()
+    # Notion data source id of the package's FAQ (`[faq_sync]`); "" = no in-app sync.
+    notion_data_source: str = ""
 
 
 @dataclass
@@ -179,6 +185,25 @@ def parse_extra_sources(value: Any, where: str) -> tuple[ExtraSource, ...]:
     return sources
 
 
+def parse_faq_sync(value: Any, has_faq: bool, where: str) -> str:
+    """The `[faq_sync]` table's Notion data source id (a UUID, lowercased), "" if absent."""
+    if value is None:
+        return ""
+    if not isinstance(value, dict):
+        raise PackageError(f"{where}: faq_sync must be a table ([faq_sync])")
+    extra = sorted(set(value) - FAQ_SYNC_KEYS)
+    if extra:
+        raise PackageError(f"{where}: unknown key(s) in faq_sync: {', '.join(extra)}; "
+                           f"allowed: {', '.join(sorted(FAQ_SYNC_KEYS))}")
+    source = value.get("notion_data_source")
+    if not isinstance(source, str) or not _NOTION_ID_RE.match(source.strip().lower()):
+        raise PackageError(f"{where}: faq_sync.notion_data_source must be a Notion id "
+                           "(32 hex digits, dashes optional)")
+    if not has_faq:
+        raise PackageError(f"{where}: faq_sync needs a `faq` file to write")
+    return source.strip().lower()
+
+
 def parse_package(
     name: str, package_dir: Path, data: dict[str, Any], profiles_dir: Path
 ) -> Package:
@@ -205,6 +230,8 @@ def parse_package(
         profile=profile,
         faq_path=resolve_faq_path(package_dir, data.get("faq"), where),
         extra_sources=parse_extra_sources(data.get("extra_sources"), where),
+        notion_data_source=parse_faq_sync(data.get("faq_sync"), data.get("faq") is not None,
+                                          where),
     )
 
 
@@ -344,7 +371,7 @@ def faq_status(
     ]
     if age > STALE_AFTER:
         lines.append(
-            f"warning: the FAQ is {age.days} days old (over {STALE_AFTER.days}); run the "
-            "sync-faq skill to refresh it. Using this copy for now."
+            f"warning: the FAQ is {age.days} days old (over {STALE_AFTER.days}); refresh it "
+            "with Sync FAQ now (Home → Knowledge) or the sync-faq skill. Using this copy for now."
         )
     return lines

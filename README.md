@@ -104,8 +104,9 @@ Anthropic clients directly and are never printed or logged.
 #### Keys (Settings → Keys)
 
 The Home view (gear) has a **Keys** section with fields for the Anthropic, Deepgram and Notion
-keys (`ANTHROPIC_API_KEY`, `DEEPGRAM_API_KEY`, `NOTION_TOKEN`; the Notion key is only stored
-for now, for the in-app FAQ sync later). Paste a key and press Save:
+keys (`ANTHROPIC_API_KEY`, `DEEPGRAM_API_KEY`, `NOTION_TOKEN`; the Notion token is only used
+by **Sync FAQ now**, see [FAQ sync from the app](#faq-sync-from-the-app)). Paste a key and press
+Save:
 
 - It is stored in your **macOS login Keychain** as a generic password (service
   `dg-link-helper`, account = the key name), using the `security` tool that ships with macOS.
@@ -841,9 +842,11 @@ dropped and becomes a "No approved answer" redirect**: the writer and critic pro
 the engine never picks a side live. Pricing, roadmap and SLA asks still get only the deflection
 card, whatever the FAQ says.
 
-**Syncing the FAQ (no keys for users).** The app has **no Notion access**. The FAQ comes from the
-Notion "AppEng Customer FAQ" Questions database through a project skill that a Claude session
-with the Notion connector runs, by hand or on a schedule (`/schedule`):
+**Syncing the FAQ.** The FAQ comes from the Notion "AppEng Customer FAQ" Questions database,
+in one of two ways that apply the same rules (one shared implementation,
+`dg_link_helper/faq_build.py`): **Sync FAQ now** in the app with your own read-only Notion token
+(see [FAQ sync from the app](#faq-sync-from-the-app)), or a project skill that a Claude session
+with the Notion connector runs, by hand or on a schedule (`/schedule`), with no token at all:
 
 1. The `sync-faq` skill (`.claude/skills/sync-faq/SKILL.md`) reads only the allowed columns
    (Question, Current answer, Sources, Answer status, Topic, Segment, Last verified,
@@ -870,6 +873,49 @@ with the Notion connector runs, by hand or on a schedule (`/schedule`):
 build replaces each one (case-insensitive, whole word) with "a customer". Without the file the
 build prints a one-line note and continues. You have to fill this file yourself; no names are
 shipped in code, tests or docs.
+
+#### FAQ sync from the app
+
+Packages whose `package.toml` has a `[faq_sync]` table (today: `appeng`) show an **Internal FAQ**
+block in Home (gear) → Knowledge: FAQ version, when it was synced and how long ago, the row count,
+the last sync result, a warning when it is over 7 days old, and a **Sync FAQ now** button.
+
+```toml
+[faq_sync]
+notion_data_source = "00000000-0000-4000-8000-000000000000"  # AppEng Customer FAQ → Questions
+```
+
+One-time setup (a **read-only** Notion integration of your own):
+
+1. Go to <https://www.notion.so/profile/integrations> → **New integration**, type **Internal**,
+   pick the Deepgram workspace. Under **Capabilities** tick **Read content** only (no update,
+   no insert, no comments, no user information). Save and copy the **Internal Integration
+   Secret** (`ntn_…`).
+2. In Notion, open the "AppEng Customer FAQ" Questions database, **⋯ → Connections → Add
+   connections**, and pick your integration, so it may read that database (it sees nothing
+   else).
+3. In the app, Home (gear) → **Keys** → Notion: paste the secret and Save (macOS Keychain), or
+   set `NOTION_TOKEN` in the environment (the environment wins). Without a token the button is
+   disabled with "add a Notion token in Settings → Keys".
+
+Pressing **Sync FAQ now** runs in the background (the window and a running call are never
+blocked; one sync at a time):
+
+- The token is read at sync time (env, then Keychain) and only sent to `api.notion.com` in the
+  Authorization header. It is never shown, logged, sent to the page or put in an error.
+- It calls the Notion REST API (`Notion-Version: 2025-09-03`, `POST
+  /v1/data_sources/<id>/query`, paginated, with timeouts, a 2000-row cap and bounded retries on
+  rate limits). If the id is a database id, its single data source is used; if Notion rejects
+  the data-source API you get a one-line error naming the HTTP status and Notion's error code.
+- It asks Notion for the allowed columns only (`filter_properties`: Question, Current answer,
+  Sources, Answer status, Topic, Segment, Last verified, Time-sensitive) and drops every other
+  property right after each response is parsed: **Accounts and per-account rollups are never
+  read** into files, logs or messages. Raw rows stay in memory; nothing but `faq.json` is
+  written.
+- Then the same rules as `scripts/build_package.py` apply (Verified only, links neutralized,
+  docs URLs as hints, `redact_terms.txt`, version, empty result refused, atomic 0600 write).
+  A failed sync keeps the last good `faq.json`.
+- The new FAQ is used from the **next Start** (a running call keeps its knowledge).
 
 ### Extra docs sources (optional, per package)
 

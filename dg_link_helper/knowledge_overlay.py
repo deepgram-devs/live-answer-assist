@@ -41,7 +41,7 @@ import unicodedata
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 from urllib.parse import urljoin, urlsplit
 
 from dg_link_helper.engine.docs_index import DOCS_MAX_PAGE_CHARS, run_in_daemon_thread
@@ -782,6 +782,15 @@ def uploads_path(root: Path, package: str) -> Path:
 # ---------- the page's contract ----------
 
 
+class FaqSyncBackend(Protocol):
+    """The FAQ sync block (notion_faq.FaqSyncService): `snapshot` may block, `sync` runs on
+    the loop thread and returns "" when started, else a reason."""
+
+    def snapshot(self) -> dict[str, Any]: ...
+
+    def sync(self) -> str: ...
+
+
 class KnowledgeService:
     """What the web display's Knowledge section uses (cli.py injects it into the server).
 
@@ -792,7 +801,8 @@ class KnowledgeService:
     status dict, `known_urls()` returns (approved, not customer-safe) URL sets of the repo
     sources.csv, `fetch(url)` loads a page, `write_page(url, text)` (optional) keeps a fetched
     docs page in the docs cache, and `pdf_loader()` returns the PDF extractor or None (called
-    once, lazily).
+    once, lazily). `faq` (optional, T66) is the "Sync FAQ now" block (notion_faq's
+    FaqSyncService): its view is the snapshot's "faq" entry and `sync_faq` starts it.
     """
 
     def __init__(
@@ -808,8 +818,10 @@ class KnowledgeService:
         pdf_loader: Callable[[], PdfExtractor | None] = quartz_pdf_extractor,
         fetch_deadline_s: float = ADD_FETCH_DEADLINE_S,
         extract_deadline_s: float = EXTRACT_DEADLINE_S,
+        faq: FaqSyncBackend | None = None,
     ) -> None:
         self.root = Path(root)
+        self._faq = faq
         self._package = package
         self._docs_status = docs_status
         self._refresh = refresh
@@ -877,7 +889,14 @@ class KnowledgeService:
         with self._lock:
             rows = self.urls.rows()
         pdf = self.pdf_extractor() is not None
+        faq: dict[str, Any] = {"available": False}
+        if self._faq is not None:
+            try:
+                faq = dict(self._faq.snapshot())
+            except Exception as exc:
+                faq = {"available": False, "error": type(exc).__name__}
         return {
+            "faq": faq,
             "package": package,
             "package_error": error,
             "docs": docs,
@@ -977,6 +996,12 @@ class KnowledgeService:
         if self._refresh is None:
             return "docs refresh is not available here"
         return self._refresh()
+
+    def sync_faq(self) -> str:
+        """Start "Sync FAQ now" (loop thread): "" when started, else why not."""
+        if self._faq is None:
+            return "FAQ sync is not available here"
+        return self._faq.sync()
 
     # ---------- internals ----------
 

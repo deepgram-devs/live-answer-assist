@@ -137,6 +137,8 @@ from dg_link_helper.knowledge_overlay import (  # noqa: E402
     uploads_path,
     urls_path,
 )
+from dg_link_helper.notion_faq import TOKEN_NAME as NOTION_TOKEN_NAME  # noqa: E402
+from dg_link_helper.notion_faq import FaqSyncService, SyncTarget  # noqa: E402
 from dg_link_helper.packages import (  # noqa: E402
     DEFAULT_PACKAGE,
     LoadedFaq,
@@ -2013,12 +2015,17 @@ class UiCalls:
                                          on_end=self._on_end)
         # The user's own knowledge (T65): uploaded files and added approved URLs, user level.
         self.knowledge_root = knowledge_root(environ)
+        # "Sync FAQ now" (T66): the next Start's package FAQ from Notion, read-only token.
+        self.faq_sync = FaqSyncService(target=self.faq_target, token=self.notion_token,
+                                       token_set=self.notion_token_set)
         self.knowledge_service = KnowledgeService(
             self.knowledge_root, package=self.upload_package, docs_status=self.docs_status,
             refresh=self.refresh_docs, known_urls=self.known_urls, write_page=self.cache_page,
-            pdf_loader=pdf_loader,
+            pdf_loader=pdf_loader, faq=self.faq_sync,
         )
         self.knowledge.docs.on_change = self.knowledge_service.changed
+        self.faq_sync.on_change = self.knowledge_service.changed
+        self.faq_sync.show = self._faq_status
 
     # ---------- per Start ----------
 
@@ -2146,6 +2153,25 @@ class UiCalls:
         return resolve_user_package(self.base, self.store.load(), default_packages_dir(),
                                     default_profiles_dir()).name
 
+    def faq_target(self) -> SyncTarget:
+        """The package the next Start uses, its Notion FAQ data source and faq.json. Blocking."""
+        package = resolve_user_package(self.base, self.store.load(), default_packages_dir(),
+                                       default_profiles_dir())
+        return SyncTarget(package.name, package.notion_data_source, package.faq_path)
+
+    def notion_token(self) -> str:
+        """NOTION_TOKEN at sync time: env first, then Keychain ("" if neither). Blocking."""
+        return read_key(NOTION_TOKEN_NAME, self.environ, self.keystore)[0]
+
+    def notion_token_set(self) -> bool:
+        """Whether a Notion token is set (presence only, never the value). Blocking."""
+        return any(row["name"] == NOTION_TOKEN_NAME and row["set"]
+                   for row in self.keys_service.snapshot()["keys"])
+
+    def _faq_status(self, line: str) -> None:
+        if self.display is not None:
+            self.display.status(line)
+
     def known_urls(self) -> tuple[set[str], set[str]]:
         """(approved, not customer-safe) URLs of the sources file the next Start uses. Blocking."""
         args = self.resolve(brief=False)[0]
@@ -2216,10 +2242,11 @@ class UiCalls:
             status(f"docs refresh failed: {self.shown_message(exc)}")
 
     async def close(self) -> None:
-        """The app is closing: stop a running call and docs refresh, then drop the kept
+        """The app is closing: stop a running call, docs refresh and FAQ sync, then drop the kept
         knowledge."""
         await self.controller.shutdown()
         await stop_task(self.knowledge.docs.task)
+        await self.faq_sync.close()
         self.knowledge.close()
 
 

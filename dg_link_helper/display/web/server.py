@@ -40,15 +40,18 @@ Security model (the page shows call content, so only this user's own page may re
   that page only with a ``notice``. After a settings or key change the start screen's info is
   re-read. ``reset_call`` (at each Start) forgets the previous call's cards, drafts, transcript
   and status lines, so a page that reconnects sees only the current call.
-- Knowledge (Home view, T65): ``knowledge_get``, ``docs_refresh``, ``upload_chunk``,
-  ``file_remove``, ``url_add`` and ``url_remove`` go to an injected ``knowledge`` object (cli.py's
-  KnowledgeService), which validates every value in Python (file name, kind, magic bytes, size,
-  URL host) before anything is stored; nothing from the page reaches the engine directly (the
+- Knowledge (Home view, T65/T66): ``knowledge_get``, ``docs_refresh``, ``faq_sync``,
+  ``upload_chunk``, ``file_remove``, ``url_add`` and ``url_remove`` go to an injected
+  ``knowledge`` object (cli.py's KnowledgeService), which validates every value in Python (file
+  name, kind, magic bytes, size, URL host) before anything is stored; nothing from the page reaches the engine directly (the
   files and URLs apply at the next Start). Uploads come as base64 chunks of at most
   ``UPLOAD_CHUNK_BYTES`` (the HTTP side takes no request bodies), one upload at a time per
   page, numbered in order, never more than the announced size or ``MAX_UPLOAD_BYTES``; a bad
-  chunk drops the upload. Pages get a ``knowledge`` message (docs status, files, added URLs);
-  errors and notices go to the sending page only. Blocking work runs in worker threads.
+  chunk drops the upload. Pages get a ``knowledge`` message (docs status, FAQ sync status,
+  files, added URLs); errors and notices go to the sending page only. ``faq_sync`` starts the
+  in-app Notion FAQ sync in the background; its progress and result reach every page in the
+  ``faq`` entry (status only: never the token or any Notion row content). Blocking work runs
+  in worker threads.
 
 Pushing never blocks the caller: each client has a bounded queue (oldest message dropped when
 full) drained by its own sender task. Imports only ``dg_link_helper.events``, the stdlib and
@@ -183,8 +186,8 @@ class KnowledgeBackend(Protocol):
 
     `snapshot`, `check_upload`, `add_file`, `remove_file` and `remove_url` may block (run in a
     worker thread, except `check_upload`, which is cheap); `add_url` is a coroutine;
-    `refresh_docs` runs on the loop thread and returns "" when accepted, else a reason.
-    Refusals raise ValueError with a message for the page.
+    `refresh_docs` and `sync_faq` run on the loop thread and return "" when accepted, else a
+    reason. Refusals raise ValueError with a message for the page.
     """
 
     def snapshot(self) -> dict[str, Any]: ...
@@ -200,6 +203,8 @@ class KnowledgeBackend(Protocol):
     def remove_url(self, url: Any) -> str: ...
 
     def refresh_docs(self) -> str: ...
+
+    def sync_faq(self) -> str: ...
 
 
 @dataclass
@@ -543,6 +548,14 @@ class EventServer:
                 refused = "could not start the docs refresh"
             if refused:
                 self._knowledge_task(self._reply_knowledge(queue, error=str(refused)[:200]))
+        elif kind == "faq_sync":
+            try:
+                refused = backend.sync_faq()
+            except Exception as exc:
+                log.warning("web display: FAQ sync failed to start (%s)", type(exc).__name__)
+                refused = "could not start the FAQ sync"
+            if refused:
+                self._knowledge_task(self._reply_knowledge(queue, error=str(refused)[:200]))
         elif kind == "upload_chunk":
             self._upload_chunk(data, queue)
         elif kind == "file_remove":
@@ -867,6 +880,7 @@ class EventServer:
             for client in self._clients:
                 self._enqueue(client, message)
         self._refresh_calls()
+        self.broadcast_knowledge()  # e.g. the FAQ block's "add a Notion token" hint
 
     def _mirror_prefs(self, mode: str, opacity: int) -> None:
         """Keep the settings' window look in step with the header toggle (window mode)."""
