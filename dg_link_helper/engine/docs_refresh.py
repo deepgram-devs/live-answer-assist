@@ -9,7 +9,9 @@ the event loop and hands it to `swap` in one call. Readers keep whichever index 
 (internal notes, FAQ rows) are carried over unchanged. Nothing waits on the refresh, so it gets
 its own, longer fetch deadline (`REFRESH_DEADLINE_S`); a refresh cut by the deadline, or one
 where fewer than 80% of the pages could be fetched, doesn't reset the cache age, so the next
-start tries again (`refresh_complete`). Any error is reported as a status line and
+start tries again (`refresh_complete`). A complete check also records in the manifest how many
+docs pages changed and when the docs content last changed (`changed`, `changed_at`; see
+`DocsCache.note_check`), so "last checked" survives restarts. Any error is reported as a status line and
 the old index stays in use; the coroutine never raises except on cancellation (Ctrl-C), which
 returns promptly because fetches run in daemon threads.
 
@@ -60,6 +62,11 @@ REFRESH_DEADLINE_S = 300.0
 REFRESH_CONCURRENCY = 4
 FAILED_STATUSES = frozenset({DOC_STALE, DOC_FETCH_FAILED, DOC_FETCH_FAILED_CACHED,
                              DOC_FETCH_TIMEOUT})
+# Wording of the result lines (`check_error` reads them back).
+REFRESHED = "docs refreshed"
+REFRESH_FAILED = "docs refresh failed"
+RETRY_NOTE = "too many pages failed, retried next start"
+DEADLINE_NOTE = "not refreshed (deadline)"
 
 
 @dataclass(frozen=True)
@@ -91,12 +98,27 @@ def _docs_only(index: DocsIndex) -> DocsIndex:
     )
 
 
+def check_error(line: str) -> str | None:
+    """A check's error from its status line: None if `line` isn't a result line, "" if the
+    check finished (the cache age was reset), else a short reason (the old cache stays)."""
+    if line.startswith(REFRESH_FAILED):
+        reason = line[len(REFRESH_FAILED):].lstrip(": ").split("; using cache from")[0]
+        return reason.strip() or "failed"
+    if not line.startswith(REFRESHED):
+        return None
+    if RETRY_NOTE in line:
+        return "too many pages failed"
+    if DEADLINE_NOTE in line:
+        return "some pages not fetched in time"
+    return ""
+
+
 def _cache_date(refreshed_at: float) -> str:
     return datetime.fromtimestamp(refreshed_at).strftime("%Y-%m-%d")
 
 
 def _counts(failed: int, timed_out: int) -> str:
-    deadline = f", {timed_out} not refreshed (deadline)" if timed_out else ""
+    deadline = f", {timed_out} {DEADLINE_NOTE}" if timed_out else ""
     return f"{failed} failed{deadline}"
 
 
@@ -148,12 +170,30 @@ async def refresh_docs(
             sources, cache, current=current, swap=swap, status=status, since=since,
             deadline_s=deadline_s, load=load, fetch=fetch, clock=clock,
             cache_version=cache_version, concurrency=concurrency, docs_hosts=docs_hosts,
-            cache_dir=cache_dir, load_extra=load_extra,
+            cache_dir=cache_dir, load_extra=load_extra, previous_at=refreshed_at,
         )
     except Exception as exc:  # never crash the call: keep the old index
         log.warning("docs refresh failed: %s", type(exc).__name__)
-        status(f"docs refresh failed: {type(exc).__name__}; using cache from {since}")
+        status(f"{REFRESH_FAILED}: {type(exc).__name__}; using cache from {since}")
         return None
+
+
+async def _note_check(
+    cache: DocsCache, changed: int, previous: dict[str, Any], previous_at: float | None
+) -> None:
+    """Record the check's result in the manifest the loader just wrote: changed pages and when
+    the docs content last changed (now if a page changed, else carried over). Never raises."""
+    try:
+        entry = await run_in_daemon_thread(cache.manifest)
+        if entry is None or entry.get("refreshed_at") == previous.get("refreshed_at"):
+            return  # the loader wrote no new manifest
+        checked_at = entry.get("refreshed_at")
+        last = previous.get("changed_at", previous.get("refreshed_at", previous_at))
+        changed_at = checked_at if changed else last
+        await run_in_daemon_thread(cache.note_check, checked_at, changed,
+                                   float(changed_at) if changed_at is not None else None)
+    except Exception as exc:
+        log.warning("docs check result not recorded: %s", type(exc).__name__)
 
 
 async def _reload_extra(
@@ -187,9 +227,11 @@ async def _refresh(
     docs_hosts: Sequence[str],
     cache_dir: Path,
     load_extra: Callable[[], Awaitable[LoadedExtras]] | None = None,
+    previous_at: float | None = None,
 ) -> RefreshOutcome:
     urls = list(dict.fromkeys(s.url for s in sources if is_docs_url(s.url, docs_hosts)))
     before = await run_in_daemon_thread(_page_hashes, cache, urls)
+    previous = await run_in_daemon_thread(cache.manifest) or {}
     loaded = await load(
         sources, cache_dir=cache_dir, refresh=True, fetch=fetch, concurrency=concurrency,
         cache_version=cache_version, clock=clock, deadline_s=deadline_s,
@@ -204,7 +246,7 @@ async def _refresh(
     failed = sum(1 for url, value in loaded.statuses.items()
                  if value in FAILED_STATUSES and url not in loaded.timed_out)
     if not fetched and not extra_changed:
-        status(f"docs refresh failed: no page could be fetched ({_counts(failed, timed_out)}); "
+        status(f"{REFRESH_FAILED}: no page could be fetched ({_counts(failed, timed_out)}); "
                f"using cache from {since}")
         return RefreshOutcome(pages=0, changed=0, failed=failed, swapped=False,
                               timed_out=timed_out)
@@ -225,9 +267,11 @@ async def _refresh(
     elif extra_error:
         summary += (f"; extra sources: refresh failed ({extra_error}), "
                     f"kept {len(old_extra)} sections")
-    retry = "" if timed_out or refresh_complete(loaded.statuses, loaded.timed_out) else (
-        "; too many pages failed, retried next start")
-    status(f"docs refreshed: {len(fetched)} pages ({summary}, {_counts(failed, timed_out)})"
+    complete = refresh_complete(loaded.statuses, loaded.timed_out)
+    if complete:
+        await _note_check(cache, changed, previous, previous_at)
+    retry = "" if timed_out or complete else f"; {RETRY_NOTE}"
+    status(f"{REFRESHED}: {len(fetched)} pages ({summary}, {_counts(failed, timed_out)})"
            f"{retry}")
     return RefreshOutcome(pages=len(fetched), changed=changed, failed=failed,
                           swapped=bool(changed or extra_changed), timed_out=timed_out)

@@ -5,8 +5,8 @@ the FAQ is synced. Tests must never read it, and their output must not depend on
 exists, so every test sees a copy of the committed `package.toml` files with no data.
 Tests that need FAQ data build their own fixture package.
 
-Background docs refresh: no test starts it unless it requests `allow_auto_refresh`, so a stale
-docs cache can never make a test fetch pages over the network.
+Background docs refresh (at Start, and at app launch): no test starts it unless it requests
+`allow_auto_refresh`, so a docs cache can never make a test fetch pages over the network.
 """
 
 from __future__ import annotations
@@ -108,15 +108,17 @@ def fake_keychain(monkeypatch: pytest.MonkeyPatch) -> FakeKeychain:
 def _no_background_docs_refresh(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Replace `cli.start_docs_refresh` with a no-op unless the test requests
-    `allow_auto_refresh`."""
+    """Replace `cli.start_docs_refresh` and the window/page's check at launch
+    (`UiCalls.check_docs_at_launch`) with no-ops unless the test requests `allow_auto_refresh`."""
     if "allow_auto_refresh" not in request.fixturenames:
         monkeypatch.setattr(cli, "start_docs_refresh", lambda *args, **kwargs: None)
+        monkeypatch.setattr(cli.UiCalls, "check_docs_at_launch", lambda self: "")
 
 
 @pytest.fixture
 def allow_auto_refresh() -> None:
-    """Opt in to the real `cli.start_docs_refresh` (use with a fake loader/fetcher)."""
+    """Opt in to the real `cli.start_docs_refresh` and launch check (use with a fake
+    loader/fetcher)."""
 
 
 # ---------- semantic search (T39) ----------

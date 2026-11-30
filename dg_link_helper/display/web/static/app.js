@@ -309,7 +309,7 @@
     $("start-notice").textContent = clean(app.notice || "");
     $("start-keys").hidden = missing.length === 0;
     $("start-keys").textContent = missing.length
-      ? "Missing API key: " + missing.join(", ") + ". Add it in Settings → Keys, then press Start."
+      ? "Missing API key: " + missing.join(", ") + ". Add it in Settings → Keys (the gear, top right), then press Start."
       : "";
     const list = $("start-info");
     list.replaceChildren();
@@ -317,6 +317,7 @@
     infoRow(list, "FAQ", info.faq);
     infoRow(list, "", info.faq_warning, "warn");
     infoRow(list, "Docs", info.docs);
+    infoRow(list, "", info.docs_warning, "warn");
     infoRow(list, "Knowledge", info.knowledge);
     if (Array.isArray(info.keys)) {
       infoRow(list, "Keys", info.keys.filter((k) => k.required || k.set)
@@ -753,7 +754,19 @@
       docsBox.append(el("p", "hint", Number(docs.pages) + " docs pages, " + Number(docs.cached) +
         " cached · cache " + clean(docs.version) + (docs.date ? " from " + clean(docs.date) : "")));
     }
-    if (docs.checked) docsBox.append(el("p", "hint", "Last full check: " + clean(docs.checked)));
+    if (docs.running) docsBox.append(el("p", "hint", "Checking for changed pages…"));
+    if (docs.checked) {
+      const changed = docs.changed == null ? "" : Number(docs.changed) === 0
+        ? " · no pages changed"
+        : " · " + Number(docs.changed) + (Number(docs.changed) === 1 ? " page" : " pages") + " changed";
+      docsBox.append(el("p", "hint", "Last checked " + clean(docs.checked) + changed +
+        (docs.docs_from ? " · docs from " + clean(docs.docs_from) : "")));
+    } else {
+      docsBox.append(el("p", "hint", "Not checked yet"));
+    }
+    if (docs.check_error && !docs.running) {
+      docsBox.append(el("p", "home-error", "Last check failed: " + defangText(docs.check_error)));
+    }
     if (docs.last) {
       docsBox.append(el("p", "hint", "Last result: " + defangText(docs.last) +
         (docs.last_at ? " (" + clean(docs.last_at) + ")" : "")));
@@ -765,8 +778,8 @@
     refresh.addEventListener("click", () => { refresh.disabled = true; send({ type: "docs_refresh" }); });
     docsActions.append(refresh);
     docsBox.append(docsActions, el("p", "hint",
-      "Runs in the background; a running call keeps its docs. Changed pages are also checked " +
-      "at each Start (skipped if the last full check is under an hour old)."));
+      "Runs in the background; a running call keeps its docs. The docs are also checked at " +
+      "every app launch, and at each Start (skipped if the last full check is under an hour old)."));
     out.push(docsBox);
 
     // Internal FAQ (T66): status of faq.json and "Sync FAQ now" (Python reads Notion with the
@@ -1157,7 +1170,6 @@
       $("btn-stop").disabled = true;
       send({ type: "stop" });
     });
-    $("btn-start-settings").addEventListener("click", () => setHome(true));
     setSeeThrough(initialMode() === "see-through", false);
     $("btn-see-through").addEventListener("click", () =>
       setSeeThrough(!document.body.classList.contains("see-through")));

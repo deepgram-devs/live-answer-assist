@@ -97,7 +97,8 @@ export ANTHROPIC_API_KEY=your-anthropic-key
 Each key is read from its environment variable first, then from the macOS Keychain. If a key is
 in neither, the terminal UI stops with an error that names it (exit code 2). With `--ui window` /
 `--ui browser` the app still opens on its [start screen](#start-screen): Start is disabled and the
-screen says which key is missing and to add it in Settings → Keys; once it is saved, press Start
+screen says which key is missing and to add it in Settings (the gear in the header) → Keys;
+once it is saved, press Start
 (no restart needed: keys are read again at every Start). Keys are passed to the Deepgram and
 Anthropic clients directly and are never printed or logged.
 
@@ -244,8 +245,8 @@ dg-link-helper --replay call.wav | --live | --list-devices | --list-profiles | -
   --mic-as-customer        solo test mode (--live only): mic is the customer channel
   --cache-dir PATH         docs page cache (default: ./.cache/sources)
   --refresh-sources        refetch every docs page instead of using the cache
-  --no-auto-refresh        don't refresh a docs cache older than 7 days in the background
-                           (default: profile auto_refresh, else on)
+  --no-auto-refresh        don't check the docs for changed pages in the background (at
+                           launch and Start) (default: profile auto_refresh, else on)
   --fetch-deadline SECONDS stop fetching docs pages after this long at startup
                            (default: profile setting, else 60)
   --prompts-dir PATH       prompt files (default: the repo's prompts/)
@@ -466,13 +467,43 @@ next Start.
 `--ui window` and `--ui browser` open on a start screen instead of listening right away. It
 shows what the next call will run with:
 
-- the package and its FAQ age (with the 7-day warning), the docs cache date, and whether the
-  knowledge is already loaded (a later Start reuses it);
+- the package and its FAQ age (with the 7-day warning), the docs check (see
+  [Docs check at launch](#docs-check-at-launch)), and whether the knowledge is already loaded
+  (a later Start reuses it);
 - the keys, **set / not set** only (never a value);
 - the audio: the replay file, or the selected mic → You and system device → Customer (or solo
   test mode);
 - the model preset, strictness, debug panel and session log, plus any flag that overrides a
   saved setting this run.
+
+There is no Settings button on the start screen: the **gear** in the header opens the Home view
+(settings, keys, knowledge, recent sessions), on the start screen and during a call.
+
+#### Docs check at launch
+
+Every time the app is launched (`--ui window` or `--ui browser`), it checks the public docs for
+changed pages in the background, whatever the age of the docs cache. It never blocks: the start
+screen and Start stay usable. If you press Start while it runs, the call starts on the current
+docs (`docs refresh still running; this call uses the current docs`) and the next Start picks up
+the changed pages. The start screen's **Docs** line shows:
+
+- `checking for changed pages…` while the check runs;
+- `last checked 2026-11-30 09:12 · no pages changed · docs from 2026-11-23` once a check has
+  finished: when it finished (also with no changed pages), how many docs pages it found changed,
+  and the date the docs content last changed;
+- `docs cache from <date>, not checked yet` before the first finished check, or
+  `docs not cached yet: fetched at Start`;
+- under it, `last docs check failed: <reason>` if the last check failed or was incomplete (no
+  page could be fetched, too many pages failed, or the 5-minute fetch budget ran out). The
+  "last checked" date then stays the one from the last finished check.
+
+The last check's time, changed-page count and "docs from" date are kept in the docs cache's
+`manifest.json` (next to its version and date), so they survive restarts. The check at each
+Start still runs too, but is skipped when the last finished check is under an hour old, so a
+check that just ran at launch counts. Off with `--no-auto-refresh` or `auto_refresh = false`;
+with `--refresh-sources` the first Start refetches every page instead. The terminal UI
+(`--ui terminal`) checks at every launch too, in the background once it is listening (see
+[First run](#first-run) below).
 
 Press **Start** to begin a call: capture, Deepgram, the engine and (if on) a new session log file
 start. **Stop** (in the header) ends the call cleanly: capture, the Deepgram connection, the
@@ -483,7 +514,7 @@ stops everything and quits.
 - **Every Start reads the settings file and the keys again** (env first, then Keychain), so a
   setting labelled *next Start* and a key saved in Settings → Keys apply from the next Start.
   Command-line flags still win, as always.
-- **Start is disabled while a key is missing**, with a note pointing to Settings → Keys. Start
+- **Start is disabled while a key is missing**, with a note pointing to Settings (gear) → Keys. Start
   can't be pressed twice, while a call is still stopping, and Stop does nothing when no call
   runs (checked in Python, not just in the page).
 - **Errors end the call, not the app.** If a call fails (for example Deepgram refuses the
@@ -750,7 +781,7 @@ writer_effort = "low"     # low | medium | high
 critic_effort = "low"
 cache_ttl = "5m"          # 5m | 1h
 fetch_deadline = 60       # seconds
-auto_refresh = true       # refresh a docs cache older than 7 days in the background
+auto_refresh = true       # check the docs for changed pages in the background at launch
 keyterms = ["async", "SDK", "WebSocket", "Nova-3"]   # Deepgram keyterm prompting
 min_score = 8             # critic score threshold, 1-10
 stt = "nova"              # speech-to-text engine: nova | flux (optional)
@@ -1063,11 +1094,14 @@ what the next call knows. Everything here is labelled **next Start**: a running 
 knowledge it started with, and the next press of Start reloads it (only when something changed).
 
 - **Public docs.** The docs cache version and date, how many docs pages there are (and how
-  many are cached), when the last full check finished and the last check's result.
+  many are cached), `Checking for changed pages…` while a check runs, `Last checked <date time>`
+  with the pages it found changed and the "docs from" date (see
+  [Docs check at launch](#docs-check-at-launch)), `Last check failed: <reason>` if it failed,
+  and the last check's status line.
   **Refresh docs** refetches every docs page in the background (the same loader, deadline and
   failure handling as the automatic refresh); it never blocks Start or a call, and a running
-  call keeps its docs. The window also checks for changed pages in the background at every
-  Start (skipped when the last full check is less than an hour old, so quick restarts don't
+  call keeps its docs. The app also checks for changed pages in the background at every
+  launch, and at every Start (skipped when the last full check is less than an hour old, so quick restarts don't
   refetch everything). If a refresh is still running when you press Start, the call starts on
   the current docs.
 - **Your files.** Add PDF, Markdown (`.md`) or text (`.txt`) files, up to 10 MB each, at most
@@ -1127,11 +1161,13 @@ indexed by title and `notes` only.
 When the docs change, run once with `--refresh-sources` to refetch every page (a page that fails
 to refetch keeps its cached copy). Deleting the cache folder has the same effect.
 
-You rarely need to: when the cache is older than 7 days (since its last complete refresh,
-recorded in `manifest.json` in the cache folder; a cache from before this feature is as old as
-its oldest page, so the first start after upgrading usually refreshes), the app starts on the
-cached pages right away and refetches them in the background once it is listening (`docs cache
-is N days old — refreshing in background…`). The new search index is swapped in only when it is
+You rarely need to: at every launch (whatever the cache age; before this change only when the
+cache was older than 7 days since its last complete refresh, recorded in `manifest.json` in the
+cache folder), the app starts on the cached pages right away and refetches them in the
+background (`docs cache is N days old — refreshing in background…`, or `checking the docs for
+changed pages in background…` when it is less than a day old). In the terminal UI this runs
+once it is listening; in the window / browser page at launch, before any Start (see
+[Docs check at launch](#docs-check-at-launch)). The new search index is swapped in only when it is
 fully built (`docs refreshed: X pages (Y changed, Z failed)`); a card already being written keeps
 the index it started with, the first card never waits for it, and internal notes and FAQ rows
 carry over. The background refresh has its own 5-minute fetch budget; pages it couldn't reach

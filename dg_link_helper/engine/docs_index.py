@@ -643,6 +643,28 @@ class DocsCache:
         entry = {"refreshed_at": refreshed_at, "pages": len(statuses), "statuses": dict(counts)}
         self._atomic_write(self.dir / MANIFEST_FILE, json.dumps(entry))
 
+    def manifest(self) -> dict[str, Any] | None:
+        """The manifest's contents, or None if missing or unreadable."""
+        try:
+            entry = json.loads((self.dir / MANIFEST_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return entry if isinstance(entry, dict) else None
+
+    def note_check(self, refreshed_at: float, changed: int, changed_at: float | None) -> bool:
+        """Add a finished check's result to the manifest that check wrote: how many docs pages
+        changed and when the docs content last changed (`changed_at`, None = unknown). Only if
+        the manifest's `refreshed_at` is `refreshed_at` (never annotates another check's
+        manifest). True if written."""
+        entry = self.manifest()
+        if entry is None or entry.get("refreshed_at") != refreshed_at:
+            return False
+        entry["changed"] = int(changed)
+        if changed_at is not None:
+            entry["changed_at"] = float(changed_at)
+        self._atomic_write(self.dir / MANIFEST_FILE, json.dumps(entry))
+        return True
+
     def refreshed_at(self, urls: Iterable[str] | None = None) -> float | None:
         """When the cache was last refreshed (wall clock), or None if it holds no pages.
 

@@ -71,7 +71,6 @@ from dg_link_helper.engine.docs_index import (  # noqa: E402
     DOC_FETCHED,
     DOC_LINK_ONLY,
     DOC_STALE,
-    MANIFEST_FILE,
     Chunk,
     DocsCache,
     DocsIndex,
@@ -82,7 +81,9 @@ from dg_link_helper.engine.docs_index import (  # noqa: E402
 )
 from dg_link_helper.engine.docs_refresh import (  # noqa: E402
     REFRESH_DEADLINE_S,
+    REFRESH_FAILED,
     STALE_AFTER_S,
+    check_error,
     refresh_docs,
 )
 from dg_link_helper.engine.extra_sources import (  # noqa: E402
@@ -223,6 +224,9 @@ BRIEF_MAX_BYTES = 2048
 # Window / browser page: at every Start, check the docs for changed pages in the background
 # unless the last full check is younger than this (rapid restarts don't refetch every page).
 START_CHECK_AFTER_S = 3600.0
+# Every launch checks the docs for changed pages in the background, whatever the cache age
+# (window / browser page: `UiCalls.check_docs_at_launch`; terminal UI: the one call's check).
+LAUNCH_CHECK_AFTER_S = 0.0
 
 log = logging.getLogger("dg_link_helper.cli")
 
@@ -330,7 +334,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="refetch every docs page instead of using the cache")
     parser.add_argument("--no-auto-refresh", dest="auto_refresh", action="store_false",
                         default=None,
-                        help="don't refresh a docs cache older than 7 days in the background "
+                        help="don't check the docs for changed pages in the background at "
+                             "launch and Start "
                              "(default: profile setting auto_refresh, else on)")
     parser.add_argument("--fetch-deadline", metavar="SECONDS", type=positive_seconds,
                         default=None,
@@ -1236,8 +1241,9 @@ def start_docs_refresh(
 
     Skipped with --refresh-sources (already refreshed at startup) or --no-auto-refresh. Nothing
     waits on it, so its fetch deadline is REFRESH_DEADLINE_S (or --fetch-deadline if longer).
-    The cache counts as stale after `args.docs_check_after_s` (window / browser page: every
-    Start, see START_CHECK_AFTER_S), else STALE_AFTER_S.
+    The cache counts as stale after `args.docs_check_after_s` (window / browser page:
+    START_CHECK_AFTER_S at every Start; terminal UI: LAUNCH_CHECK_AFTER_S, i.e. every launch),
+    else STALE_AFTER_S.
     """
     if args.refresh_sources or not getattr(args, "auto_refresh", True):
         return None
@@ -1491,15 +1497,17 @@ class Knowledge:
 
 
 class DocsRefreshState:
-    """The docs check the Knowledge section shows (window / browser page): which one is running
-    ("manual" for Refresh docs, "start" for the check at Start, "" for none) and its last
-    status line. Changed on the loop thread only; `on_change` (also on the loop thread) tells
-    the page."""
+    """The docs check the Knowledge section and start screen show (window / browser page):
+    which one is running ("launch" for the check at app launch, "manual" for Refresh docs,
+    "start" for the check at Start, "" for none), its last status line and the last check's
+    error ("" if it finished). Changed on the loop thread only; `on_change` (also on the loop
+    thread) tells the page."""
 
     def __init__(self) -> None:
         self.running = ""
         self.line = ""
         self.at = 0.0  # time.time() of `line`
+        self.error = ""  # short reason the last check failed ("" = finished or none yet)
         self.task: asyncio.Task[Any] | None = None
         self.on_change: Callable[[], None] | None = None
 
@@ -1514,6 +1522,9 @@ class DocsRefreshState:
         """A status callback that records the line, then shows it with `show`."""
         def status(line: str) -> None:
             self.line, self.at = line, time.time()
+            error = check_error(line)
+            if error is not None:
+                self.error = error
             show(line)
             self.changed()
 
@@ -1533,7 +1544,8 @@ class DocsRefreshState:
 
     def view(self) -> dict[str, Any]:
         when = (datetime.fromtimestamp(self.at).strftime("%Y-%m-%d %H:%M") if self.at else "")
-        return {"running": self.running, "last": self.line, "last_at": when}
+        return {"running": self.running, "last": self.line, "last_at": when,
+                "check_error": self.error}
 
 
 class KnowledgeCache:
@@ -1548,9 +1560,13 @@ class KnowledgeCache:
     def __init__(self) -> None:
         self.current: Knowledge | None = None
         self.docs = DocsRefreshState()
+        # A docs check that started before `current` was loaded changed pages it can't swap
+        # into `current`: the next Start loads the knowledge again.
+        self.outdated = False
 
     def matches(self, args: argparse.Namespace) -> bool:
-        return self.current is not None and self.current.key == knowledge_key(args)
+        return (self.current is not None and not self.outdated
+                and self.current.key == knowledge_key(args))
 
     async def get(
         self, args: argparse.Namespace, status: Callable[[str], None]
@@ -1560,11 +1576,12 @@ class KnowledgeCache:
         like `load_index`."""
         key = knowledge_key(args)
         kept = self.current
-        if kept is not None and kept.key == key:
+        if kept is not None and not self.outdated and kept.key == key:
             args.faq_hints, args.faq_version = dict(kept.faq_hints), kept.faq_version
             status(f"knowledge reused from the last call ({_chunk_counts(kept.index)})")
             return kept, True
         self.close()
+        self.outdated = False  # before loading: a check finishing during the load marks it
         knowledge = await load_knowledge(args, status, key=key)
         self.current = knowledge
         return knowledge, False
@@ -1958,6 +1975,55 @@ def model_label(args: argparse.Namespace) -> str:
 
 # Key of `UiCalls.info`'s Home view data (overrides, defaults), taken out on the loop thread.
 SETTINGS_VIEW_KEY = "_settings_view"
+# Key of `UiCalls.info`'s docs check data (`docs_check_meta`), combined on the loop thread with
+# the running check (`docs_line`).
+DOCS_VIEW_KEY = "_docs_view"
+
+
+def _local_time(at: Any, fmt: str) -> str:
+    try:
+        return datetime.fromtimestamp(float(at)).strftime(fmt)
+    except (TypeError, ValueError, OverflowError, OSError):
+        return ""
+
+
+def docs_check_meta(cache_dir: Path) -> dict[str, Any]:
+    """The docs cache's last finished check, from its manifest (blocking: reads files):
+    `checked` (local date + time, "" if never), `changed` (docs pages changed by it, None if
+    unknown), `docs_from` (date the docs content last changed, "" if unknown) and `date` (the
+    newest cached page's date, "" if nothing is cached)."""
+    folder = Path(cache_dir) / f"docs-{DOCS_CACHE_VERSION}"
+    entry = DocsCache(Path(cache_dir)).manifest() or {}
+    changed = entry.get("changed")
+    return {
+        "checked": _local_time(entry.get("refreshed_at"), "%Y-%m-%d %H:%M"),
+        "changed": changed if isinstance(changed, int) and not isinstance(changed, bool)
+        else None,
+        "docs_from": _local_time(entry.get("changed_at"), "%Y-%m-%d"),
+        "date": docs_cache_date(folder) or "",
+    }
+
+
+def docs_line(
+    meta: Mapping[str, Any], running: str = "", error: str = ""
+) -> tuple[str, str]:
+    """(the start screen's Docs line, its warning or ""): checking…, last checked + pages
+    changed + docs from, else the cache date; the last check's error while none runs."""
+    parts = ["checking for changed pages…"] if running else []
+    if meta.get("checked"):
+        parts.append(f"last checked {meta['checked']}")
+        changed = meta.get("changed")
+        if changed is not None:
+            parts.append("no pages changed" if changed == 0 else
+                         f"{changed} page{'' if changed == 1 else 's'} changed")
+        if meta.get("docs_from"):
+            parts.append(f"docs from {meta['docs_from']}")
+    elif meta.get("date"):
+        parts.append(f"docs cache from {meta['date']}, not checked yet")
+    else:
+        parts.append("docs not cached yet: fetched at Start")
+    warning = f"last docs check failed: {error}" if error and not running else ""
+    return " · ".join(parts), warning
 
 
 def brief_label(args: argparse.Namespace) -> str:
@@ -2024,7 +2090,7 @@ class UiCalls:
             refresh=self.refresh_docs, known_urls=self.known_urls, write_page=self.cache_page,
             pdf_loader=pdf_loader, faq=self.faq_sync,
         )
-        self.knowledge.docs.on_change = self.knowledge_service.changed
+        self.knowledge.docs.on_change = self._docs_changed
         # Recent sessions (T67): the folder the session log writes to; links clickable only
         # if on the allowlist the next Start would use; no deletes while a call runs.
         self.sessions_service = SessionsService(
@@ -2121,13 +2187,13 @@ class UiCalls:
         self.keys_service.refresh()
         rows = self.keys_service.snapshot()["keys"]
         missing = [row["label"] for row in rows if row["name"] in KEY_VARS and not row["set"]]
-        docs_date = docs_cache_date(Path(args.cache_dir) / f"docs-{DOCS_CACHE_VERSION}")
+        docs = docs_check_meta(Path(args.cache_dir))
         return {
             "package": package.name,
             "faq": faq_lines[0],
             "faq_warning": " ".join(faq_lines[1:]),
-            "docs": (f"docs cache from {docs_date}" if docs_date
-                     else "docs not cached yet: fetched at Start"),
+            "docs": docs_line(docs)[0],
+            DOCS_VIEW_KEY: docs,
             "knowledge": ("loaded, reused at Start" if self.knowledge.matches(args)
                           else "loaded at Start"),
             "keys": [{"name": row["name"], "label": row["label"], "set": row["set"],
@@ -2151,7 +2217,17 @@ class UiCalls:
         view = info.pop(SETTINGS_VIEW_KEY, None)
         if isinstance(view, dict):
             self.apply_settings_view(view["overridden"], view["defaults"])
+        docs = info.pop(DOCS_VIEW_KEY, None)
+        if isinstance(docs, dict):
+            state = self.knowledge.docs
+            info["docs"], info["docs_warning"] = docs_line(docs, state.running, state.error)
         return info
+
+    def _docs_changed(self) -> None:
+        """A docs check started, printed a line or ended (loop thread): update the Knowledge
+        section and the start screen's Docs line."""
+        self.knowledge_service.changed()
+        self.controller.refresh()
 
     # ---------- Knowledge section (T65) ----------
 
@@ -2207,41 +2283,59 @@ class UiCalls:
             return view
         cache = DocsCache(Path(args.cache_dir))
         urls = list(dict.fromkeys(s.url for s in sources if is_docs_url(s.url)))
-        refreshed = cache.refreshed_at(urls) if (cache.dir / MANIFEST_FILE).is_file() else None
         view.update({
             "pages": len(urls),
             "cached": sum(1 for url in urls if cache.page_path(url).is_file()),
-            "date": docs_cache_date(cache.dir) or "",
-            "checked": (datetime.fromtimestamp(refreshed).strftime("%Y-%m-%d %H:%M")
-                        if refreshed else ""),
+            **docs_check_meta(Path(args.cache_dir)),
         })
         return view
 
-    def refresh_docs(self) -> str:
-        """Refresh docs (the Knowledge section's button; loop thread): refetch every docs page
-        in the background. "" when started, else why not. Never blocks a call: the running
-        call keeps its index; the next Start uses the refreshed pages."""
+    def refresh_docs(self, kind: str = "manual") -> str:
+        """Refresh docs (the Knowledge section's button, or `check_docs_at_launch`; loop
+        thread): refetch every docs page in the background. "" when started, else why not.
+        Never blocks Start or a call: the running call keeps its index; the next Start uses
+        the refreshed pages."""
         docs = self.knowledge.docs
         if docs.running:
             return "a docs check is already running"
-        docs.track(asyncio.create_task(self._refresh_docs()), "manual")
+        docs.track(asyncio.create_task(self._refresh_docs(kind)), kind)
         return ""
 
-    async def _refresh_docs(self) -> None:
+    def check_docs_at_launch(self) -> str:
+        """The check at app launch (loop thread): every launch, whatever the cache age, in the
+        background (Start stays usable). Off with --no-auto-refresh / `auto_refresh = false`
+        and with --refresh-sources (the first Start refetches every page anyway)."""
+        return self.refresh_docs("launch")
+
+    def _swap_docs(self, kept: Knowledge | None) -> Callable[[DocsIndex], None]:
+        """The check's `swap`: into `kept` (the knowledge loaded when the check started) if it
+        is still the current one; else the next Start loads the knowledge again."""
+        def swap(index: DocsIndex) -> None:
+            if kept is not None and self.knowledge.current is kept:
+                kept.swap_index(index)
+            else:
+                self.knowledge.outdated = True
+
+        return swap
+
+    async def _refresh_docs(self, kind: str = "manual") -> None:
         display = self.display
         docs = self.knowledge.docs
         status = docs.status(display.status if display is not None else (lambda line: None))
         started = time.time()
         try:
             args = (await asyncio.to_thread(self.resolve, brief=False))[0]
+            if kind == "launch" and (args.refresh_sources
+                                     or not getattr(args, "auto_refresh", True)):
+                return
             sources = await asyncio.to_thread(approved_sources, args)
             kept = self.knowledge.current
             current = kept.index if kept is not None else DocsIndex([])
-            swap = kept.swap_index if kept is not None else (lambda index: None)
+            swap = self._swap_docs(kept)
             deadline = max(args.fetch_deadline, REFRESH_DEADLINE_S)
             outcome = await refresh_docs(
                 sources, cache_dir=args.cache_dir, current=current, swap=swap, status=status,
-                deadline_s=deadline, stale_after_s=0.0, load=load_docs_index,
+                deadline_s=deadline, stale_after_s=LAUNCH_CHECK_AFTER_S, load=load_docs_index,
                 load_extra=extra_sources_loader(args, sources, refresh=True,
                                                 deadline_s=deadline),
             )
@@ -2251,7 +2345,7 @@ class UiCalls:
             raise
         except Exception as exc:
             log.warning("docs refresh failed: %s", type(exc).__name__)
-            status(f"docs refresh failed: {self.shown_message(exc)}")
+            status(f"{REFRESH_FAILED}: {self.shown_message(exc)}")
 
     async def close(self) -> None:
         """The app is closing: stop a running call, docs refresh and FAQ sync, then drop the kept
@@ -2286,6 +2380,9 @@ async def run_app(
     await server.start()
     try:
         calls.controller.refresh()
+        launch_check = getattr(calls, "check_docs_at_launch", None)
+        if launch_check is not None:
+            launch_check()  # background: the start screen and Start stay usable
         print(f"card page: {server.url}", flush=True)  # local only; the token is per run
         await asyncio.to_thread(open_page or webbrowser.open, server.url)
         if autostart:
@@ -2395,6 +2492,9 @@ def run_terminal(args: argparse.Namespace, keystore: KeyStore) -> int:
         print(f"{PROG}: error: {exc}", file=sys.stderr)
         return EXIT_USAGE
     display = TerminalDisplay()
+    # The one call checks the docs for changed pages in the background once it is listening,
+    # at every launch (not only when the cache is 7 days old).
+    args.docs_check_after_s = LAUNCH_CHECK_AFTER_S
     try:
         asyncio.run(run(args, keys, display))
     except KeyboardInterrupt:
