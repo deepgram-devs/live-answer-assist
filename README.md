@@ -437,6 +437,36 @@ Both modes use a small local server: it listens on `127.0.0.1` only, on a random
 page URL carries a random per-run token, so only that page can read the cards. Don't share the
 URL. The screen-sharing warning above applies to a browser tab too.
 
+### Settings (Home view)
+
+In the card window or card page, the **gear** in the header opens the Home view ("Back to cards"
+returns). Each setting is labelled **applies now** or **next call**:
+
+| Setting | Choices | When |
+|---|---|---|
+| Model | Best answers (recommended) = `claude-sonnet-5-5` writer + critic; Cheapest / fastest = `claude-haiku-5-5` | next call |
+| Strictness | Strict = critic score ≥ 9, Balanced = ≥ 8 | next call |
+| Debug panel | on / off (same as `--debug`) | next call |
+| Package and audience | one of the packages in `packages/`; shows its routing teams | next call |
+| Window look | Solid / See-through + opacity (20-100%) | applies now |
+| Session log | on / off (same as `--session-log`) | next call |
+
+"Next call" means the next time you start the app: models, threshold, debug, package and session
+log are fixed when a call starts (the answer cache is keyed on them, and drafts are only built
+when debug is on from the start). The view also shows what the current call is running with and
+names any flag or env var that overrides a saved choice this run.
+
+Settings are saved to `~/Library/Application Support/dg-link-helper/settings.json` (never in the
+repo; file mode 0600, folder 0700; set `DG_LINK_HELPER_SETTINGS` to use another path). The file
+is versioned (`"v": 1`); unknown keys are ignored and an invalid value is ignored with a warning,
+so a bad file never stops the app. Values are checked again in Python before they are saved.
+
+Precedence: **CLI flag > env var > settings file > profile/package > built-in default.** For
+example `--min-score 7` or `MIN_CRITIC_SCORE` beat Strictness, `WRITER_MODEL` / `CRITIC_MODEL`
+beat the model preset, `--package` beats the saved package, `--[no-]session-log` beats the saved
+session log, `--debug` turns debug on whatever is saved. With no settings file, nothing changes.
+The terminal UI (`--ui terminal`) uses the saved settings too; it just has no Home view.
+
 ### No approved answer (redirect cards)
 
 When the writer judged the customer's words a real question or request, but no safe card can be

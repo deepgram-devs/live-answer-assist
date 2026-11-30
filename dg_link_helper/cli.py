@@ -137,6 +137,12 @@ from dg_link_helper.profiles import (  # noqa: E402
 )
 from dg_link_helper.redirect_log import LogContext, RedirectLog, docs_cache_date  # noqa: E402
 from dg_link_helper.session_log import SessionLog  # noqa: E402
+from dg_link_helper.settings_store import (  # noqa: E402
+    PackageInfo,
+    SettingsService,
+    SettingsStore,
+    UserSettings,
+)
 from dg_link_helper.answer_store import FileAnswerCache, store_path  # noqa: E402
 
 PROG = "dg-link-helper"
@@ -381,23 +387,34 @@ def _score(value: Any, source: str, shown: str = "") -> int:
 
 
 def resolve_min_score(
-    flag: str | None, environ: Mapping[str, str], profile_value: int | None
+    flag: str | None,
+    environ: Mapping[str, str],
+    profile_value: int | None,
+    user_value: int | None = None,
 ) -> int:
-    """Critic threshold: --min-score > env MIN_CRITIC_SCORE > profile min_score > 8."""
+    """Critic threshold: --min-score > env MIN_CRITIC_SCORE > settings strictness > profile
+    min_score > 8."""
     if flag is not None:
         return _score(flag, "--min-score", f" (got {flag!r})")
     env = environ.get("MIN_CRITIC_SCORE", "").strip()
     if env:
         return _score(env, "MIN_CRITIC_SCORE")  # never echo env values
+    if user_value is not None:
+        return _score(user_value, "settings strictness")
     if profile_value is not None:
         return _score(profile_value, "profile setting min_score")
     return DEFAULT_MIN_SCORE
 
 
 def apply_profile(
-    args: argparse.Namespace, profile: Profile, environ: Mapping[str, str]
+    args: argparse.Namespace,
+    profile: Profile,
+    environ: Mapping[str, str],
+    user: UserSettings | None = None,
 ) -> argparse.Namespace:
-    """Resolve settings in place: CLI flag > env var > profile setting > built-in default."""
+    """Resolve settings in place: CLI flag > env var > settings file (`user`) > profile setting
+    > built-in default."""
+    user = user or UserSettings()
     settings = profile.settings
     if args.sources is None:
         args.sources = profile.sources
@@ -418,14 +435,15 @@ def apply_profile(
     if getattr(args, "answer_cache", None) is None:
         args.answer_cache = settings.get("answer_cache", DEFAULT_ANSWER_CACHE)
     if getattr(args, "session_log", None) is None:
-        args.session_log = settings.get("session_log", DEFAULT_SESSION_LOG)
+        args.session_log = (user.session_log if user.session_log is not None
+                            else settings.get("session_log", DEFAULT_SESSION_LOG))
     args.keyterms = list(settings.get("keyterms", ()))
     args.routing = profile.routing  # team list for no_answer cards (engine gets it as an arg)
     args.writer_model = _env_model(
-        environ, "WRITER_MODEL", settings.get("writer_model", DEFAULT_MODEL)
+        environ, "WRITER_MODEL", user.writer_model or settings.get("writer_model", DEFAULT_MODEL)
     )
     args.critic_model = _env_model(
-        environ, "CRITIC_MODEL", settings.get("critic_model", DEFAULT_MODEL)
+        environ, "CRITIC_MODEL", user.critic_model or settings.get("critic_model", DEFAULT_MODEL)
     )
     args.writer_effort = _env_effort(
         environ, "WRITER_EFFORT", settings.get("writer_effort", DEFAULT_EFFORT)
@@ -433,7 +451,10 @@ def apply_profile(
     args.critic_effort = _env_effort(
         environ, "CRITIC_EFFORT", settings.get("critic_effort", DEFAULT_EFFORT)
     )
-    args.min_score = resolve_min_score(args.min_score, environ, settings.get("min_score"))
+    args.min_score = resolve_min_score(args.min_score, environ, settings.get("min_score"),
+                                       user.min_score)
+    # --debug wins (it can only turn debug on); else the settings file; else off.
+    args.debug = bool(getattr(args, "debug", False) or user.debug)
     args.stt, args.model = resolve_stt(
         getattr(args, "stt", None), getattr(args, "model", None), settings.get("stt")
     )
@@ -486,22 +507,97 @@ def resolve_stt(stt: str | None, model: str | None, setting: str | None) -> tupl
     return engine, model
 
 
-def package_name(args: argparse.Namespace) -> str:
-    """The package to load: --package, else its alias --profile, else the default.
+def package_name(args: argparse.Namespace, user: UserSettings | None = None) -> str:
+    """The package to load: --package, else its alias --profile, else the settings file's
+    package, else the default.
 
     Raises SettingError if both flags are given with different names.
     """
     if args.package and args.profile and args.package != args.profile:
         raise SettingError(f"--package {args.package} and --profile {args.profile} disagree; "
                            "use one (--profile is an alias of --package)")
-    return args.package or args.profile or DEFAULT_PACKAGE
+    saved = user.package if user is not None else None
+    return args.package or args.profile or saved or DEFAULT_PACKAGE
+
+
+def resolve_user_package(
+    args: argparse.Namespace, user: UserSettings, packages_dir: Path, profiles_dir: Path
+) -> Package:
+    """`resolve_package` for `package_name(args, user)`. A package from the settings file that
+    no longer loads is a warning and the default package, never an error (flags still are)."""
+    name = package_name(args, user)
+    if args.package or args.profile or not user.package:
+        return resolve_package(name, packages_dir, profiles_dir)
+    try:
+        return resolve_package(name, packages_dir, profiles_dir)
+    except (PackageError, ProfileError):
+        log.warning("settings package %r is not available; using %s", name, DEFAULT_PACKAGE)
+        return resolve_package(DEFAULT_PACKAGE, packages_dir, profiles_dir)
+
+
+def settings_overrides(args: argparse.Namespace, environ: Mapping[str, str]) -> dict[str, str]:
+    """Settings a flag or env var overrides this run: setting -> flag/env NAME (never values).
+
+    Call before `apply_package` (it fills in the unset flags)."""
+    found: dict[str, str] = {}
+    model_env = [n for n in ("WRITER_MODEL", "CRITIC_MODEL") if environ.get(n, "").strip()]
+    if model_env:
+        found["model_preset"] = " / ".join(model_env)
+    if getattr(args, "min_score", None) is not None:
+        found["strictness"] = "--min-score"
+    elif environ.get("MIN_CRITIC_SCORE", "").strip():
+        found["strictness"] = "MIN_CRITIC_SCORE"
+    if getattr(args, "debug", False):
+        found["debug"] = "--debug"
+    if getattr(args, "package", None) or getattr(args, "profile", None):
+        found["package"] = "--package" if args.package else "--profile"
+    if getattr(args, "session_log", None) is not None:
+        found["session_log"] = "--session-log" if args.session_log else "--no-session-log"
+    return found
+
+
+def package_infos(packages_dir: Path, profiles_dir: Path) -> list[PackageInfo]:
+    """Every loadable package with its routing teams, for the Home view (invalid ones skipped)."""
+    infos: list[PackageInfo] = []
+    for name in available_packages(packages_dir):
+        try:
+            package = load_package(name, packages_dir, profiles_dir)
+        except (PackageError, ProfileError):
+            continue
+        routing = package.profile.routing
+        infos.append(PackageInfo(name=name, description=package.description,
+                                 audience=package.audience, teams=tuple(routing.names),
+                                 default_team=routing.default))
+    return infos
+
+
+def make_settings_service(
+    args: argparse.Namespace,
+    store: SettingsStore,
+    overridden: Mapping[str, str],
+    packages: list[PackageInfo],
+) -> SettingsService:
+    """The Home view's settings contract: the store, packages, and what this call runs with."""
+    package = getattr(args, "knowledge_package", None)
+    current = {
+        "writer_model": args.writer_model,
+        "critic_model": args.critic_model,
+        "min_score": args.min_score,
+        "debug": bool(args.debug),
+        "package": package.name if package is not None else "",
+        "session_log": bool(getattr(args, "session_log", False)),
+    }
+    return SettingsService(store, packages=packages, current=current, overridden=overridden)
 
 
 def apply_package(
-    args: argparse.Namespace, package: Package, environ: Mapping[str, str]
+    args: argparse.Namespace,
+    package: Package,
+    environ: Mapping[str, str],
+    user: UserSettings | None = None,
 ) -> argparse.Namespace:
     """`apply_profile` for the package's profile, plus the package's FAQ file (or None)."""
-    apply_profile(args, package.profile, environ)
+    apply_profile(args, package.profile, environ, user)
     args.knowledge_package = package
     args.faq_path = package.faq_path
     args.extra_sources = package.extra_sources
@@ -1457,10 +1553,21 @@ def run_window(
 
     Returns the display and True if the user stopped the app (window/close button/Ctrl-C).
     When the replay or capture ends on its own, the window stays open until the user closes it.
+    The window look set in the Home view (applies now) is mirrored to WINDOW_PREFS, which the
+    window reads for its page URL at the next start. The Home view's settings service, if any,
+    is `args.settings_service` (set by `main`).
     """
     window = FloatingWindow(prefs_path=WINDOW_PREFS)
+    settings = getattr(args, "settings_service", None)
+
+    def on_settings(changed: dict[str, Any]) -> None:
+        mode, opacity = changed.get("window_mode"), changed.get("window_opacity")
+        if mode is not None and opacity is not None:
+            window.save_prefs(mode, opacity)
+
     server = EventServer(
-        on_close=window.close, on_collapse=window.collapse, on_prefs=window.save_prefs
+        on_close=window.close, on_collapse=window.collapse, on_prefs=window.save_prefs,
+        settings=settings, on_settings=on_settings,
     )
     display = WebDisplay(server, echo=terminal.status)
     stopped = window.run(
@@ -1485,10 +1592,13 @@ def main(argv: list[str] | None = None) -> int:
         return list_profiles(default_profiles_dir())
     if args.list_packages:
         return list_packages(default_packages_dir(), default_profiles_dir())
+    store = SettingsStore(environ=os.environ)
+    user = store.load()  # never raises; bad values are warnings
+    overridden = settings_overrides(args, os.environ)
     try:
-        package = resolve_package(package_name(args), default_packages_dir(),
-                                  default_profiles_dir())
-        apply_package(args, package, os.environ)
+        package = resolve_user_package(args, user, default_packages_dir(),
+                                       default_profiles_dir())
+        apply_package(args, package, os.environ, user)
     except (PackageError, ProfileError, SettingError) as exc:
         _error(exc, {}, False)
         return EXIT_USAGE
@@ -1511,9 +1621,15 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_USAGE
     terminal = TerminalDisplay()
     display: Display = terminal
+    args.settings_service = None
+    if args.ui != "terminal":
+        args.settings_service = make_settings_service(
+            args, store, overridden, package_infos(default_packages_dir(), default_profiles_dir())
+        )
     try:
         if args.ui == "browser":
-            display = WebDisplay(EventServer(), echo=terminal.status)
+            display = WebDisplay(EventServer(settings=args.settings_service),
+                                 echo=terminal.status)
             asyncio.run(run_web(args, keys, display))
         elif args.ui == "window":
             display, stopped = run_window(args, keys, terminal)

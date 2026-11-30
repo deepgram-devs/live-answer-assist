@@ -61,6 +61,15 @@ def _session_log_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) -> Pa
 
 
 @pytest.fixture(autouse=True)
+def _settings_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) -> Path:
+    """Every test's user settings file (T62) is a fresh temp path, never the real
+    ~/Library/Application Support/dg-link-helper/settings.json."""
+    path = tmp_path_factory.mktemp("settings") / "dg-link-helper" / "settings.json"
+    monkeypatch.setenv("DG_LINK_HELPER_SETTINGS", str(path))
+    return path
+
+
+@pytest.fixture(autouse=True)
 def _answer_cache_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) -> Path:
     """Every test's answer cache goes to a fresh temp folder, never the repo's .cache/."""
     folder = tmp_path_factory.mktemp("answers") / "answers"

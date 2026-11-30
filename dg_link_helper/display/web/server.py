@@ -18,6 +18,13 @@ Security model (the page shows call content, so only this user's own page may re
   never opened.
 - The floating window also sends ``close``, ``collapse`` and ``prefs`` (see-through mode and
   opacity); each goes to an optional callback, only after its values are validated.
+- Settings (Home view, T62): the page sends ``settings_get`` and ``settings_put`` over the same
+  token-checked WebSocket (the HTTP side serves no request bodies). Both go to an injected
+  ``settings`` object (cli.py's SettingsService) that validates every value in Python against
+  the allowed enums/ranges; the server never trusts the page. A good update is broadcast to every
+  page as a ``settings`` message and its applies-now changes go to ``on_settings``; a bad one is
+  answered to that page only with an ``error`` and nothing is saved. ``prefs`` is mirrored into
+  the settings too.
 
 Pushing never blocks the caller: each client has a bounded queue (oldest message dropped when
 full) drained by its own sender task. Imports only ``dg_link_helper.events``, the stdlib and
@@ -40,7 +47,7 @@ import webbrowser
 from collections import deque
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 from urllib.parse import parse_qs, urlsplit
 
 from websockets.asyncio.server import Server, ServerConnection, serve
@@ -84,10 +91,19 @@ OPEN_SCHEMES = ("http", "https")
 # See-through preferences the page may report (mirrors app.js).
 PREF_MODES = ("solid", "see-through")
 MIN_OPACITY, MAX_OPACITY = 20, 100
+SETTINGS_MESSAGE = "settings"
 # Debug outcomes that always follow a card with the same id (the others have no card).
 CARD_OUTCOMES = ("card", CARD_NO_ANSWER)
 
 log = logging.getLogger("dg_link_helper.display.web")
+
+
+class SettingsBackend(Protocol):
+    """What the server needs for the Home view (cli.py injects a SettingsService)."""
+
+    def snapshot(self) -> dict[str, Any]: ...
+
+    def update(self, values: Any) -> dict[str, Any]: ...
 
 
 def _csp(port: int) -> str:
@@ -140,6 +156,8 @@ class EventServer:
         on_close: Callable[[], None] | None = None,
         on_collapse: Callable[[bool], None] | None = None,
         on_prefs: Callable[[str, int], None] | None = None,
+        settings: SettingsBackend | None = None,
+        on_settings: Callable[[dict[str, Any]], None] | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         # opener(url) opens an approved link; resolved at call time so tests can patch it.
@@ -149,6 +167,9 @@ class EventServer:
         self._on_close = on_close
         self._on_collapse = on_collapse
         self._on_prefs = on_prefs
+        # Home view settings (validated by `settings`); applies-now changes go to on_settings.
+        self._settings = settings
+        self._on_settings = on_settings
         self._clock = clock
         self._opened: dict[str, float] = {}  # url -> when it was last opened
         self._open_tasks: set[asyncio.Task[None]] = set()
@@ -302,7 +323,7 @@ class EventServer:
         sender = asyncio.create_task(self._send_loop(connection, queue))
         try:
             async for message in connection:
-                await self._on_message(message)
+                await self._on_message(message, queue)
         except ConnectionClosed:
             pass
         finally:
@@ -318,8 +339,12 @@ class EventServer:
         except ConnectionClosed:
             pass
 
-    async def _on_message(self, message: str | bytes) -> None:
-        """Handle a control message from the page (open, close, collapse, prefs).
+    async def _on_message(
+        self, message: str | bytes, queue: asyncio.Queue[str] | None = None
+    ) -> None:
+        """Handle a control message from the page (open, close, collapse, prefs, settings).
+
+        `queue` is the sending page's queue (settings replies go to that page only).
 
         Never waits on the opener, so a slow browser launch can't stall this page's messages.
         """
@@ -340,10 +365,76 @@ class EventServer:
             collapsed = data.get("collapsed")
             if isinstance(collapsed, bool):
                 self._on_collapse(collapsed)
-        elif kind == "prefs" and self._on_prefs is not None:
+        elif kind == "prefs":
             prefs = valid_prefs(data.get("mode"), data.get("opacity"))
             if prefs is not None:
-                self._on_prefs(*prefs)
+                self._mirror_prefs(*prefs)
+                if self._on_prefs is not None:
+                    self._on_prefs(*prefs)
+        elif kind == "settings_get" and self._settings is not None and queue is not None:
+            self._reply_settings(queue)
+        elif kind == "settings_put" and self._settings is not None:
+            self._put_settings(data.get("values"), queue)
+
+    # ---------- settings ----------
+
+    def _settings_message(self, error: str = "") -> str | None:
+        """The page's `settings` message, or None if the settings can't be read."""
+        try:
+            payload = dict(self._settings.snapshot()) if self._settings is not None else None
+        except Exception as exc:
+            log.warning("web display: settings unavailable (%s)", type(exc).__name__)
+            return None
+        if payload is None:
+            return None
+        payload.update({"type": SETTINGS_MESSAGE, "v": 1})
+        if error:
+            payload["error"] = error
+        return json.dumps(payload, ensure_ascii=False)
+
+    def _reply_settings(self, queue: asyncio.Queue[str], error: str = "") -> None:
+        message = self._settings_message(error)
+        if message is not None:
+            self._enqueue(queue, message)
+
+    def _broadcast_settings(self) -> None:
+        message = self._settings_message()
+        if message is not None:
+            for client in self._clients:
+                self._enqueue(client, message)
+
+    def _put_settings(self, values: Any, queue: asyncio.Queue[str] | None) -> None:
+        """Validate + save via the settings backend; broadcast, then fire on_settings."""
+        assert self._settings is not None
+        try:
+            applied_now = self._settings.update(values)
+        except ValueError as exc:  # InvalidSettingError: names keys, never values
+            if queue is not None:
+                self._reply_settings(queue, str(exc) or "invalid settings")
+            return
+        except Exception as exc:
+            log.warning("web display: could not save settings (%s)", type(exc).__name__)
+            if queue is not None:
+                self._reply_settings(queue, "could not save settings")
+            return
+        self._broadcast_settings()
+        if applied_now and self._on_settings is not None:
+            try:
+                self._on_settings(applied_now)
+            except Exception as exc:
+                log.warning("web display: settings callback failed (%s)", type(exc).__name__)
+
+    def _mirror_prefs(self, mode: str, opacity: int) -> None:
+        """Keep the settings' window look in step with the header toggle (window mode)."""
+        if self._settings is None:
+            return
+        try:
+            changed = self._settings.update({"window_mode": mode, "window_opacity": opacity})
+        except Exception as exc:
+            log.warning("web display: could not save the window look (%s)", type(exc).__name__)
+            return
+        if changed:
+            self._broadcast_settings()
 
     def _open(self, url: Any) -> None:
         """Open an approved card link in the background (deduped; never logs the URL)."""

@@ -2,6 +2,8 @@
 // Safety: all event text goes through textContent (never HTML); links are buttons that ask the
 // local server to open the URL (it opens only links that were on an approved card); debug draft
 // URLs are plain text, defanged, never clickable.
+// Home view (gear): settings from the server's "settings" message; changes are sent back as
+// "settings_put" and checked again in Python (the page is never trusted).
 "use strict";
 
 (function () {
@@ -24,6 +26,8 @@
   let socket = null;
   let attempts = 0;
   let closedByUser = false;
+  let settings = null; // the last "settings" message from the server (null: not offered)
+  const APPLIES_LABEL = { now: "applies now", next_call: "next call" };
 
   // ---------- helpers ----------
 
@@ -257,6 +261,7 @@
     else if (event.type === "debug") renderDebug(event);
     else if (event.type === "transcript") renderTranscript(event);
     else if (event.type === "status") setStatus(event.message, event.state);
+    else if (event.type === "settings") handleSettings(event);
   }
 
   function send(message) {
@@ -270,6 +275,7 @@
     ws.addEventListener("open", () => {
       attempts = 0;
       reset(); // the server replays its recent events on every connect
+      send({ type: "settings_get" }); // no reply when this run offers no settings
     });
     ws.addEventListener("message", (msg) => handle(msg.data));
     ws.addEventListener("close", () => {
@@ -319,14 +325,181 @@
     return value;
   }
 
-  function setSeeThrough(on) {
+  // Save the look for later runs: the window reports "prefs" (Python mirrors it into the
+  // settings file); a browser page writes the settings directly.
+  function persistLook() {
+    if (inWindow) { sendPrefs(); return; }
+    if (!settings) return;
+    const mode = document.body.classList.contains("see-through") ? "see-through" : "solid";
+    sendSettings({ window_mode: mode, window_opacity: Number($("opacity").value) });
+  }
+
+  function setSeeThrough(on, persist) {
     document.body.classList.toggle("see-through", on);
     $("btn-see-through").setAttribute("aria-pressed", String(on));
     $("opacity-wrap").hidden = !on;
     if (on) applyOpacity(load(STORE_OPACITY) || params.get("opacity") || SEE_THROUGH_DEFAULT);
     else document.documentElement.style.setProperty("--panel-alpha", "1");
     store(STORE_MODE, on ? "see-through" : "solid");
-    sendPrefs();
+    if (persist !== false) persistLook();
+  }
+
+  // ---------- home (settings) ----------
+
+  function sendSettings(values) {
+    send({ type: "settings_put", values: values });
+  }
+
+  function setHome(open) {
+    document.body.classList.toggle("home-open", open);
+    $("home").hidden = !open;
+    $("btn-home").setAttribute("aria-pressed", String(open));
+    if (open) send({ type: "settings_get" });
+  }
+
+  // The saved window look applies now: take it from the settings file (each run is a new page
+  // origin, so localStorage alone forgets it). Never sends anything back.
+  function applyLookFrom(values) {
+    if (!values || !MODES.includes(values.window_mode)) return;
+    const opacity = Number(values.window_opacity);
+    if (opacity >= 20 && opacity <= 100) {
+      store(STORE_OPACITY, String(opacity));
+      $("opacity").value = String(opacity);
+    }
+    setSeeThrough(values.window_mode === "see-through", false);
+  }
+
+  function handleSettings(message) {
+    if (!message || typeof message.values !== "object" || message.values === null) return;
+    const first = settings === null;
+    settings = message;
+    $("btn-home").hidden = false;
+    if (first || !message.error) applyLookFrom(message.values);
+    $("home-error").hidden = !message.error;
+    $("home-error").textContent = clean(message.error || "");
+    $("home-path").textContent = message.path ? "Saved in " + clean(message.path) : "";
+    renderHome();
+  }
+
+  function setting(title, key) {
+    const box = el("section", "setting");
+    const head = el("div", "setting-head");
+    head.append(el("h3", null, title));
+    const applies = (settings.applies || {})[key];
+    if (APPLIES_LABEL[applies]) {
+      head.append(el("span", applies === "now" ? "applies now" : "applies", APPLIES_LABEL[applies]));
+    }
+    box.append(head);
+    const override = (settings.overridden || {})[key];
+    if (override) box.append(el("p", "hint override", "Overridden this run by " + override));
+    return box;
+  }
+
+  function choice(type, name, value, label, checked, onChange) {
+    const wrap = el("label", "choice");
+    const input = document.createElement("input");
+    input.type = type;
+    input.name = name;
+    input.value = value;
+    input.checked = checked;
+    input.addEventListener("change", () => onChange(input));
+    wrap.append(input, el("span", null, label));
+    return wrap;
+  }
+
+  function radios(box, key, options, current) {
+    options.forEach((opt) => box.append(choice("radio", "set-" + key, opt.value, opt.label,
+      current === opt.value, (input) => { if (input.checked) sendSettings({ [key]: opt.value }); })));
+  }
+
+  function toggleRow(box, key, label, current) {
+    box.append(choice("checkbox", "set-" + key, "on", label, current === true,
+      (input) => sendSettings({ [key]: input.checked })));
+  }
+
+  function renderHome() {
+    const values = settings.values || {};
+    const options = settings.options || {};
+    const now = settings.current || {};
+    const out = [];
+
+    const model = setting("Model", "model_preset");
+    radios(model, "model_preset", options.model_preset || [], values.model_preset);
+    if (now.writer_model) {
+      model.append(el("p", "hint", "This call: writer " + now.writer_model + " · critic " +
+        now.critic_model));
+    }
+    out.push(model);
+
+    const strict = setting("Strictness", "strictness");
+    radios(strict, "strictness", (options.strictness || []).map((o) =>
+      ({ value: o.value, label: o.label + " (critic score ≥ " + o.min_score + ")" })),
+      values.strictness);
+    if (now.min_score != null) strict.append(el("p", "hint", "This call: critic score ≥ " + now.min_score));
+    out.push(strict);
+
+    const debug = setting("Debug panel", "debug");
+    toggleRow(debug, "debug", "Show drafts and critic scores (testing only)", values.debug);
+    out.push(debug);
+
+    const pkg = setting("Package and audience", "package");
+    const packages = settings.packages || [];
+    const select = document.createElement("select");
+    select.setAttribute("aria-label", "Knowledge package");
+    const chosen = values.package || now.package || "";
+    packages.forEach((p) => {
+      const option = el("option", null, p.name + (p.audience ? " — " + p.audience : ""));
+      option.value = p.name;
+      option.selected = p.name === chosen;
+      select.append(option);
+    });
+    select.addEventListener("change", () => sendSettings({ package: select.value }));
+    pkg.append(select);
+    const info = packages.find((p) => p.name === chosen);
+    if (info) {
+      if (info.description) pkg.append(el("p", "hint", info.description));
+      pkg.append(el("p", "hint", "No-answer cards route to:"));
+      const teams = el("ul", "teams");
+      (info.teams || []).forEach((team) => {
+        const li = el("li", null, team);
+        if (team === info.default_team) li.append(el("span", "default", "default"));
+        teams.append(li);
+      });
+      pkg.append(teams);
+    }
+    if (now.package) pkg.append(el("p", "hint", "This call: " + now.package));
+    out.push(pkg);
+
+    const look = setting("Window look", "window_mode");
+    const mode = document.body.classList.contains("see-through") ? "see-through" : "solid";
+    [["solid", "Solid"], ["see-through", "See-through"]].forEach(([value, label]) =>
+      look.append(choice("radio", "set-window_mode", value, label, mode === value, (input) => {
+        if (input.checked) setSeeThrough(value === "see-through");
+      })));
+    const range = options.window_opacity || { min: 20, max: 100 };
+    const slider = document.createElement("input");
+    slider.type = "range";
+    slider.min = String(range.min);
+    slider.max = String(range.max);
+    slider.step = "5";
+    slider.value = $("opacity").value;
+    slider.setAttribute("aria-label", "See-through opacity");
+    slider.addEventListener("input", () => {
+      store(STORE_OPACITY, String(applyOpacity(slider.value)));
+    });
+    slider.addEventListener("change", persistLook);
+    look.append(slider, el("p", "hint", "Opacity applies in See-through mode (⌘T toggles)."));
+    out.push(look);
+
+    const session = setting("Session log", "session_log");
+    toggleRow(session, "session_log", "Save each call locally for review (transcript, cards)",
+      values.session_log);
+    if (now.session_log != null) {
+      session.append(el("p", "hint", "This call: " + (now.session_log ? "on" : "off")));
+    }
+    out.push(session);
+
+    $("home-sections").replaceChildren(...out);
   }
 
   function toggle(buttonId, apply) {
@@ -339,11 +512,14 @@
   function init() {
     if (inWindow) document.documentElement.classList.add("window");
     $("btn-close").hidden = !inWindow; // closing a browser tab is enough there
-    setSeeThrough(initialMode() === "see-through");
+    setSeeThrough(initialMode() === "see-through", false);
     $("btn-see-through").addEventListener("click", () =>
       setSeeThrough(!document.body.classList.contains("see-through")));
     $("opacity").addEventListener("input", (e) => store(STORE_OPACITY, applyOpacity(e.target.value)));
-    $("opacity").addEventListener("change", sendPrefs);
+    $("opacity").addEventListener("change", persistLook);
+    $("btn-home").addEventListener("click", () =>
+      setHome(!document.body.classList.contains("home-open")));
+    $("btn-home-done").addEventListener("click", () => setHome(false));
     $("btn-transcript").addEventListener("click", () =>
       toggle("btn-transcript", (on) => { $("transcript").hidden = !on; }));
     $("btn-collapse").addEventListener("click", () =>

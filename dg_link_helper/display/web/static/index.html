@@ -44,6 +44,13 @@
             <path d="m6 15 6-6 6 6"/>
           </svg>
         </button>
+        <button id="btn-home" class="icon-btn" type="button" aria-pressed="false"
+                title="Home and settings" aria-label="Open home and settings" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/>
+            <circle cx="12" cy="12" r="3"/>
+          </svg>
+        </button>
         <button id="btn-close" class="icon-btn" type="button" title="Close (stops the app)"
                 aria-label="Close and stop" hidden>
           <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -57,6 +64,20 @@
     <section id="transcript" class="transcript" aria-label="Live transcript" hidden>
       <h2 class="label">Transcript</h2>
       <ol id="transcript-lines" class="lines"></ol>
+    </section>
+
+    <!-- Home view (gear): settings, each labelled "applies now" or "next call". Built by
+         app.js from the server's settings message; every value is checked again in Python. -->
+    <section id="home" class="home" aria-label="Home and settings" hidden>
+      <div class="home-head">
+        <h2 class="home-title">Settings</h2>
+        <button id="btn-home-done" class="text-btn" type="button">Back to cards</button>
+      </div>
+      <p id="home-error" class="home-error" role="alert" hidden></p>
+      <div id="home-sections" class="home-sections">
+        <p class="empty">Loading settings…</p>
+      </div>
+      <p id="home-path" class="home-path"></p>
     </section>
 
     <main id="cards" class="cards" aria-live="polite">

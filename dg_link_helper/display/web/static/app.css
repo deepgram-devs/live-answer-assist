@@ -251,10 +251,107 @@ svg {
 .debug .redirect { color: var(--amber); }
 .debug .timings { color: var(--faint); font-size: 12px; }
 
+/* ---------- home (settings) ---------- */
+
+.home {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px;
+}
+
+body.home-open .cards,
+body.home-open .transcript { display: none; }
+
+.home-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0 0 12px;
+}
+
+.home-title { margin: 0; font-size: 16px; font-weight: 300; }
+
+.text-btn {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.text-btn:hover { color: var(--text); border-color: var(--faint); }
+.text-btn:focus-visible { outline: 1px solid var(--accent); }
+
+.home-sections { display: flex; flex-direction: column; gap: 12px; }
+
+.setting {
+  padding: 12px 14px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.setting-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 0 8px;
+}
+
+.setting h3 { margin: 0; font-size: 14px; font-weight: 400; }
+
+.applies {
+  flex: none;
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--faint);
+  font-size: 12px;
+}
+
+.applies.now { color: var(--accent); border-color: rgba(19, 239, 147, 0.35); }
+
+.choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0;
+  cursor: pointer;
+}
+
+.choice input { accent-color: var(--accent); margin: 0; }
+
+.setting select {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+
+.setting input[type="range"] { width: 100%; accent-color: var(--accent); }
+
+.hint, .home-path { margin: 6px 0 0; color: var(--faint); font-size: 12px; }
+.hint.override { color: var(--amber); }
+.home-path { margin-top: 12px; overflow-wrap: anywhere; }
+.home-error { margin: 0 0 12px; color: var(--danger); }
+
+.teams { margin: 6px 0 0; padding-left: 16px; color: var(--muted); }
+.teams .default { margin-left: 6px; color: var(--faint); font-size: 12px; }
+
+body.collapsed .home { display: none; }
+
 /* ---------- see-through ---------- */
 
 body.see-through .card,
-body.see-through .debug {
+body.see-through .debug,
+body.see-through .setting {
   background: rgba(20, 20, 22, calc(var(--panel-alpha) + 0.25));
 }
 
