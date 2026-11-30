@@ -7,10 +7,14 @@ more *data sources* and rows are queried with ``POST /v1/data_sources/{id}/query
 source id comes from the package's ``[faq_sync] notion_data_source`` (package.toml).
 
 Columns: only `faq_build.ALLOWED_COLUMNS` (Question, Current answer, Sources, Answer status,
-Topic, Segment, Last verified, Time-sensitive). The query asks Notion for those property ids only
-(``filter_properties``), and every page's properties are reduced to them right after the response
-is parsed, before anything is kept, logged or built: Accounts and per-account rollups are never
-read into files, logs or messages. Raw rows stay in memory; `faq_build` then applies the same
+Topic, Segment, Last verified, Time-sensitive), each only with its expected Notion type
+(`COLUMN_TYPES`): an allowed name holding another type (formula, rollup, people, relation,
+files...) is treated as missing, so e.g. a formula echoing account names is never read. In rich
+text, mentions contribute text only for dates; page/user/database/link mentions become
+"[mention]". The query asks Notion for the allowed property ids only (``filter_properties``),
+and every page's properties are reduced to them right after the response is parsed, before
+anything is kept, logged or built: Accounts and per-account rollups are never read into files,
+logs or messages. Raw rows stay in memory; `faq_build` then applies the same
 rules as ``scripts/build_package.py`` (Verified only, URL neutralization, doc hints, redact terms,
 version, refuse empty, atomic 0600 write). The new faq.json applies at the next Start (cli.py's
 knowledge key stamps the file).
@@ -36,7 +40,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Protocol
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 import requests
 
@@ -72,6 +76,22 @@ SYNC_DEADLINE_S = 180.0  # the whole sync
 RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 NO_TOKEN = "add a Notion token in Settings → Keys"
 NO_NOTION_FAQ = "this package has no Notion FAQ"
+STOPPED = "FAQ sync stopped; kept the existing FAQ"
+BAD_TOKEN = ("the Notion token can't be sent (stray characters?): check the Notion token in "
+             "Settings → Keys")
+# The Notion property types accepted per allowed column; any other type = column missing.
+COLUMN_TYPES: dict[str, frozenset[str]] = {
+    "question": frozenset({"title"}),
+    "current_answer": frozenset({"rich_text"}),
+    "sources": frozenset({"rich_text", "url"}),
+    "answer_status": frozenset({"status", "select"}),
+    "topic": frozenset({"select", "multi_select"}),
+    "segment": frozenset({"select", "multi_select"}),
+    "last_verified": frozenset({"date"}),
+    "time_sensitive": frozenset({"checkbox", "select"}),
+}
+MENTION = "[mention]"
+_TOKEN_RE = re.compile(r"^[\x21-\x7e]+$")  # printable ASCII, no spaces: header-safe
 _CODE_RE = re.compile(r"^[a-z_]{1,40}$")
 
 
@@ -167,6 +187,8 @@ class NotionClient:
                     json=body, timeout=REQUEST_TIMEOUT)
             except requests.Timeout:
                 raise NotionError("Notion did not answer in time; try again later") from None
+            except (requests.exceptions.InvalidHeader, UnicodeError):  # token not a header
+                raise NotionError(BAD_TOKEN) from None
             except requests.RequestException as exc:
                 raise NotionError(f"could not reach Notion ({type(exc).__name__})") from None
             status = int(getattr(response, "status_code", 0) or 0)
@@ -200,8 +222,16 @@ class Schema:
     properties: dict[str, tuple[str, str]]
 
 
+def _allowed_columns(properties: Any) -> set[str]:
+    """The allowed columns the data source names (whatever their type)."""
+    if not isinstance(properties, dict):
+        return set()
+    return {column_key(name) for name in properties} & set(ALLOWED_COLUMNS)
+
+
 def allowed_properties(properties: Any) -> dict[str, tuple[str, str]]:
-    """Notion property name -> (faq_build column, property id), allowed columns only."""
+    """Notion property name -> (faq_build column, property id): allowed columns of their
+    expected type only (any other type is treated as missing and never requested)."""
     allowed: dict[str, tuple[str, str]] = {}
     seen: set[str] = set()
     if not isinstance(properties, dict):
@@ -209,6 +239,11 @@ def allowed_properties(properties: Any) -> dict[str, tuple[str, str]]:
     for name, prop in properties.items():
         column = column_key(name)
         if column not in ALLOWED_COLUMNS or column in seen or not isinstance(prop, dict):
+            continue
+        kind = prop.get("type")
+        if kind not in COLUMN_TYPES[column]:
+            shown = kind if isinstance(kind, str) and _CODE_RE.match(kind) else "unknown"
+            log.warning("Notion column %s has type %s; treated as missing", column, shown)
             continue
         prop_id = prop.get("id")
         if isinstance(prop_id, str) and prop_id:
@@ -249,7 +284,7 @@ def read_schema(client: NotionClient, source_id: str) -> Schema:
         source_id = _pick_data_source(database)
         data = client.request("GET", f"/data_sources/{source_id}")
     schema = Schema(source_id, allowed_properties(data.get("properties")))
-    have = {column for column, _ in schema.properties.values()}
+    have = _allowed_columns(data.get("properties"))
     missing = [c for c in REQUIRED_COLUMNS if c not in have]
     if missing:
         names = ", ".join(c.replace("_", " ") for c in missing)
@@ -257,8 +292,23 @@ def read_schema(client: NotionClient, source_id: str) -> Schema:
     return schema
 
 
+def _item_text(item: dict[str, Any]) -> str:
+    """One rich text item's text: text and equations as is, date mentions as their text,
+    any other mention (page, user, database, link...) as "[mention]", anything else ""."""
+    kind = item.get("type")
+    if kind in ("text", "equation"):
+        return str(item.get("plain_text") or "")
+    if kind == "mention":
+        mention = item.get("mention")
+        if isinstance(mention, dict) and mention.get("type") == "date":
+            return str(item.get("plain_text") or "")
+        return MENTION
+    return ""
+
+
 def _text(items: Any, with_links: bool) -> str:
-    """Plain text of a rich text array; with_links adds link targets not already in it."""
+    """Plain text of a rich text array; with_links adds link targets (of text items only) not
+    already in it."""
     if not isinstance(items, list):
         return ""
     parts: list[str] = []
@@ -266,9 +316,9 @@ def _text(items: Any, with_links: bool) -> str:
     for item in items:
         if not isinstance(item, dict):
             continue
-        parts.append(str(item.get("plain_text") or ""))
+        parts.append(_item_text(item))
         href = item.get("href")
-        if with_links and isinstance(href, str) and href:
+        if with_links and item.get("type") == "text" and isinstance(href, str) and href:
             links.append(href)
     text = "".join(parts)
     extra = [link for link in dict.fromkeys(links) if link not in text]
@@ -276,11 +326,14 @@ def _text(items: Any, with_links: bool) -> str:
 
 
 def property_value(prop: Any, column: str) -> Any:
-    """A Notion property value as the plain value faq_build expects ("" if unsupported)."""
+    """A Notion property value as the plain value faq_build expects; None if the property
+    isn't of the column's expected type (`COLUMN_TYPES`): the column is then missing."""
     if not isinstance(prop, dict):
-        return ""
+        return None
     kind = prop.get("type")
-    value = prop.get(kind) if isinstance(kind, str) else None
+    if column not in COLUMN_TYPES or kind not in COLUMN_TYPES[column]:
+        return None
+    value = prop.get(kind)
     if kind in ("title", "rich_text"):
         return _text(value, with_links=column == "sources")
     if kind in ("select", "status"):
@@ -291,16 +344,9 @@ def property_value(prop: Any, column: str) -> Any:
         return str(value.get("start") or "") if isinstance(value, dict) else ""
     if kind == "checkbox":
         return bool(value)
-    if kind in ("url", "email", "phone_number", "created_time", "last_edited_time"):
+    if kind == "url":
         return str(value or "")
-    if kind == "number":
-        return "" if value is None else str(value)
-    if kind == "formula" and isinstance(value, dict):
-        inner = value.get(value.get("type")) if isinstance(value.get("type"), str) else None
-        if isinstance(inner, dict):  # a date formula
-            return str(inner.get("start") or "")
-        return "" if inner is None else inner if isinstance(inner, bool) else str(inner)
-    return ""  # relations, rollups, people, files…: never read
+    return None  # pragma: no cover  (every type in COLUMN_TYPES is handled above)
 
 
 def _full_text(client: NotionClient, page_id: str, prop_id: str, column: str) -> str:
@@ -311,7 +357,8 @@ def _full_text(client: NotionClient, page_id: str, prop_id: str, column: str) ->
         params: dict[str, Any] = {"page_size": PAGE_SIZE}
         if cursor:
             params["start_cursor"] = cursor
-        data = client.request("GET", f"/pages/{page_id}/properties/{prop_id}", params=params)
+        path = f"/pages/{page_id}/properties/{quote(unquote(prop_id), safe='')}"
+        data = client.request("GET", path, params=params)
         for result in data.get("results") or []:
             if isinstance(result, dict):
                 kind = result.get("type")
@@ -332,20 +379,25 @@ def page_row(client: NotionClient, page: Any, schema: Schema) -> dict[str, Any] 
     row: dict[str, Any] = {}
     for name, (column, prop_id) in schema.properties.items():
         prop = props.get(name)
-        if not isinstance(prop, dict):
-            continue
-        value = prop.get(prop.get("type")) if isinstance(prop.get("type"), str) else None
-        if (prop.get("type") in ("title", "rich_text") and isinstance(value, list)
+        if not isinstance(prop, dict) or prop.get("type") not in COLUMN_TYPES[column]:
+            continue  # absent, or another type than expected: the column is missing
+        value = prop.get(prop["type"])
+        if (prop["type"] in ("title", "rich_text") and isinstance(value, list)
                 and len(value) >= MAX_TEXT_ITEMS and isinstance(page.get("id"), str)):
-            row[column] = _full_text(client, page["id"], unquote(prop_id), column)
+            row[column] = _full_text(client, page["id"], prop_id, column)
         else:
-            row[column] = property_value(prop, column)
+            plain = property_value(prop, column)
+            if plain is not None:
+                row[column] = plain
     return row
 
 
 def fetch_rows(client: NotionClient, source_id: str) -> list[dict[str, Any]]:
     """Every row of the FAQ data source, allowed columns only (in memory; never written)."""
     schema = read_schema(client, source_id)
+    typed = {column for column, _ in schema.properties.values()}
+    if any(column not in typed for column in REQUIRED_COLUMNS):
+        return []  # a required column of another type: no row could be used, read none
     ids = [unquote(prop_id) for _, prop_id in schema.properties.values()]
     params: dict[str, Any] | None = {"filter_properties": ids}
     rows: list[dict[str, Any]] = []
@@ -362,8 +414,10 @@ def fetch_rows(client: NotionClient, source_id: str) -> list[dict[str, Any]]:
         except NotionError as exc:
             if params is None or exc.status != 400 or exc.code != "validation_error" or rows:
                 raise
-            # filter_properties not accepted: ask for all and drop the rest right here.
-            log.warning("Notion did not accept filter_properties; dropping columns locally")
+            # Any validation_error on the first query (filter_properties or otherwise): ask
+            # for all properties and drop the rest right here, as each page is parsed.
+            log.warning("Notion refused the query (validation_error); retrying without "
+                        "filter_properties, other columns are dropped locally")
             params = None
             data = client.request("POST", path, params=params, body=body)
         for page in data.get("results") or []:
@@ -426,17 +480,58 @@ class SyncTarget:
 def _scrub(text: str, token: str) -> str:
     """Defense in depth: never let the token through, whatever produced `text`."""
     text = " ".join(str(text).split())[:200]
-    return text.replace(token, "[redacted]") if token and len(token) >= 4 else text
+    for secret in dict.fromkeys((token, token.strip())):
+        if secret and len(secret) >= 4:
+            text = text.replace(secret, "[redacted]")
+    return text
+
+
+class SyncCancel:
+    """Whether an abandoned sync may still write faq.json (thread-safe, held only briefly).
+
+    The loop calls `cancel()` when it stops waiting (close, deadline): True means no write
+    will happen; False means the worker already started writing. The worker calls
+    `begin_write()` right before writing and writes only if it returns True.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._state = "running"  # -> "cancelled" | "writing"
+
+    def cancel(self) -> bool:
+        with self._lock:
+            if self._state == "running":
+                self._state = "cancelled"
+            return self._state == "cancelled"
+
+    def begin_write(self) -> bool:
+        with self._lock:
+            if self._state == "running":
+                self._state = "writing"
+            return self._state == "writing"
+
+    @property
+    def cancelled(self) -> bool:
+        with self._lock:
+            return self._state == "cancelled"
 
 
 class FaqSyncService:
     """"Sync FAQ now" (cli.py injects it into KnowledgeService).
 
     `target()` (blocking) names the next Start's package, its data source and faq.json;
-    `token()` (blocking) reads NOTION_TOKEN at sync time (env, then Keychain); `token_set()`
-    (blocking) only says whether one is set. `sync()` runs on the loop thread: "" when
-    started, else why not. The sync runs in a daemon thread, one at a time; `on_change` (loop
-    thread) tells the page, `show` gets the result line (e.g. the display's status line).
+    `token()` (blocking) reads NOTION_TOKEN at sync time (env, then Keychain; surrounding
+    whitespace stripped); `token_set()` (blocking) only says whether one is set. `sync()` runs
+    on the loop thread: "" when started, else why not (no token per the last snapshot is
+    refused there, without a task). The sync runs in a daemon thread, one at a time;
+    `on_change` (loop thread) tells the page, `show` gets the result line (e.g. the display's
+    status line).
+
+    Late writes: when the loop stops waiting (`close()`, or the deadline) the worker thread is
+    abandoned, not killed, and may still be talking to Notion. A per-sync `SyncCancel` flag is
+    checked right before faq.json is written, so an abandoned sync never writes it after the
+    status said "kept the existing FAQ". If the write had already begun when the loop gave up,
+    the status says the FAQ may have been updated instead (the write itself is atomic).
     """
 
     def __init__(
@@ -465,6 +560,7 @@ class FaqSyncService:
         self.task: asyncio.Task[None] | None = None
         self.on_change: Callable[[], None] | None = None
         self.show: Callable[[str], None] | None = None
+        self._token_known: bool | None = None  # token set? as of the last snapshot
 
     # ---------- page contract ----------
 
@@ -487,6 +583,7 @@ class FaqSyncService:
             has_token = bool(self._token_set())
         except Exception:
             has_token = False
+        self._token_known = has_token
         view["token_set"] = has_token
         view["disabled"] = "" if has_token else NO_TOKEN
         return view
@@ -495,6 +592,9 @@ class FaqSyncService:
         """Start a sync in the background (loop thread): "" if started, else why not."""
         if self.running:
             return "a FAQ sync is already running"
+        if self._token_known is False:  # never a blocking Keychain read on the loop
+            self._changed()  # re-checks the token for the page (a key may have been added)
+            return NO_TOKEN
         self.running = True
         self.task = asyncio.create_task(self._sync())
         self._changed()
@@ -519,15 +619,19 @@ class FaqSyncService:
 
     async def _sync(self) -> None:
         ok, line = False, ""
+        cancel = SyncCancel()
         try:
-            future = run_in_daemon_thread(self.run_sync)
+            future = run_in_daemon_thread(self.run_sync, cancel)
             ok, line = True, await asyncio.wait_for(future, self.deadline_s + 30.0)
         except asyncio.TimeoutError:
-            line = "the Notion sync took too long; kept the existing FAQ"
+            line = ("the Notion sync took too long; kept the existing FAQ" if cancel.cancel()
+                    else "the Notion sync took too long while writing faq.json; it may hold "
+                         "the new FAQ")
         except (NotionError, SyncError) as exc:
             line = str(exc)
         except asyncio.CancelledError:
-            line = "FAQ sync stopped; kept the existing FAQ"
+            line = (STOPPED if cancel.cancel()
+                    else "FAQ sync stopped while writing faq.json; it may hold the new FAQ")
             raise
         except Exception as exc:
             line = f"FAQ sync failed ({type(exc).__name__}); kept the existing FAQ"
@@ -544,29 +648,36 @@ class FaqSyncService:
                     self.show(f"FAQ sync: {line}" if ok else f"FAQ sync failed: {line}")
             self._changed()
 
-    def run_sync(self) -> str:
+    def run_sync(self, cancel: SyncCancel | None = None) -> str:
         """The whole sync (blocking, worker thread): fetch, build, write. The result line, or
-        NotionError / SyncError with a safe message (never the token or row content)."""
+        NotionError / SyncError with a safe message (never the token or row content). Once
+        `cancel` is cancelled, faq.json is not written."""
         if not self._thread_lock.acquire(blocking=False):
             raise SyncError("an earlier FAQ sync is still finishing; try again shortly")
+        raw = ""
         try:
             target = self._target()
             if not target.data_source or target.faq_path is None:
                 raise SyncError(NO_NOTION_FAQ)
-            token = self._token()
+            raw = str(self._token() or "")
+            token = raw.strip()
             if not token:
                 raise SyncError(NO_TOKEN)
+            if not _TOKEN_RE.match(token):
+                raise SyncError(BAD_TOKEN)
             try:
-                return self._fetch_and_write(target, token)
+                return self._fetch_and_write(target, token, cancel or SyncCancel())
             except (NotionError, SyncError) as exc:
-                raise type(exc)(_scrub(str(exc), token)) from None
+                raise type(exc)(_scrub(str(exc), raw)) from None
             except Exception as exc:
                 raise SyncError(f"FAQ sync failed ({type(exc).__name__}); kept the existing "
                                 "FAQ") from None
         finally:
             self._thread_lock.release()
 
-    def _fetch_and_write(self, target: SyncTarget, token: str) -> str:
+    def _fetch_and_write(self, target: SyncTarget, token: str, cancel: SyncCancel) -> str:
+        if cancel.cancelled:
+            raise SyncError(STOPPED)
         session = self._session_factory()
         try:
             client = NotionClient(token, session, sleep=self._sleep,
@@ -576,6 +687,8 @@ class FaqSyncService:
             with contextlib.suppress(Exception):
                 session.close()
         assert target.faq_path is not None
+        if not cancel.begin_write():  # the loop gave up: never write after "kept"
+            raise SyncError(STOPPED)
         return build_and_write(rows, target.faq_path, self._now())
 
 

@@ -306,8 +306,8 @@ def test_long_rich_text_is_fetched_in_full() -> None:
     page = _page(1)
     page["properties"]["Current answer"]["rich_text"] = _rt("x") * notion_faq.MAX_TEXT_ITEMS
     full = [{"object": "property_item", "type": "rich_text",
-             "rich_text": {"plain_text": f"part{i} "}} for i in range(30)]
-    session = FakeNotion([page], script={("GET", "/pages/page-1/properties/ca:1"): [
+             "rich_text": {"type": "text", "plain_text": f"part{i} "}} for i in range(30)]
+    session = FakeNotion([page], script={("GET", "/pages/page-1/properties/ca%3A1"): [
         FakeResponse(200, {"results": full[:20], "has_more": True, "next_cursor": "c2"}),
         FakeResponse(200, {"results": full[20:], "has_more": False, "next_cursor": None}),
     ]})
@@ -465,8 +465,14 @@ def test_missing_token_disables_and_refuses_without_requests(tmp_path) -> None:
     service = _service(tmp_path, session, token="")
     view = service.snapshot()
     assert view["available"] and view["token_set"] is False and view["disabled"] == NO_TOKEN
-    asyncio.run(_run(service))
-    assert not service.last_ok and service.last == NO_TOKEN
+
+    async def main() -> None:
+        assert service.sync() == NO_TOKEN  # refused on the loop, no task started
+        assert service.task is None and service.running is False
+
+    asyncio.run(main())
+    with pytest.raises(notion_faq.SyncError, match="add a Notion token"):
+        service.run_sync()  # the worker re-checks too
     assert session.calls == []
     assert not _faq_path(service).exists()
 

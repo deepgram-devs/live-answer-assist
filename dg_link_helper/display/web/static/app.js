@@ -767,7 +767,7 @@
     const faq = (message.faq && typeof message.faq === "object") ? message.faq : {};
     if (faq.available || faq.version || faq.faq_error || faq.error) {
       const faqBox = knowledgeSection("Internal FAQ" + (faq.package ? " (" + clean(faq.package) + ")" : ""));
-      if (faq.error) faqBox.append(el("p", "home-error", faq.error));
+      if (faq.error) faqBox.append(el("p", "home-error", defangText(faq.error)));
       if (faq.version) {
         faqBox.append(el("p", "hint", "Version " + clean(faq.version) + " · " + Number(faq.row_count) +
           " rows · synced " + clean(faq.synced_at) + " (" + clean(faq.age) + ")"));

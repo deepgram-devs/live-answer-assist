@@ -348,14 +348,14 @@ def test_close_mid_sync_returns_fast_and_keeps_the_last_good_file(tmp_path) -> N
 
     asyncio.run(main())
     assert path.read_text() == before
-    # The abandoned worker thread may still finish after close (the loop is gone): whatever it
-    # does, faq.json stays a complete, loadable file and no temp file is left behind.
+    # The abandoned worker thread may still finish after close (the loop is gone): its cancel
+    # flag (T66b) keeps it from writing, so faq.json stays the old file, with no temp file.
     stuck.release.set()
     deadline = time.monotonic() + 5
     while service._thread_lock.locked() and time.monotonic() < deadline:
         time.sleep(0.01)
     assert not service._thread_lock.locked()
-    assert notion_faq.read_faq(path).ok
+    assert notion_faq.read_faq(path).ok and path.read_text() == before
     assert sorted(p.name for p in path.parent.iterdir()) == ["faq.json"]
 
 
