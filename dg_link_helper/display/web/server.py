@@ -231,6 +231,9 @@ class EventServer:
         self._opened: dict[str, float] = {}  # url -> when it was last opened
         self._open_tasks: set[asyncio.Task[None]] = set()
         self._key_tasks: set[asyncio.Task[None]] = set()  # Keychain work off the receive loop
+        # One lock per key name: a Save then Clear of the same key finish in that order.
+        self._key_locks: dict[str, asyncio.Lock] = {}
+        self._key_lock_users: dict[str, int] = {}
         self.token = secrets.token_urlsafe(24)
         self._server: Server | None = None
         self._port = 0
@@ -591,6 +594,26 @@ class EventServer:
         The value is passed straight through, never stored here; errors never include it (the
         backend's messages name the problem only; `_safe_error` double-checks).
         """
+        assert self._keys is not None
+        # Locked per key name (FIFO): changes to the same key run in the order they arrived.
+        lock_name = name if isinstance(name, str) else ""
+        lock = self._key_locks.setdefault(lock_name, asyncio.Lock())
+        self._key_lock_users[lock_name] = self._key_lock_users.get(lock_name, 0) + 1
+        try:
+            async with lock:
+                await self._change_key_locked(kind, name, value, queue)
+        finally:
+            users = self._key_lock_users[lock_name] - 1
+            if users:
+                self._key_lock_users[lock_name] = users
+            else:  # nobody waiting: drop it (names come from the page, keep this bounded)
+                del self._key_lock_users[lock_name]
+                del self._key_locks[lock_name]
+
+    async def _change_key_locked(
+        self, kind: str, name: Any, value: Any, queue: asyncio.Queue[str] | None
+    ) -> None:
+        """`_change_key` while holding that key name's lock."""
         assert self._keys is not None
         try:
             if kind == "key_set":

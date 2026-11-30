@@ -47,12 +47,17 @@ class CallController:
         start_call: Callable[[], Awaitable[None]],
         *,
         info: Callable[[], dict[str, Any]] | None = None,
+        apply_info: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         describe_error: Callable[[BaseException], str] = _plain_error,
         on_change: Callable[[], None] | None = None,
         on_end: Callable[[str], None] | None = None,
     ) -> None:
         self._start_call = start_call
         self._info_fn = info
+        # Called on the loop thread with what `info` returned (in its worker thread); returns
+        # the dict to keep. Lets the caller update its own state without sharing it across
+        # threads.
+        self._apply_info = apply_info
         self._describe_error = describe_error
         # Called (on the loop thread) after every state or info change, e.g. to push the new
         # snapshot to the page. Set later by cli.py once the server exists.
@@ -195,7 +200,8 @@ class CallController:
         assert self._info_fn is not None
         while True:
             try:
-                self.info = await asyncio.to_thread(self._info_fn)
+                info = await asyncio.to_thread(self._info_fn)
+                self.info = self._apply_info(info) if self._apply_info is not None else info
             except Exception as exc:
                 log.warning("start screen status unavailable (%s)", type(exc).__name__)
                 self.info = {"error": "status unavailable"}

@@ -318,6 +318,7 @@
     infoRow(list, "Audio", info.audio);
     infoRow(list, "Model", info.model);
     infoRow(list, "Strictness", info.strictness);
+    infoRow(list, "Brief", info.brief);
     if (typeof info.debug === "boolean") infoRow(list, "Debug panel", info.debug ? "on" : "off");
     if (typeof info.session_log === "boolean") {
       infoRow(list, "Session log", info.session_log ? "on" : "off");

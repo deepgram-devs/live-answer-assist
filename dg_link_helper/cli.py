@@ -88,6 +88,7 @@ from dg_link_helper.engine.faq import FaqHintRetriever, faq_chunks, faq_hints  #
 from dg_link_helper.engine.guards import check_card  # noqa: E402
 from dg_link_helper.engine.llm import AnthropicLlm, LlmClient  # noqa: E402
 from dg_link_helper.engine.notes import (  # noqa: E402
+    DEFAULT_MAX_FILES as NOTES_MAX_FILES,
     LoadedNotes,
     NoteCappedRetriever,
     is_faq_chunk,
@@ -177,6 +178,8 @@ EMBEDDINGS_DIR = Path(".cache") / "embeddings"
 # `semantic` extra installed it is one status line and keyword search, never an error.
 DEFAULT_SEMANTIC = True
 SEMANTIC_INSTALL_HINT = "pip install -e '.[semantic]'"
+# engine.semantic's error text when the fastembed import fails at model load.
+FASTEMBED_MISSING_ERROR = "fastembed is not installed"
 # Quote-backed answers (T50): a fact card needs a QUOTE copied from the retrieved docs, checked
 # in code. --quote-check/--no-quote-check and the profile setting `quote_check` win. Experimental
 # and off: the T50 scorecard gate failed (fewer correct answers on held-out + outside).
@@ -1321,15 +1324,55 @@ def _stamp(path: Path | str | None) -> tuple[int, int] | None:
     return stat.st_mtime_ns, stat.st_size
 
 
+def _notes_stamp(
+    notes_dir: Path | str | None, max_files: int = NOTES_MAX_FILES
+) -> tuple[int, int, int, str] | None:
+    """(count, max mtime_ns, total size, hash of the relative paths) of the `.md` notes the
+    loader would read (same walk and order as `load_notes`: no hidden files/folders or
+    symlinks, at most `max_files`), so editing, adding, removing or renaming a note changes
+    it. A folder's own stamp doesn't change when a note is edited in place. None if the
+    folder can't be read."""
+    if notes_dir is None:
+        return None
+    root = Path(notes_dir)
+    if not root.is_dir():
+        return None
+    count = newest = total = 0
+    names = hashlib.sha256()
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        for name in sorted(filenames):
+            if name.startswith(".") or not name.lower().endswith(".md"):
+                continue
+            path = Path(dirpath) / name
+            try:
+                stat = os.lstat(path)
+            except OSError:
+                continue
+            if not os.path.isfile(path) or os.path.islink(path):
+                continue
+            count += 1
+            newest = max(newest, stat.st_mtime_ns)
+            total += stat.st_size
+            names.update(path.relative_to(root).as_posix().encode("utf-8", "replace") + b"\0")
+            if count >= max_files:
+                return count, newest, total, names.hexdigest()
+    return count, newest, total, names.hexdigest()
+
+
 def knowledge_key(args: argparse.Namespace) -> tuple[Any, ...]:
-    """What the loaded knowledge depends on: the sources file, docs cache folder, notes,
-    package (version + FAQ file) and extra sources, semantic search on/off and the fetch
-    deadline. Same key at the next Start = the knowledge is reused as is."""
+    """What the loaded knowledge depends on: the sources file (path + mtime/size), the docs
+    cache folder's path, the notes (the files inside: count, newest mtime, total size,
+    names), the package (name, version, FAQ file path + mtime/size), the extra sources'
+    paths, semantic search on/off and the fetch deadline. Same key at the next Start = the
+    knowledge is reused as is. Docs pages changed in the cache folder are not part of it: the
+    background docs refresh swaps those into the kept index."""
     package = getattr(args, "knowledge_package", None)
     faq_path = getattr(args, "faq_path", None)
     return (
         str(args.sources), _stamp(args.sources), str(args.cache_dir),
-        str(args.notes_dir) if args.notes_dir is not None else None, _stamp(args.notes_dir),
+        str(args.notes_dir) if args.notes_dir is not None else None,
+        _notes_stamp(args.notes_dir),
         package.name if package is not None else "",
         package.version if package is not None else "",
         str(faq_path) if faq_path is not None else None, _stamp(faq_path),
@@ -1359,6 +1402,9 @@ class Knowledge:
     faq_hints: dict[str, Any]
     faq_version: str
     semantic: SemanticSearch | None
+    # fastembed can't be imported: semantic search stays off for this knowledge (not built
+    # again, and its status line not printed again, at every Start).
+    semantic_missing: bool = False
     warm: str = ""  # warm_key of the last successful warm-up
     warm_at: float = 0.0  # time.monotonic() of it
 
@@ -1409,11 +1455,35 @@ class KnowledgeCache:
             kept.semantic.close()
 
 
-def semantic_needs_rebuild(semantic: SemanticSearch | None) -> bool:
+def fastembed_missing(args: argparse.Namespace, semantic: SemanticSearch | None) -> bool:
+    """True if semantic search is on but fastembed isn't installed (`make_semantic` found no
+    module) or its import failed at model load. Rebuilding can't help until the app restarts."""
+    if not getattr(args, "semantic", False):
+        return False
+    if semantic is None:
+        return importlib.util.find_spec("fastembed") is None
+    return semantic.error.startswith(FASTEMBED_MISSING_ERROR)
+
+
+def semantic_needs_rebuild(knowledge: Knowledge) -> bool:
     """On a reused Knowledge: make a new semantic search when there is none (e.g. the first
-    call failed before creating it) or the kept one failed (its error turned it off for good).
-    With semantic search off, `make_semantic` just returns None again."""
-    return semantic is None or bool(semantic.error)
+    call failed before creating it) or the kept one failed (its error turned it off for good),
+    unless fastembed is missing (that won't change while the app runs). With semantic search
+    off, `make_semantic` just returns None again."""
+    if knowledge.semantic_missing:
+        return False
+    return knowledge.semantic is None or bool(knowledge.semantic.error)
+
+
+def note_semantic_missing(knowledge: Knowledge, args: argparse.Namespace) -> None:
+    """After a call: mark fastembed as missing on the kept knowledge (and drop an errored
+    semantic search), so the next Start neither rebuilds it nor repeats its status line."""
+    if knowledge.semantic_missing or not fastembed_missing(args, knowledge.semantic):
+        return
+    if knowledge.semantic is not None:
+        knowledge.semantic.close()
+        knowledge.semantic = None
+    knowledge.semantic_missing = True
 
 
 def approved_sources(args: argparse.Namespace) -> list[Source]:
@@ -1628,10 +1698,12 @@ async def _run(
             )
         redirects = make_redirect_log(args, display.status)
         args.answer_cache_store = make_answer_cache(args, display.status, allowlist)
-        if not reused or semantic_needs_rebuild(loaded.semantic):
+        if not reused or semantic_needs_rebuild(loaded):
             if loaded.semantic is not None:
                 loaded.semantic.close()  # errored: its embedder is unusable
             loaded.semantic = make_semantic(args, display.status)
+            if loaded.semantic is None and fastembed_missing(args, None):
+                loaded.semantic_missing = True  # one status line, not one per Start
         semantic = loaded.semantic
         if semantic is not None:  # model load + embedding run alongside the warm-up
             semantic_task = asyncio.create_task(
@@ -1712,6 +1784,8 @@ async def _run(
             semantic.close()  # a running chunk embedding stops at its next batch
         for task in [semantic_task, *pending_swaps]:
             await stop_task(task)
+        if knowledge is not None and loaded is not None and knowledge.current is loaded:
+            note_semantic_missing(loaded, args)  # fastembed import failed during this call
     display.status(_finished_status(args), state="stopped")
 
 
@@ -1744,6 +1818,20 @@ def model_label(args: argparse.Namespace) -> str:
         if (preset.writer_model, preset.critic_model) == (args.writer_model, args.critic_model):
             return f"{preset.label} ({args.writer_model})"
     return f"writer {args.writer_model} · critic {args.critic_model}"
+
+
+# Key of `UiCalls.info`'s Home view data (overrides, defaults), taken out on the loop thread.
+SETTINGS_VIEW_KEY = "_settings_view"
+
+
+def brief_label(args: argparse.Namespace) -> str:
+    """The start screen's brief line ('' without a brief). A `--brief` file is read again at
+    every Start; `--brief-text` can only be the text given at launch."""
+    if getattr(args, "brief", None) is not None:
+        return f"{Path(args.brief).name}, read again at each Start"
+    if getattr(args, "brief_text", None) is not None:
+        return "brief from launch (--brief-text), same for every call"
+    return ""
 
 
 def strictness_label(min_score: int) -> str:
@@ -1786,14 +1874,20 @@ class UiCalls:
         self.keys: dict[str, str] = {}  # the last call's keys, only to redact errors
         self.first_end: asyncio.Future[str] | None = None  # --autostart: the first call ended
         self.controller = CallController(self.start_call, info=self.info,
+                                         apply_info=self.apply_info,
                                          describe_error=self.describe_error,
                                          on_end=self._on_end)
 
     # ---------- per Start ----------
 
-    def resolve(self) -> tuple[argparse.Namespace, dict[str, str]]:
-        """The call's args from the launch flags + the settings file as saved now (blocking
-        file reads: run in a thread). Also updates the Home view's overrides and defaults."""
+    def resolve(
+        self, *, brief: bool = True
+    ) -> tuple[argparse.Namespace, dict[str, str], dict[str, Any]]:
+        """(the call's args, overrides, setting defaults) from the launch flags + the settings
+        file as saved now (blocking file reads: run in a thread). With `brief`, a `--brief`
+        file is read again (BriefError if it can't be used now); `--brief-text` is the launch
+        text. Assigns nothing shared: the caller applies the overrides and defaults to the
+        Home view on the loop thread (`apply_settings_view`)."""
         args = copy.deepcopy(self.base)
         user = self.store.load()
         overridden = settings_overrides(args, self.environ)
@@ -1802,17 +1896,25 @@ class UiCalls:
         apply_package(args, package, self.environ, user)
         if args.notes_dir is not None and not Path(args.notes_dir).is_dir():
             raise SettingError(f"notes directory not found: {args.notes_dir}")
+        if brief and getattr(args, "brief", None) is not None:
+            args.brief_notes, args.brief_edits = load_brief_counted(args)
+        return args, overridden, dict(setting_defaults(package.profile))
+
+    def apply_settings_view(
+        self, overridden: Mapping[str, str], defaults: Mapping[str, Any]
+    ) -> None:
+        """Update the Home view's overrides and defaults (on the loop thread only)."""
         if self.settings is not None:
-            self.settings.overridden = overridden
-            self.settings.defaults = setting_defaults(package.profile)
-        return args, overridden
+            self.settings.overridden = dict(overridden)
+            self.settings.defaults = dict(defaults)
 
     async def start_call(self) -> None:
         """One call (the controller runs it as a task; Stop cancels it)."""
         display = self.display
         assert display is not None, "set UiCalls.display before starting a call"
         display.new_call()
-        args, _ = await asyncio.to_thread(self.resolve)
+        args, overridden, defaults = await asyncio.to_thread(self.resolve)
+        self.apply_settings_view(overridden, defaults)
         if self.settings is not None:
             self.settings.current = current_settings(args)
         self.keys = {}
@@ -1849,9 +1951,10 @@ class UiCalls:
 
     def info(self) -> dict[str, Any]:
         """The start screen's status (blocking: the controller runs it in a thread). Key
-        presence only, never a value."""
+        presence only, never a value. Shares nothing with the loop thread: the Home view's
+        overrides and defaults come back under SETTINGS_VIEW_KEY for `apply_info`."""
         try:
-            args, overridden = self.resolve()
+            args, overridden, defaults = self.resolve(brief=False)
         except Exception as exc:
             return {"error": self.shown_message(exc)}
         package = args.knowledge_package
@@ -1878,8 +1981,19 @@ class UiCalls:
             "strictness": strictness_label(args.min_score),
             "debug": bool(args.debug),
             "session_log": bool(getattr(args, "session_log", False)),
+            "brief": brief_label(self.base),
             "overridden": overridden,
+            SETTINGS_VIEW_KEY: {"overridden": overridden, "defaults": defaults},
         }
+
+    def apply_info(self, info: dict[str, Any]) -> dict[str, Any]:
+        """On the loop thread, with `info`'s result: update the Home view's overrides and
+        defaults, and return the start screen's status without them."""
+        info = dict(info)
+        view = info.pop(SETTINGS_VIEW_KEY, None)
+        if isinstance(view, dict):
+            self.apply_settings_view(view["overridden"], view["defaults"])
+        return info
 
     async def close(self) -> None:
         """The app is closing: stop a running call, then drop the kept knowledge."""
@@ -1918,8 +2032,11 @@ async def run_app(
             display.status("ready — press Start when the call begins")
         await asyncio.Future()  # until the page/window is closed or Ctrl-C
     finally:
-        await calls.close()
-        await server.close()
+        # Nested, so a second cancel arriving while the call stops still closes the server.
+        try:
+            await calls.close()
+        finally:
+            await server.close()
 
 
 def check_ui(ui: str) -> str | None:

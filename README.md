@@ -492,13 +492,23 @@ stops everything and quits.
   value replaced by `***`.
 - **Expensive startup is not repeated.** The approved sources, docs index (with FAQ, notes and
   extra sources) and semantic search are kept between calls and reused while nothing they
-  depend on changed (package and version, FAQ file, sources file, notes folder, docs cache
-  folder, semantic on/off, fetch deadline); choosing another package reloads them. A docs
-  refresh that finished during a call is kept too. The prompt-cache warm-up is skipped while
+  depend on changed. They are loaded again at the next Start when any of these changed: the
+  package (name or version), the FAQ file (path, modified time or size), `sources.csv` (path,
+  modified time or size), the notes (any `.md` note edited, added, removed or renamed), the
+  docs cache folder's *location* (`--cache-dir`), the extra sources list, semantic on/off or
+  the fetch deadline. Pages changed inside the docs cache folder don't trigger a reload; the
+  background docs refresh picks them up, and a refresh that finished during a call is kept for
+  the next one. If semantic search is on but `fastembed` isn't installed, it says so once and
+  stays off until the app restarts (not retried at every Start). The prompt-cache warm-up is skipped while
   the same prompt (models, prompts, teams) was warmed less than 4 minutes ago (55 with
   `--cache-ttl 1h`). Per-call state (search history, answer cache, redirect and session logs,
   capture, Deepgram) is always new. The per-card path is unchanged.
-- The pre-call brief (`--brief`) given at launch applies to every call of that run.
+- **Pre-call brief:** a `--brief FILE` is read again at every Start, so edit the file between
+  calls and call B never gets call A's customer context. The start screen shows
+  `Brief: <file>, read again at each Start`. If the file is missing or invalid at Start, that
+  call doesn't start and the start screen shows why. `--brief-text` can't change after launch:
+  the start screen shows `brief from launch`, and it applies to every call of that run (use a
+  file if calls need different briefs).
 - With `--replay`, each Start replays the file again.
 
 **`--autostart`** (scripted runs) skips the start screen: the call starts right away and the app
