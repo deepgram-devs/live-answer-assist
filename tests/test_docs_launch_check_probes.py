@@ -1,7 +1,7 @@
 """T69 probes (tester): the docs check at app launch never blocks Start or the first card, a
 check finishing during a running call leaves that call alone, closing the app during the check
-exits cleanly, and --refresh-sources skips the launch check. The terminal UI's check runs at
-every launch (no age skip) without delaying cards.
+exits cleanly, and --refresh-sources skips the launch check. The terminal UI's check (--replay:
+only when the cache is 7 days old, T69b) never delays cards.
 
 No network: fake refresh / fake STT / fake LLM, no pywebview."""
 
@@ -184,7 +184,7 @@ def test_check_started_after_knowledge_loaded_swaps_kept_not_the_running_call(
     assert sum(isinstance(c, CardEvent) for c in calls.display.cards) == 2
 
 
-def test_terminal_replay_checks_with_no_age_skip_and_card_is_not_delayed(
+def test_terminal_replay_keeps_the_7_day_rule_and_card_is_not_delayed(
         cli_replay, allow_auto_refresh, monkeypatch, capsys) -> None:
     recorded: list[float] = []
     started = asyncio.Event()
@@ -203,7 +203,8 @@ def test_terminal_replay_checks_with_no_age_skip_and_card_is_not_delayed(
     assert cli.main(cli_replay["argv"]()) == 0
     elapsed = time.monotonic() - began
     out = capsys.readouterr().out
-    assert recorded == [0.0]
+    # T69b: --replay keeps the 7-day rule (no full refetch per replay run)
+    assert recorded == [cli.STALE_AFTER_S]
     assert f"Q: {cli_replay['question']}" in out
     assert out.rstrip().endswith("replay finished")
     assert elapsed < 5.0

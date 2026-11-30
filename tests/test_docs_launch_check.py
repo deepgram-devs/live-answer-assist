@@ -21,8 +21,9 @@ from dg_link_helper import cli
 from dg_link_helper.call_control import FINISHED
 from dg_link_helper.display.web.server import EventServer, WebDisplay
 from dg_link_helper.engine import docs_index
-from dg_link_helper.engine.docs_index import MANIFEST_FILE, DocsCache, DocsIndex
-from dg_link_helper.engine.docs_refresh import check_error, refresh_docs
+from dg_link_helper.engine.docs_index import MANIFEST_FILE, Chunk, DocsCache, DocsIndex
+from dg_link_helper.engine.docs_refresh import RefreshOutcome, check_error, refresh_docs
+from dg_link_helper.engine.extra_sources import EXTRA_URL_PREFIX
 from dg_link_helper.engine.sources import load_sources
 from tests.test_cli import (  # noqa: F401  (fixtures)
     _replay_args,
@@ -164,6 +165,50 @@ def test_check_finishing_after_a_start_loaded_knowledge_reloads_it_next_start(
     assert len(loads) == 2
 
 
+EXTRA = Chunk(url=f"{EXTRA_URL_PREFIX}https://example.com/llms.txt", title="Extra",
+              text="Extra section text.")
+
+
+@pytest.mark.parametrize("changed, extras, outdated", [
+    (0, "same", False),  # T69b: no page changed, extras as loaded now: nothing to reload
+    (0, "other", True),  # the extras differ from the knowledge loaded now
+    (2, "same", True),  # pages changed
+])
+def test_launch_check_with_no_knowledge_marks_outdated_only_on_real_changes(
+        fakes, monkeypatch, allow_auto_refresh, changed, extras, outdated) -> None:
+    """The launch check started with no knowledge loaded (its extras look changed against an
+    empty index); a Start loaded the knowledge during it. Outdated only if pages changed or the
+    check's extras differ from the knowledge loaded now."""
+    state: dict[str, Any] = {"calls": [], "gate": None}
+    calls, _ = _ui_calls(fakes)
+
+    async def fake_refresh(sources, **kw):
+        state["calls"].append(kw)
+        await state["gate"].wait()
+        assert kw["current"].chunks == []  # started with no knowledge loaded
+        now = calls.knowledge.current.index.chunks
+        extra = [EXTRA] if extras == "same" else [Chunk(EXTRA.url, EXTRA.title, "Changed.")]
+        kw["swap"](DocsIndex([*(c for c in now if c.url != EXTRA.url), *extra]))
+        return RefreshOutcome(pages=3, changed=changed, failed=0, swapped=True)
+
+    monkeypatch.setattr(cli, "refresh_docs", fake_refresh)
+
+    async def main() -> None:
+        state["gate"] = asyncio.Event()
+        assert calls.check_docs_at_launch() == ""
+        await _wait_for(lambda: bool(state["calls"]))
+        await _one_call(calls)  # loads the knowledge during the check
+        kept = calls.knowledge.current
+        kept.swap_index(DocsIndex([*kept.index.chunks, EXTRA]))  # knowledge with extras
+        state["gate"].set()
+        await _wait_for(lambda: calls.knowledge.docs.running == "")
+        assert calls.knowledge.outdated is outdated
+        assert calls.knowledge.current is kept
+        await calls.close()
+
+    asyncio.run(main())
+
+
 # ---------- 2. last checked: 0 changes, failure, persistence ----------
 
 
@@ -191,13 +236,14 @@ def test_zero_changes_still_updates_last_checked_and_persists(fakes, monkeypatch
     assert manifest is not None and manifest["changed"] == 0
     assert abs(manifest["refreshed_at"] - time.time()) < 60
     line = calls.controller.info["docs"]
-    assert "no pages changed" in line and "docs from " in line
+    # no earlier manifest: when the docs last changed is unknown, so "docs from" is omitted
+    assert "no pages changed" in line and "docs from" not in line
     # a restart (new app, same cache folder) still shows the last check
     restarted, _ = _ui_calls(fakes)
     info = restarted.apply_info(restarted.info())
     assert info["docs"].startswith("last checked ") and "no pages changed" in info["docs"]
     view = restarted.docs_status()
-    assert view["checked"] and view["changed"] == 0 and view["docs_from"]
+    assert view["checked"] and view["changed"] == 0 and view["docs_from"] == ""
     assert view["check_error"] == "" and view["running"] == ""
 
 
@@ -258,7 +304,8 @@ def test_manifest_records_changed_pages_and_when_docs_last_changed(tmp_path: Pat
     assert check(V1, t1).changed == 0
     manifest = DocsCache(tmp_path).manifest()
     assert manifest["refreshed_at"] == t1 and manifest["changed"] == 0
-    assert manifest["changed_at"] == pytest.approx(seeded_at)  # content from before
+    # no earlier manifest: when the docs last changed is unknown, so "docs from" stays unset
+    assert "changed_at" not in manifest
     t2 = t1 + 100
     assert check({**V1, DIAR: "# Diarization\n\nNew text.\n"}, t2).changed == 1
     manifest = DocsCache(tmp_path).manifest()
@@ -274,6 +321,36 @@ def test_manifest_records_changed_pages_and_when_docs_last_changed(tmp_path: Pat
     check({DIAR: V1[DIAR]}, t3 + 200)  # 1 of 2 pages: under 80%
     assert DocsCache(tmp_path).manifest() == manifest
     assert lines[-1].endswith("too many pages failed, retried next start")
+
+
+def test_old_manifest_without_changed_at_leaves_docs_from_unset(tmp_path: Path) -> None:
+    """T69b: a manifest written before `changed_at` existed: a check with no changed page
+    doesn't guess the date (the UI omits "docs from"); a check with a changed page sets it."""
+    index = _seed(tmp_path)
+    cache = DocsCache(tmp_path)
+    old = cache.refreshed_at()
+    cache.write_manifest(old, {DIAR: "fetched", REDACT: "fetched"})  # old format
+    assert "changed_at" not in cache.manifest()
+
+    def check(pages: dict[str, str], at: float):
+        return asyncio.run(refresh_docs(
+            SOURCES, cache_dir=tmp_path, current=index, swap=lambda i: None,
+            status=lambda line: None, fetch=FakeFetch(pages), clock=lambda: at,
+            stale_after_s=0.0,
+        ))
+
+    t1 = old + 100
+    assert check(V1, t1).changed == 0
+    manifest = DocsCache(tmp_path).manifest()
+    assert manifest["refreshed_at"] == t1 and manifest["changed"] == 0
+    assert "changed_at" not in manifest
+    meta = cli.docs_check_meta(tmp_path)
+    assert meta["checked"] and meta["docs_from"] == ""
+    assert "docs from" not in cli.docs_line(meta)[0]
+    t2 = t1 + 100
+    assert check({**V1, DIAR: "# Diarization\n\nNew text.\n"}, t2).changed == 1
+    assert DocsCache(tmp_path).manifest()["changed_at"] == t2
+    assert cli.docs_check_meta(tmp_path)["docs_from"]
 
 
 def test_note_check_never_annotates_another_checks_manifest(tmp_path: Path) -> None:
@@ -335,7 +412,20 @@ def test_docs_check_meta_ignores_a_bad_manifest(tmp_path: Path) -> None:
 # ---------- 4. terminal UI ----------
 
 
-def test_terminal_ui_checks_the_docs_at_every_launch(fakes, monkeypatch) -> None:
+def test_terminal_ui_live_checks_the_docs_at_every_launch(fakes, monkeypatch) -> None:
+    seen: list[Any] = []
+
+    async def fake_run(args, keys, display, **kw):
+        seen.append(args.docs_check_after_s)
+
+    monkeypatch.setattr(cli, "run", fake_run)
+    assert cli.main(["--live", "--sources", str(REPO / "sources.csv")]) == 0
+    assert seen == [cli.LAUNCH_CHECK_AFTER_S] and cli.LAUNCH_CHECK_AFTER_S == 0.0
+
+
+def test_terminal_ui_replay_keeps_the_7_day_rule(fakes, monkeypatch) -> None:
+    """T69b: --replay checks only a cache older than STALE_AFTER_S (no full refetch per replay
+    run, so replay latency checks stay clean)."""
     seen: list[Any] = []
 
     async def fake_run(args, keys, display, **kw):
@@ -343,7 +433,7 @@ def test_terminal_ui_checks_the_docs_at_every_launch(fakes, monkeypatch) -> None
 
     monkeypatch.setattr(cli, "run", fake_run)
     assert cli.main(_replay_args(fakes)) == 0
-    assert seen == [cli.LAUNCH_CHECK_AFTER_S] and cli.LAUNCH_CHECK_AFTER_S == 0.0
+    assert seen == [cli.STALE_AFTER_S] and cli.STALE_AFTER_S == 7 * 24 * 3600
 
 
 # ---------- 5. no Settings button on the start screen ----------

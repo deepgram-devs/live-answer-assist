@@ -170,7 +170,7 @@ async def refresh_docs(
             sources, cache, current=current, swap=swap, status=status, since=since,
             deadline_s=deadline_s, load=load, fetch=fetch, clock=clock,
             cache_version=cache_version, concurrency=concurrency, docs_hosts=docs_hosts,
-            cache_dir=cache_dir, load_extra=load_extra, previous_at=refreshed_at,
+            cache_dir=cache_dir, load_extra=load_extra,
         )
     except Exception as exc:  # never crash the call: keep the old index
         log.warning("docs refresh failed: %s", type(exc).__name__)
@@ -178,18 +178,17 @@ async def refresh_docs(
         return None
 
 
-async def _note_check(
-    cache: DocsCache, changed: int, previous: dict[str, Any], previous_at: float | None
-) -> None:
+async def _note_check(cache: DocsCache, changed: int, previous: dict[str, Any]) -> None:
     """Record the check's result in the manifest the loader just wrote: changed pages and when
-    the docs content last changed (now if a page changed, else carried over). Never raises."""
+    the docs content last changed (now if a page changed, else carried over from the previous
+    manifest; left unset if that has none, e.g. an older manifest or none at all, so the UI
+    omits "docs from" rather than show an approximate date). Never raises."""
     try:
         entry = await run_in_daemon_thread(cache.manifest)
         if entry is None or entry.get("refreshed_at") == previous.get("refreshed_at"):
             return  # the loader wrote no new manifest
         checked_at = entry.get("refreshed_at")
-        last = previous.get("changed_at", previous.get("refreshed_at", previous_at))
-        changed_at = checked_at if changed else last
+        changed_at = checked_at if changed else previous.get("changed_at")
         await run_in_daemon_thread(cache.note_check, checked_at, changed,
                                    float(changed_at) if changed_at is not None else None)
     except Exception as exc:
@@ -227,7 +226,6 @@ async def _refresh(
     docs_hosts: Sequence[str],
     cache_dir: Path,
     load_extra: Callable[[], Awaitable[LoadedExtras]] | None = None,
-    previous_at: float | None = None,
 ) -> RefreshOutcome:
     urls = list(dict.fromkeys(s.url for s in sources if is_docs_url(s.url, docs_hosts)))
     before = await run_in_daemon_thread(_page_hashes, cache, urls)
@@ -269,7 +267,7 @@ async def _refresh(
                     f"kept {len(old_extra)} sections")
     complete = refresh_complete(loaded.statuses, loaded.timed_out)
     if complete:
-        await _note_check(cache, changed, previous, previous_at)
+        await _note_check(cache, changed, previous)
     retry = "" if timed_out or complete else f"; {RETRY_NOTE}"
     status(f"{REFRESHED}: {len(fetched)} pages ({summary}, {_counts(failed, timed_out)})"
            f"{retry}")

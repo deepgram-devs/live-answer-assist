@@ -83,6 +83,7 @@ from dg_link_helper.engine.docs_refresh import (  # noqa: E402
     REFRESH_DEADLINE_S,
     REFRESH_FAILED,
     STALE_AFTER_S,
+    RefreshOutcome,
     check_error,
     refresh_docs,
 )
@@ -225,7 +226,8 @@ BRIEF_MAX_BYTES = 2048
 # unless the last full check is younger than this (rapid restarts don't refetch every page).
 START_CHECK_AFTER_S = 3600.0
 # Every launch checks the docs for changed pages in the background, whatever the cache age
-# (window / browser page: `UiCalls.check_docs_at_launch`; terminal UI: the one call's check).
+# (window / browser page: `UiCalls.check_docs_at_launch`; terminal UI with --live: the one
+# call's check; terminal --replay keeps STALE_AFTER_S).
 LAUNCH_CHECK_AFTER_S = 0.0
 
 log = logging.getLogger("dg_link_helper.cli")
@@ -1242,8 +1244,8 @@ def start_docs_refresh(
     Skipped with --refresh-sources (already refreshed at startup) or --no-auto-refresh. Nothing
     waits on it, so its fetch deadline is REFRESH_DEADLINE_S (or --fetch-deadline if longer).
     The cache counts as stale after `args.docs_check_after_s` (window / browser page:
-    START_CHECK_AFTER_S at every Start; terminal UI: LAUNCH_CHECK_AFTER_S, i.e. every launch),
-    else STALE_AFTER_S.
+    START_CHECK_AFTER_S at every Start; terminal UI: LAUNCH_CHECK_AFTER_S, i.e. every launch,
+    with --live; STALE_AFTER_S with --replay), else STALE_AFTER_S.
     """
     if args.refresh_sources or not getattr(args, "auto_refresh", True):
         return None
@@ -1314,6 +1316,11 @@ def _chunk_counts(index: DocsIndex) -> str:
     if internal:
         parts.append(f"{internal} FAQ/notes")
     return " + ".join(parts) + " chunks"
+
+
+def _extra_chunks(index: DocsIndex) -> list[Chunk]:
+    """The extra-source chunks of `index`, in order."""
+    return [chunk for chunk in index.chunks if is_extra_chunk(chunk)]
 
 
 async def prepare_semantic(
@@ -2307,16 +2314,31 @@ class UiCalls:
         and with --refresh-sources (the first Start refetches every page anyway)."""
         return self.refresh_docs("launch")
 
-    def _swap_docs(self, kept: Knowledge | None) -> Callable[[DocsIndex], None]:
+    def _swap_docs(
+        self, kept: Knowledge | None, unswapped: list[DocsIndex]
+    ) -> Callable[[DocsIndex], None]:
         """The check's `swap`: into `kept` (the knowledge loaded when the check started) if it
-        is still the current one; else the next Start loads the knowledge again."""
+        is still the current one; else the index goes to `unswapped` and `_mark_outdated`
+        decides, once the check is done, whether the next Start loads the knowledge again."""
         def swap(index: DocsIndex) -> None:
             if kept is not None and self.knowledge.current is kept:
                 kept.swap_index(index)
             else:
-                self.knowledge.outdated = True
+                unswapped.append(index)
 
         return swap
+
+    def _mark_outdated(self, index: DocsIndex, outcome: RefreshOutcome | None) -> None:
+        """A check that couldn't swap its index into the knowledge: mark it outdated only if
+        docs pages changed (unknown counts as changed) or its extra sources differ from the
+        knowledge loaded now. A check started with no knowledge loaded sees every extra section
+        as changed; with 0 changed pages and the same extras, nothing is outdated. With no
+        knowledge loaded now, marking is harmless (the next Start loads anyway) and covers a
+        load still running."""
+        now = self.knowledge.current
+        pages_changed = outcome is None or outcome.changed > 0
+        if pages_changed or now is None or _extra_chunks(index) != _extra_chunks(now.index):
+            self.knowledge.outdated = True
 
     async def _refresh_docs(self, kind: str = "manual") -> None:
         display = self.display
@@ -2331,7 +2353,8 @@ class UiCalls:
             sources = await asyncio.to_thread(approved_sources, args)
             kept = self.knowledge.current
             current = kept.index if kept is not None else DocsIndex([])
-            swap = self._swap_docs(kept)
+            unswapped: list[DocsIndex] = []
+            swap = self._swap_docs(kept, unswapped)
             deadline = max(args.fetch_deadline, REFRESH_DEADLINE_S)
             outcome = await refresh_docs(
                 sources, cache_dir=args.cache_dir, current=current, swap=swap, status=status,
@@ -2339,6 +2362,8 @@ class UiCalls:
                 load_extra=extra_sources_loader(args, sources, refresh=True,
                                                 deadline_s=deadline),
             )
+            if unswapped:
+                self._mark_outdated(unswapped[-1], outcome)
             if outcome is None and docs.at < started:  # nothing cached yet: no line
                 status("docs not cached yet: they are fetched at the next Start")
         except asyncio.CancelledError:
@@ -2492,9 +2517,11 @@ def run_terminal(args: argparse.Namespace, keystore: KeyStore) -> int:
         print(f"{PROG}: error: {exc}", file=sys.stderr)
         return EXIT_USAGE
     display = TerminalDisplay()
-    # The one call checks the docs for changed pages in the background once it is listening,
-    # at every launch (not only when the cache is 7 days old).
-    args.docs_check_after_s = LAUNCH_CHECK_AFTER_S
+    # --live: the one call checks the docs for changed pages in the background once it is
+    # listening, at every launch. --replay keeps the 7-day rule (no full refetch per replay
+    # run, so replay latency checks stay clean).
+    args.docs_check_after_s = (STALE_AFTER_S if args.replay is not None
+                               else LAUNCH_CHECK_AFTER_S)
     try:
         asyncio.run(run(args, keys, display))
     except KeyboardInterrupt:

@@ -490,7 +490,8 @@ the changed pages. The start screen's **Docs** line shows:
 - `checking for changed pages…` while the check runs;
 - `last checked 2026-11-30 09:12 · no pages changed · docs from 2026-11-23` once a check has
   finished: when it finished (also with no changed pages), how many docs pages it found changed,
-  and the date the docs content last changed;
+  and the date the docs content last changed (left out until a check finds a changed page, if
+  the cache was made by an older version that didn't record it);
 - `docs cache from <date>, not checked yet` before the first finished check, or
   `docs not cached yet: fetched at Start`;
 - under it, `last docs check failed: <reason>` if the last check failed or was incomplete (no
@@ -502,8 +503,10 @@ The last check's time, changed-page count and "docs from" date are kept in the d
 Start still runs too, but is skipped when the last finished check is under an hour old, so a
 check that just ran at launch counts. Off with `--no-auto-refresh` or `auto_refresh = false`;
 with `--refresh-sources` the first Start refetches every page instead. The terminal UI
-(`--ui terminal`) checks at every launch too, in the background once it is listening (see
-[First run](#first-run) below).
+(`--ui terminal`) with `--live` checks at every launch too, in the background once it is
+listening (see [First run](#first-run) below). `--replay` runs keep the 7-day rule: they check
+only when the docs cache is older than 7 days, so repeated replays (latency checks) don't refetch
+every page each time.
 
 Press **Start** to begin a call: capture, Deepgram, the engine and (if on) a new session log file
 start. **Stop** (in the header) ends the call cleanly: capture, the Deepgram connection, the
@@ -1166,7 +1169,8 @@ cache was older than 7 days since its last complete refresh, recorded in `manife
 cache folder), the app starts on the cached pages right away and refetches them in the
 background (`docs cache is N days old — refreshing in background…`, or `checking the docs for
 changed pages in background…` when it is less than a day old). In the terminal UI this runs
-once it is listening; in the window / browser page at launch, before any Start (see
+once it is listening (with `--live`; a `--replay` run refreshes only a cache older than 7
+days); in the window / browser page at launch, before any Start (see
 [Docs check at launch](#docs-check-at-launch)). The new search index is swapped in only when it is
 fully built (`docs refreshed: X pages (Y changed, Z failed)`); a card already being written keeps
 the index it started with, the first card never waits for it, and internal notes and FAQ rows
