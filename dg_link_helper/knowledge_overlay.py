@@ -298,29 +298,62 @@ def _decode_unreserved(path: str) -> str:
     return _PCT_RE.sub(decode, path)
 
 
+def _remove_dot_segments(path: str) -> str:
+    """`path` with `.` and `..` segments resolved (RFC 3986 section 5.2.4)."""
+    out: list[str] = []
+    segments = path.split("/")
+    for i, segment in enumerate(segments):
+        last = i == len(segments) - 1
+        if segment == ".":
+            if last:
+                out.append("")
+        elif segment == "..":
+            if len(out) > 1:
+                out.pop()
+            if last:
+                out.append("")
+        else:
+            out.append(segment)
+    resolved = "/".join(out)
+    return resolved if not path.startswith("/") or resolved.startswith("/") else "/" + resolved
+
+
 def page_key(url: Any) -> str:
     """A key for "is this the same page?", for matching only (never stored or fetched).
 
     Leans to matching more: the scheme, user info, a default port (:80/:443), the query and
     fragment are ignored; the host is lowercased without a trailing dot or leading `www.`;
-    in the path, `%XX` of unreserved characters is decoded, repeated `/` collapsed, the
-    trailing `/` dropped and case folded; on developers.deepgram.com a trailing `.md` (the
-    Markdown copy of a docs page) is dropped. A URL that can't be parsed (or has no host) is
-    its stripped text.
+    in the path, `%XX` of unreserved characters is decoded, repeated `/` collapsed, `.` and
+    `..` segments resolved, the trailing `/` dropped and case folded; on
+    developers.deepgram.com a trailing `.md` (the Markdown copy of a docs page) is dropped.
+    Text without a scheme (`deepgram.com/pricing`) is read as `//` + text. A URL that can't be
+    parsed (or has no host) is its stripped text.
     """
-    text = url.strip() if isinstance(url, str) else repr(url)
+    if not isinstance(url, str):
+        return repr(url)
+    text = url.strip()
+    if "://" not in text and not text.startswith("//"):
+        key = _page_key_of("//" + text)
+        return key if key is not None else text
+    key = _page_key_of(text)
+    return key if key is not None else text
+
+
+def _page_key_of(text: str) -> str | None:
+    """`page_key` of stripped `text`, or None when it can't be parsed or has no host."""
     try:
         parts = urlsplit(text)
         port = parts.port
         host = (parts.hostname or "").rstrip(".")
     except ValueError:
-        return text
+        return None
     if not host:
-        return text
+        return None
     host = host.removeprefix("www.")
     if port not in _DEFAULT_PORTS:
         host = f"{host}:{port}"
-    path = re.sub(r"/{2,}", "/", _decode_unreserved(parts.path)).rstrip("/").casefold()
+    path = re.sub(r"/{2,}", "/", _decode_unreserved(parts.path))
+    path = _remove_dot_segments(path).rstrip("/").casefold()
     if host == DOCS_HOST and path.endswith(".md"):
         path = path[:-3].rstrip("/")
     return f"//{host}{path}"

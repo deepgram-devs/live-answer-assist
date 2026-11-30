@@ -580,6 +580,8 @@ def test_uploads_prefix_chunks_are_internal_and_never_linkable(tmp_path) -> None
     "https://developers.deepgram.com/docs/secret-page.md/",          # .md + trailing slash
     "https://developers.deepgram.com/docs/secret-page.MD",
     "http://user:pw@developers.deepgram.com:80/docs/secret-page#x",
+    "developers.deepgram.com/docs/secret-page",                      # no scheme
+    "www.developers.deepgram.com/docs/secret-page",                  # no scheme + www
 ])
 def test_unsafe_page_mixed_spellings_block_the_overlay(tmp_path, unsafe_form) -> None:
     assert ko.page_key(unsafe_form) == ko.page_key(SECRET)
@@ -647,8 +649,6 @@ def test_over_matching_never_removes_an_approved_url(tmp_path) -> None:
     assert [(s.url, s.title) for s in merged] == [(DIAR, "Diarization")]
 
 
-@pytest.mark.xfail(strict=True, reason="residual: page_key does not resolve . / .. path "
-                   "segments (sources.csv spelled with dot segments; unlikely)")
 @pytest.mark.parametrize("unsafe_form", [
     "https://developers.deepgram.com/docs/./secret-page",
     "https://developers.deepgram.com/docs/x/../secret-page",

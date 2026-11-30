@@ -1006,9 +1006,11 @@ def test_page_key_keeps_different_pages_apart(other: str) -> None:
 
 
 def test_page_key_of_unparseable_urls_is_the_raw_text() -> None:
-    for raw in ("not a url", "https://[broken/x", "developers.deepgram.com/docs/x", ""):
+    for raw in ("https://[broken/x", "//[broken/x", "[broken/x", "mailto:x@y:z", ""):
         assert ko.page_key(raw) == raw.strip()
     assert ko.page_key(None) == "None"
+    # T65b: text without a scheme is read as "//" + text before falling back to raw
+    assert ko.page_key("developers.deepgram.com/docs/x") == "//developers.deepgram.com/docs/x"
 
 
 def test_page_key_does_not_change_what_is_stored(tmp_path) -> None:
