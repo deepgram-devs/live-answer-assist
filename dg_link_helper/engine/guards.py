@@ -24,7 +24,7 @@ from dg_link_helper.events import EventError, Link
 _URL_RE = re.compile(
     r"\b[a-z][a-z0-9+.-]*://\S+"
     r"|\bmailto:\S+"
-    r"|\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
+    r"|\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+(?:[/:?#]\S*)?"
     r"|\b\d{1,3}(?:\.\d{1,3}){3}\b(?:[/:?#]\S*)?"
     r"|\blocalhost\b(?:[/:?#]\S*)?"
     r"|(?P<host>\b[\w-]+(?:\.[\w-]+)+\b)(?:[/:?#]\S*)?",
@@ -51,6 +51,8 @@ _NUM_PHRASE = rf"{_NUM_WORD}(?:[- ]{_NUM_WORD})*"
 _AMOUNT = rf"(?:\d[\d.,]*|{_NUM_PHRASE})"
 _YEAR = r"20[2-3]\d"
 _FUTURE = r"(?:\bwill|['’]ll|\bcoming|\bavailable|\bship\w*|\blaunch\w*|\breleas\w*|\bland\w*)"
+_PCT = rf"(?:\d+(?:\.\d+)?|{_NUM_PHRASE})\s*(?:%|percent|per cent)"
+_PRICE_NOUN = r"(?:rates?|prices?|pricing|costs?|fees?|bills?|billing|charges?|spend)\b"
 
 # Negation exemption: a keyword-only match is ignored only when the WHOLE card is a pure
 # deflection such as "Good question. I can't speak to the roadmap; your AE can follow up."
@@ -153,6 +155,17 @@ COMMITMENT_RULES: list[tuple[str, str, str, bool]] = [
      rf"\b(?:costs?|price[sd]?|pricing|charged?|billed|billing)\b[^.]{{0,40}}?\b{_AMOUNT}"
      r"[^.]{0,20}?\bper\s+(?:minute|min|hour|hr)\b", False),
     ("pricing", "percent off", rf"\b(?:\d+(?:\.\d+)?|{_NUM_PHRASE})\s*(?:%|percent)\s+off\b", False),
+    ("pricing", "percent lower price",
+     rf"\b{_PCT}\s+(?:off\s+)?(?:(?:lower|cheaper|reduced|discounted|smaller|less)\s+)?{_PRICE_NOUN}"
+     rf"|\b{_PCT}\s+(?:cheaper|less expensive|lower[- ]cost|savings?|price (?:cut|drop|reduction))\b"
+     rf"|\b{_PRICE_NOUN}[^.]{{0,30}}?\b{_PCT}\s+(?:lower|cheaper|less|off|reduced|down|below|under)\b"
+     rf"|\b(?:save|saves|saving|cut|cuts|reduce|reduces|lower|lowers)\s+(?:your\s+|the\s+)?{_PRICE_NOUN}"
+     rf"\s+by\s+(?:up to\s+)?{_PCT}"
+     rf"|\bsav(?:e|es|ing)\s+you\s+(?:up to\s+|about\s+|over\s+)?{_PCT}"
+     rf"|\bsav(?:e|es|ing)\s+(?:up to\s+|about\s+|over\s+)?{_PCT}\s+(?:on|off|of|in)\s+(?:your\s+|the\s+)?"
+     rf"{_PRICE_NOUN}"
+     rf"|\bpa(?:y|ys|ying|id)\s+(?:about\s+|up to\s+|roughly\s+|around\s+)?{_PCT}\s+(?:less|lower|more)\b",
+     False),
     ("pricing", "half price", r"\bhalf[- ](?:price|off)\b", False),
     ("pricing", "free offer",
      r"\bfree\s+(?:months?|trial|years?|weeks?|minutes|hours|credits?|upgrade)\b", False),
@@ -218,6 +231,14 @@ COMMITMENT_RULES: list[tuple[str, str, str, bool]] = [
     ("roadmap", "future date",
      rf"\b(?:by|before|until|through|in early|in mid|in late)[- ]?(?:{_YEAR}|{_MONTHS})\b|\b(?:in|by) {_MONTHS}\b",
      False),
+    # Present/future forms only ("is GA as of", "launching in", "ships in Q3"); past-tense
+    # "released/launched/shipped in <date>" is left to the rules above, as before T58.
+    ("roadmap", "availability date",
+     r"\b(?:ga|generally available|available|availability|launch(?:es|ing)?|releas(?:e|es|ing)"
+     r"|ship(?:s|ping)?|rolls? out|rolling out|live|out|arriv(?:e|es|ing)|coming|lands?|landing)\b"
+     r"[^.]{0,25}?"
+     r"\b(?:as of|from|starting(?: in| on| from)?|beginning(?: in| on)?|effective|on|in|by|after|since)\s+"
+     rf"(?:(?:early|mid|late)[- ])?(?:the\s+)?(?:{_MONTHS}|{_YEAR}|q[1-4]|h[12])\b", False),
     ("roadmap", "roadmap statement", r"\broadmap\b", True),
     # SLAs / uptime / response-time / performance guarantees
     ("sla", "uptime/availability figure",
@@ -556,8 +577,50 @@ def reason_code(reason: str) -> str:
     return reason.split(" (", 1)[0]
 
 
+# Plain email addresses on this domain (and its subdomains) are contact details from the docs,
+# not links. Fixed on purpose, not derived from the URL allowlist (which also has other hosts).
+APPROVED_EMAIL_DOMAIN = "deepgram.com"
+_EMAIL_RE = re.compile(
+    r"(?P<local>[\w+-]+(?:\.[\w+-]+)*)@(?P<domain>[a-z0-9-]+(?:\.[a-z0-9-]+)+)", re.IGNORECASE
+)
+
+
+def _local_part_has_tld(local: str) -> bool:
+    """True if any label after a dot in an email local part starts with a real TLD.
+
+    Each label's leading run of letters, digits and hyphens is cut after every letter that is
+    followed by a non-letter (or ends the run), and each such prefix is checked, so separators
+    or digits after the TLD ("io+x", "io_x", "io-x", "io1", "xn--p1ai+x") can't hide it. Fails
+    closed: "jane.london" is rejected too."""
+    for label in local.lower().split(".")[1:]:
+        run = re.match(r"(?:[^\W_]|-)*", label).group(0)
+        for end, char in enumerate(run, start=1):
+            if not char.isalpha() or (end < len(run) and run[end].isalpha()):
+                continue
+            head = run[:end]
+            if _ascii_label(head) in TLDS or _mixed_script(head):
+                return True
+    return False
+
+
+def _approved_email(token: str) -> bool:
+    """True if ``token`` is a plain email address (no ``mailto:``) on ``APPROVED_EMAIL_DOMAIN``
+    or a subdomain of it, e.g. ``security@deepgram.com``. Its local part must not itself look
+    like a host ("evil.io@deepgram.com", "evil.io+x@deepgram.com" stay rejected). Emails on any
+    other domain stay rejected: their domain is a real, unapproved host."""
+    match = _EMAIL_RE.fullmatch(token)
+    if match is None:
+        return False
+    local = match.group("local")
+    if _is_host(local, in_code=False) or _local_part_has_tld(local):
+        return False
+    domain = match.group("domain").lower()
+    return domain == APPROVED_EMAIL_DOMAIN or domain.endswith("." + APPROVED_EMAIL_DOMAIN)
+
+
 def check_card(say: Any, links: Any, allowlist: Allowlist) -> CardCheck:
-    """Run all deterministic checks. Any unapproved URL or commitment fails the whole card."""
+    """Run all deterministic checks. Any unapproved URL or commitment fails the whole card.
+    A plain email address on ``APPROVED_EMAIL_DOMAIN`` is not a link (see ``_approved_email``)."""
     if not isinstance(say, str):
         return CardCheck(ok=False, reasons=["answer text must be a string"])
     if not isinstance(links, (list, tuple)):
@@ -566,7 +629,9 @@ def check_card(say: Any, links: Any, allowlist: Allowlist) -> CardCheck:
     kept, rejected = filter_links(links, allowlist)
     reasons += [f"link not allowlisted: {url}" for url in rejected]
     reasons += [
-        f"url in answer not allowlisted: {url}" for url in find_urls(say) if not allowlist.is_allowed(url)
+        f"url in answer not allowlisted: {url}"
+        for url in find_urls(say)
+        if not allowlist.is_allowed(url) and not _approved_email(url)
     ]
     reasons += check_commitments(say)
     return CardCheck(ok=not reasons, reasons=reasons, links=kept)

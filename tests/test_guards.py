@@ -255,7 +255,8 @@ def test_realistic_benign_answers_pass(say: str) -> None:
         "[docs](evil.xyz/a)",
         "ftp://evil.example/x",
         "mailto:sales@deepgram.com",
-        "email sales@deepgram.com",
+        # T58: plain emails on deepgram.com pass (test_t58_guard_precision.py); others don't.
+        "email sales@evil.example",
         "Connect to wss://api.deepgram.com/v1/listen.",
     ],
 )
@@ -1372,7 +1373,7 @@ def test_dotted_identifiers_are_not_urls(allowlist: Allowlist, say: str) -> None
         "Check evil.co.uk/x.",
         "Check evil.de.",
         "Use evil.app.",
-        "Ask security@deepgram.com.",
+        "Ask security@evil.com.",
         "See EVIL.COM/X.",
         "See Evil.Io",
         "See evil\u3002io",
