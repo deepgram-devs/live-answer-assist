@@ -612,7 +612,11 @@ they are saved.
 at startup (one status line; if it can't be moved, the old folder keeps being used), each
 Keychain key is moved the first time it is read, and the old `DG_LINK_HELPER_SETTINGS` /
 `DG_LINK_HELPER_KNOWLEDGE` env vars are still read (with a deprecation note at startup) until you
-rename them to the `LIVE_ANSWER_ASSIST_*` names.
+rename them to the `LIVE_ANSWER_ASSIST_*` names. If the folder had to be copied instead of moved
+(the status line says "copied"), the old `~/Library/Application Support/dg-link-helper/` folder
+is left in place; delete it by hand once the app works with the new one. A hidden
+`.live-answer-assist-migrate-*` folder in `~/Library/Application Support/`, left by a crash
+mid-copy, can be deleted too.
 
 Precedence: **CLI flag > env var > settings file > profile/package > built-in default.** For
 example `--min-score 7` or `MIN_CRITIC_SCORE` beat Strictness, `WRITER_MODEL` / `CRITIC_MODEL`

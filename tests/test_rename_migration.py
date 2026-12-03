@@ -227,6 +227,49 @@ def test_empty_new_folder_counts_as_absent(tmp_path, monkeypatch) -> None:
     assert _temp_folders(tmp_path / "b") == []
 
 
+def test_new_folder_with_only_macos_metadata_counts_as_absent(tmp_path, monkeypatch) -> None:
+    old, new = _old_folder(tmp_path), tmp_path / "live-answer-assist"
+    new.mkdir()
+    (new / ".DS_Store").write_bytes(b"\0\0\0\1Bud1")
+    (new / "._settings.json").write_bytes(b"\0")
+    lines: list[str] = []
+    assert migrate_app_dir(lines.append, new_dir=new, old_dir=old) == new
+    assert (new / "settings.json").exists() and not old.exists()
+    assert len(lines) == 1 and "moved" in lines[0]
+    # ... also on the copy path
+    old2, new2 = _old_folder(tmp_path / "b"), tmp_path / "b" / "live-answer-assist"
+    new2.mkdir()
+    (new2 / ".DS_Store").write_bytes(b"x")
+    _no_path_rename(monkeypatch)
+    assert migrate_app_dir(lines.append, new_dir=new2, old_dir=old2) == new2
+    assert (new2 / "settings.json").exists() and "copied" in lines[-1]
+
+
+def test_folder_with_real_data_next_to_metadata_is_kept(tmp_path) -> None:
+    old, new = _old_folder(tmp_path), tmp_path / "live-answer-assist"
+    new.mkdir()
+    (new / ".DS_Store").write_bytes(b"x")
+    (new / "._dir").mkdir()  # a folder is never treated as metadata
+    assert migrate_app_dir(lambda line: None, new_dir=new, old_dir=old) == new
+    assert (old / "settings.json").exists() and (new / ".DS_Store").exists()
+
+
+@pytest.mark.parametrize("error", [BrokenPipeError(), ValueError("closed"), RuntimeError()])
+def test_a_failing_status_never_makes_migration_raise(tmp_path, monkeypatch, error) -> None:
+    def status(line: str) -> None:
+        raise error
+
+    old, new = _old_folder(tmp_path / "a"), tmp_path / "a" / "live-answer-assist"
+    assert migrate_app_dir(status, new_dir=new, old_dir=old) == new  # moved
+    old, new = _old_folder(tmp_path / "b"), tmp_path / "b" / "live-answer-assist"
+    _no_path_rename(monkeypatch)
+    assert migrate_app_dir(status, new_dir=new, old_dir=old) == new  # copied
+    monkeypatch.setattr(settings_store.shutil, "copytree",
+                        lambda *a, **kw: (_ for _ in ()).throw(OSError("full")))
+    old, new = _old_folder(tmp_path / "c"), tmp_path / "c" / "live-answer-assist"
+    assert migrate_app_dir(status, new_dir=new, old_dir=old) == old  # copy failed
+
+
 def test_migration_survives_an_unwritable_parent(tmp_path, monkeypatch) -> None:
     old, new = _old_folder(tmp_path), tmp_path / "parent" / "live-answer-assist"
 
@@ -289,7 +332,7 @@ def test_old_keychain_entry_is_copied_verified_then_deleted(caplog) -> None:
     commands = [c["input"].strip() if c["argv"][1:] == ["-i"] else " ".join(c["argv"][1:])
                 for c in fake.calls]
     write = next(i for i, c in enumerate(commands)
-                 if c.startswith(f"add-generic-password -U -s {SERVICE} "))
+                 if c.startswith(f"add-generic-password -s {SERVICE} "))
     verify = next(i for i, c in enumerate(commands)
                   if i > write and c.startswith(f"find-generic-password -s {SERVICE}"))
     delete = next(i for i, c in enumerate(commands) if c.startswith("delete-generic-password"))
@@ -299,6 +342,114 @@ def test_old_keychain_entry_is_copied_verified_then_deleted(caplog) -> None:
     # Next read: straight from the new service, nothing left to migrate.
     fake.calls.clear()
     assert store.get("ANTHROPIC_API_KEY") == SECRET and len(fake.calls) == 1
+
+
+def test_copy_that_reads_back_wrong_is_left_and_the_old_entry_kept(caplog) -> None:
+    fake = FakeSecurity()
+    fake.items[(LEGACY_SERVICE, "ANTHROPIC_API_KEY")] = SECRET
+
+    def runner(argv: list[str], **kw: Any) -> SimpleNamespace:
+        done = fake(argv, **kw)
+        if argv[1:] == ["-i"]:  # the write "succeeds" (exit 0) but stores something else
+            fake.items[(SERVICE, "ANTHROPIC_API_KEY")] = "sk-garbled"
+        return done
+
+    store = _keychain(runner)
+    with caplog.at_level(logging.DEBUG, logger="live_answer_assist"):
+        assert store.get("ANTHROPIC_API_KEY") == SECRET
+    # Old entry kept; the mismatched copy is left in place (the migration never deletes under
+    # the new service; the user re-enters the key in Settings).
+    assert fake.items == {(LEGACY_SERVICE, "ANTHROPIC_API_KEY"): SECRET,
+                          (SERVICE, "ANTHROPIC_API_KEY"): "sk-garbled"}
+    assert not any(c["argv"][1] == "delete-generic-password" for c in fake.calls)
+    assert SECRET not in caplog.text and "sk-garbled" not in caplog.text
+    assert "using the old one" in caplog.text
+
+
+USER_KEY = "sk-ant-USER-saved-meanwhile-42424242"
+
+
+def _user_saves_before_migration_write(fake: FakeSecurity, name: str):
+    """A runner where the user saves `name` under the new service just before the migration's
+    write; a write without -U then finds the entry and exits 45, like `security`."""
+    writes: list[str] = []
+
+    def runner(argv: list[str], **kw: Any) -> SimpleNamespace:
+        if argv[1:] == ["-i"]:
+            writes.append(kw["input"])
+            fake.items[(SERVICE, name)] = USER_KEY  # the user's Save lands first
+            if "-U" not in kw["input"].split():
+                fake.calls.append({"argv": list(argv), **kw})
+                return SimpleNamespace(returncode=45, stdout="", stderr="already exists")
+        return fake(argv, **kw)
+
+    return runner, writes
+
+
+def test_migration_never_overwrites_a_key_the_user_saved_meanwhile(caplog) -> None:
+    fake = FakeSecurity()
+    fake.items[(LEGACY_SERVICE, "ANTHROPIC_API_KEY")] = SECRET
+    runner, writes = _user_saves_before_migration_write(fake, "ANTHROPIC_API_KEY")
+    with caplog.at_level(logging.DEBUG, logger="live_answer_assist"):
+        assert _keychain(runner).get("ANTHROPIC_API_KEY") == USER_KEY
+    assert fake.items == {(SERVICE, "ANTHROPIC_API_KEY"): USER_KEY,
+                          (LEGACY_SERVICE, "ANTHROPIC_API_KEY"): SECRET}
+    assert len(writes) == 1 and "-U" not in writes[0].split()
+    assert writes[0].startswith(f"add-generic-password -s {SERVICE} -a ANTHROPIC_API_KEY -X ")
+    assert not any(c["argv"][1] == "delete-generic-password" for c in fake.calls)
+    assert SECRET not in caplog.text and USER_KEY not in caplog.text
+    assert len(caplog.records) == 1 and "ANTHROPIC_API_KEY" in caplog.text
+
+
+def test_duplicate_with_unreadable_new_entry_returns_the_old_value() -> None:
+    fake = FakeSecurity()
+    fake.items[(LEGACY_SERVICE, "NOTION_TOKEN")] = SECRET
+    runner, _ = _user_saves_before_migration_write(fake, "NOTION_TOKEN")
+    seen: list[str] = []
+
+    def flaky(argv: list[str], **kw: Any) -> SimpleNamespace:
+        seen.append(argv[1])
+        if argv[1] == "find-generic-password" and "-i" in seen:  # read after the write fails
+            return SimpleNamespace(returncode=51, stdout="", stderr="")
+        return runner(argv, **kw)
+
+    assert _keychain(flaky).get("NOTION_TOKEN") == SECRET
+    assert fake.items[(LEGACY_SERVICE, "NOTION_TOKEN")] == SECRET
+
+
+def test_user_facing_set_still_replaces_with_u() -> None:
+    fake = FakeSecurity()
+    fake.items[(SERVICE, "ANTHROPIC_API_KEY")] = "sk-old-value"
+    _keychain(fake).set("ANTHROPIC_API_KEY", SECRET)
+    assert "-U" in fake.calls[0]["input"].split()
+    assert fake.items[(SERVICE, "ANTHROPIC_API_KEY")] == SECRET
+
+
+@pytest.mark.parametrize("legacy", ["sk-has a-space", "x" * 600])
+def test_invalid_legacy_value_is_returned_without_writes_or_deletes(caplog, legacy) -> None:
+    fake = FakeSecurity()
+    fake.items[(LEGACY_SERVICE, "DEEPGRAM_API_KEY")] = legacy
+    with caplog.at_level(logging.DEBUG, logger="live_answer_assist"):
+        assert _keychain(fake).get("DEEPGRAM_API_KEY") == legacy
+    assert fake.items == {(LEGACY_SERVICE, "DEEPGRAM_API_KEY"): legacy}
+    assert [c["argv"][1] for c in fake.calls] == ["find-generic-password"] * 2  # no -i, no delete
+    assert legacy not in caplog.text and "using the old one" in caplog.text
+
+
+def test_write_failure_deletes_nothing(caplog) -> None:
+    fake = FakeSecurity()
+    fake.items[(LEGACY_SERVICE, "ANTHROPIC_API_KEY")] = SECRET
+
+    def runner(argv: list[str], **kw: Any) -> SimpleNamespace:
+        if argv[1:] == ["-i"]:
+            return SimpleNamespace(returncode=1, stdout=SECRET, stderr=SECRET)
+        return fake(argv, **kw)
+
+    with caplog.at_level(logging.DEBUG, logger="live_answer_assist"):
+        assert _keychain(runner).get("ANTHROPIC_API_KEY") == SECRET
+    assert fake.items == {(LEGACY_SERVICE, "ANTHROPIC_API_KEY"): SECRET}
+    assert not any(c["argv"][1] == "delete-generic-password" for c in fake.calls)
+    assert SECRET not in caplog.text and "using the old one" in caplog.text
 
 
 def test_failed_copy_keeps_the_old_entry_and_still_returns_the_key(caplog) -> None:

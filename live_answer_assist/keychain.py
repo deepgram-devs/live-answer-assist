@@ -16,8 +16,12 @@ value is never pulled into this process just to show a status.
 
 Old name: keys saved before the rename live under service ``dg-link-helper``. ``get`` falls back
 to that service when the new one has no such key, copies the value to the new service, and only
-after the copy is read back and verified deletes the old entry (if the copy fails, the old entry
-stays and its value is still used). ``has`` sees both services; ``delete`` removes both.
+after the copy is read back and verified deletes the old entry. The migration never overwrites
+(it writes without ``-U``) or deletes an existing new-service entry: the user may have saved a key
+there meanwhile, and if so that key is used and the old entry is kept. If the copy fails or reads
+back wrong, the old entry stays and its value is used for this read; a mismatched copy is left
+in place and wins on later reads: re-enter the key in Settings to fix it. ``has`` sees both
+services; ``delete`` removes both.
 
 Never log, print or raise a key value: every error here names the key at most, never the value,
 and is raised without the underlying subprocess exception (which can carry its output).
@@ -53,6 +57,8 @@ SOURCE_ENV, SOURCE_KEYCHAIN = "env", "keychain"
 APPLIES = "next_call"  # keys are read again at every Start (constructor args of the call)
 # `security find-generic-password` exit status when there is no such item.
 NOT_FOUND = 44
+# `security add-generic-password` (without -U) exit status when the item already exists.
+DUPLICATE = 45
 
 log = logging.getLogger("live_answer_assist.keychain")
 # The subprocess runner; tests replace it (or inject `runner`) so nothing ever runs `security`.
@@ -163,23 +169,40 @@ class SecurityKeychain:
         if value is not None or not self.legacy_service:
             return value
         old = self._get(self.legacy_service, name)
-        if old is not None:
-            self._migrate(name, old)
-        return old
+        return self._migrate(name, old) if old is not None else None
 
-    def _migrate(self, name: str, value: str) -> None:
-        """Copy a key from the old service to the new one; delete the old entry once verified."""
+    def _migrate(self, name: str, value: str) -> str:
+        """Copy a key from the old service to the new one; delete the old entry once verified.
+
+        Returns the value to use. Never overwrites or deletes anything under the new service:
+        the user may have saved a key there meanwhile. On any failure the old entry stays.
+        """
+        failed = "could not move %s to the new Keychain entry; using the old one"
         try:
-            self.set(name, value)  # reads the copy back and compares, KeychainError if not equal
-        except (KeychainError, InvalidKeyError):
-            log.warning("could not move %s to the new Keychain entry; using the old one", name)
-            return
+            checked = check_value(value)
+        except InvalidKeyError:  # nothing written
+            log.warning(failed, name)
+            return value
+        try:
+            code = self._write(name, checked, update=False)  # no -U: never replace
+            if code == DUPLICATE:
+                current = self._get(self.service, name)
+                log.warning("%s was saved under the new Keychain entry meanwhile; using it and "
+                            "keeping the old entry", name)
+                return current if current is not None else value
+            if code != 0 or self._get(self.service, name) != checked:
+                log.warning(failed, name)
+                return value
+        except KeychainError:
+            log.warning(failed, name)
+            return value
         try:
             self._delete(self.legacy_service or "", name)
         except KeychainError:
             log.warning("moved %s to the new Keychain entry; could not remove the old one", name)
-            return
+            return value
         log.info("moved %s to the new Keychain entry", name)
+        return value
 
     def _has(self, service: str, name: str) -> bool:
         done = self._call(["find-generic-password", "-s", service, "-a", name])
@@ -201,11 +224,19 @@ class SecurityKeychain:
         """Store (or replace) a key; the value goes to `security -i` on stdin, never argv."""
         check_name(name)
         value = check_value(value)
-        command = (f"add-generic-password -U -s {self.service} -a {name} "
-                   f"-X {value.encode('ascii').hex()}\n")
-        done = self._call(["-i"], stdin=command)
-        if done.returncode != 0 or self._get(self.service, name) != value:
+        if self._write(name, value) != 0 or self._get(self.service, name) != value:
             raise KeychainError(f"could not save {name} in the Keychain")
+
+    def _write(self, name: str, value: str, *, update: bool = True) -> int:
+        """Run the add command for a checked value; `security`'s exit status.
+
+        `update` adds ``-U`` (replace an existing entry); without it an existing entry is kept
+        (exit DUPLICATE).
+        """
+        flag = "-U " if update else ""
+        command = (f"add-generic-password {flag}-s {self.service} -a {name} "
+                   f"-X {value.encode('ascii').hex()}\n")
+        return self._call(["-i"], stdin=command).returncode
 
     def _delete(self, service: str, name: str) -> None:
         done = self._call(["delete-generic-password", "-s", service, "-a", name])

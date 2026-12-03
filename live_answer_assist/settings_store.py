@@ -188,16 +188,42 @@ def legacy_env_notes(environ: Mapping[str, str]) -> list[str]:
     return notes
 
 
+MIGRATE_TEMP_PREFIX = ".live-answer-assist-migrate-"
+# Files macOS (Finder) drops into folders; they don't make a folder "hold data".
+MAC_METADATA = frozenset({".DS_Store", ".localized"})
+
+
+def _is_metadata(entry: Path) -> bool:
+    return (entry.name in MAC_METADATA or entry.name.startswith("._")) and not entry.is_dir()
+
+
 def _has_data(folder: Path) -> bool:
-    """Whether `folder` exists and is not an empty folder (an empty one counts as absent)."""
+    """Whether `folder` exists and holds more than macOS metadata files (an empty folder, or one
+    with only .DS_Store / ._* files, counts as absent)."""
     if not folder.exists():
         return False
     if not folder.is_dir():
         return True
     try:
-        return any(folder.iterdir())
+        return any(not _is_metadata(entry) for entry in folder.iterdir())
     except OSError:
         return True
+
+
+def _clear_metadata(folder: Path) -> None:
+    """Remove macOS metadata files from a folder without data, so a rename can replace it."""
+    if not folder.is_dir():
+        return
+    for entry in folder.iterdir():
+        if _is_metadata(entry):
+            with contextlib.suppress(OSError):
+                entry.unlink()
+
+
+def _report(status: Callable[[str], None], line: str) -> None:
+    """Call `status`, ignoring any failure (e.g. a closed stderr): migration never raises."""
+    with contextlib.suppress(Exception):
+        status(line)
 
 
 def migrate_app_dir(
@@ -208,11 +234,12 @@ def migrate_app_dir(
 ) -> Path:
     """Move the old user folder to the new name if the new one is absent or empty; never raises.
 
-    Tries an atomic rename. If that fails, copies the old folder into a fresh temp folder next
-    to the target and renames that into place, leaving the old folder untouched; a failed copy
-    only ever removes its own temp folder (never the target, which another launch may have just
-    migrated). If the copy fails, the old folder keeps being used. Reports what happened through
-    `status` (one line). Returns the folder to use.
+    "Empty" ignores macOS metadata files (.DS_Store, ._*). Tries an atomic rename. If that
+    fails, copies the old folder into a fresh temp folder next to the target and renames that
+    into place, leaving the old folder untouched; a failed copy only ever removes its own temp
+    folder (never the target, which another launch may have just migrated). If the copy fails,
+    the old folder keeps being used. Reports what happened through `status` (one line; a failing
+    `status` is ignored). Returns the folder to use.
     """
     new = Path(new_dir or APP_DIR).expanduser()
     old = Path(old_dir or LEGACY_APP_DIR).expanduser()
@@ -220,9 +247,10 @@ def migrate_app_dir(
         if _has_data(new) or not old.is_dir():
             return new
         new.parent.mkdir(parents=True, exist_ok=True)
+        _clear_metadata(new)
         try:
             old.rename(new)  # also replaces an empty new folder
-            status(f"moved your settings folder from {old} to {new}")
+            _report(status, f"moved your settings folder from {old} to {new}")
             return new
         except OSError:
             pass
@@ -230,7 +258,7 @@ def migrate_app_dir(
             return new
         return _copy_app_dir(old, new, status)
     except OSError:
-        status(f"could not move your settings folder; still using {old}")
+        _report(status, f"could not move your settings folder; still using {old}")
         return old
 
 
@@ -238,17 +266,19 @@ def _copy_app_dir(old: Path, new: Path, status: Callable[[str], None]) -> Path:
     """Copy `old` to `new` through a private temp folder (see migrate_app_dir)."""
     temp: Path | None = None
     try:
-        temp = Path(tempfile.mkdtemp(prefix=".live-answer-assist-migrate-", dir=new.parent))
+        temp = Path(tempfile.mkdtemp(prefix=MIGRATE_TEMP_PREFIX, dir=new.parent))
         shutil.copytree(old, temp, symlinks=True, dirs_exist_ok=True)
+        _clear_metadata(new)
         os.rename(temp, new)  # fails if `new` now holds data: that copy wins
     except (OSError, shutil.Error):
         if temp is not None:
             shutil.rmtree(temp, ignore_errors=True)
         if _has_data(new):
             return new
-        status(f"could not move your settings folder; still using {old}")
+        _report(status, f"could not move your settings folder; still using {old}")
         return old
-    status(f"copied your settings folder from {old} to {new} (the old folder was left in place)")
+    _report(status, f"copied your settings folder from {old} to {new} (the old folder was left "
+            "in place)")
     return new
 
 
