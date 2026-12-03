@@ -36,6 +36,28 @@ _LEGACY_GTLDS = frozenset({"com", "net", "org", "edu", "gov", "mil", "int"})
 _CODE_SPAN_RE = re.compile(r"`[^`]*`")
 _TRAILING_PUNCT = ".,;:!?)]}>'\"`*"
 _ZERO_WIDTH_RE = re.compile("[\u00ad\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]")
+# Dot look-alikes that neither NFKC nor ``sanitize_text`` map to ".". URL and email detection
+# also scans a copy of the text with these read as ".", so "evil·io" is a host; the shown
+# text and the commitment check are unchanged. A spaced separator ("Nova-3 · streaming")
+# never joins words; an unspaced one is a host only if ``_is_host`` agrees (real TLD etc.).
+_HOST_DOT_LIKE = str.maketrans(dict.fromkeys(
+    "\u00b7"  # middle dot (also NFKC of Greek ano teleia)
+    "\u0589"  # Armenian full stop
+    "\u0660\u06f0"  # Arabic-Indic digit zeros (small dot glyphs)
+    "\u06d4"  # Arabic full stop
+    "\u0f0b"  # Tibetan intersyllabic tsheg
+    "\u1427"  # Canadian syllabics final middle dot
+    "\u16eb"  # runic single punctuation
+    "\u1803"  # Mongolian full stop
+    "\u2022\u2027"  # bullet, hyphenation point
+    "\u2219\u22c5\u2981"  # bullet operator, dot operator, Z notation spot
+    "\u2e30\u2e31\u2e3c"  # ring point, word separator middle dot, stenographic full stop
+    "\u30fb"  # katakana middle dot (also NFKC of the halfwidth form)
+    "\ua4f8"  # Lisu letter tone mya ti
+    "\ua60e"  # Vai full stop
+    "\U00010101",  # Aegean word separator dot
+    ".",
+))
 
 _MONTHS = (
     r"(?:january|february|march|april|may|june|july|august|september|october|november|december)"
@@ -351,11 +373,19 @@ def find_urls(text: str) -> list[str]:
 
     Deliberately broad: any scheme URL, mailto:, email address, IPv4, localhost or a host-like
     token (see ``_is_host``). Filenames whose extension is also a TLD (``main.py``, ``notes.md``)
-    still match; callers treat that as fail-closed.
+    still match; callers treat that as fail-closed. The text is scanned as is and again with dot
+    look-alikes read as ".", and the union is returned, so the second scan only adds matches
+    (a look-alike that is also a letter or digit stays caught as a mixed-script label).
     """
     if not isinstance(text, str):
         return []
     text = _normalize(text)
+    urls = _scan_urls(text)
+    return urls + [url for url in _scan_urls(text.translate(_HOST_DOT_LIKE)) if url not in urls]
+
+
+def _scan_urls(text: str) -> list[str]:
+    """URL-like strings in already normalized text (see ``find_urls``)."""
     code_spans = [span.span() for span in _CODE_SPAN_RE.finditer(text)]
     urls = []
     for match in _URL_RE.finditer(text):
@@ -584,6 +614,8 @@ _EMAIL_RE = re.compile(
     r"(?P<local>[\w+-]+(?:\.[\w+-]+)*)@(?P<domain>[a-z0-9-]+(?:\.[a-z0-9-]+)+)", re.IGNORECASE
 )
 
+_HOST_LABEL_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+
 
 def _local_part_has_tld(local: str) -> bool:
     """True if any label after a dot in an email local part starts with a real TLD.
@@ -607,7 +639,8 @@ def _approved_email(token: str) -> bool:
     """True if ``token`` is a plain email address (no ``mailto:``) on ``APPROVED_EMAIL_DOMAIN``
     or a subdomain of it, e.g. ``security@deepgram.com``. Its local part must not itself look
     like a host ("evil.io@deepgram.com", "evil.io+x@deepgram.com" stay rejected). Emails on any
-    other domain stay rejected: their domain is a real, unapproved host."""
+    other domain stay rejected: their domain is a real, unapproved host. Subdomain labels get
+    the same check (see ``_plain_subdomain``)."""
     match = _EMAIL_RE.fullmatch(token)
     if match is None:
         return False
@@ -615,7 +648,20 @@ def _approved_email(token: str) -> bool:
     if _is_host(local, in_code=False) or _local_part_has_tld(local):
         return False
     domain = match.group("domain").lower()
-    return domain == APPROVED_EMAIL_DOMAIN or domain.endswith("." + APPROVED_EMAIL_DOMAIN)
+    if domain == APPROVED_EMAIL_DOMAIN:
+        return True
+    if not domain.endswith("." + APPROVED_EMAIL_DOMAIN):
+        return False
+    return _plain_subdomain(domain[: -len(APPROVED_EMAIL_DOMAIN) - 1])
+
+
+def _plain_subdomain(sub: str) -> bool:
+    """True if the labels before ``APPROVED_EMAIL_DOMAIN`` are valid hostname labels that don't
+    hide another host: "eu" and "developers" pass; "evil.io" or "evil.com" (read as a domain
+    of its own) and "-" fail. Same fail-closed checks as the local part, so "api.eu" fails."""
+    if not all(_HOST_LABEL_RE.fullmatch(label) for label in sub.split(".")):
+        return False
+    return not (_is_host(sub, in_code=False) or _local_part_has_tld(sub))
 
 
 def check_card(say: Any, links: Any, allowlist: Allowlist) -> CardCheck:
