@@ -4,7 +4,10 @@ The app reads the package's FAQ database with the user's own **read-only** Notio
 token (``NOTION_TOKEN``: environment first, then the macOS Keychain, read at sync time) through
 Notion's public REST API (``requests``; Notion-Version 2025-09-03, where a database holds one or
 more *data sources* and rows are queried with ``POST /v1/data_sources/{id}/query``). The data
-source id comes from the package's ``[faq_sync] notion_data_source`` (package.toml).
+source id is internal and supplied locally: the package's gitignored ``data/faq_sync.toml``,
+else its ``[faq_sync] notion_data_source`` (package.toml; empty in the shipped packages). With
+no id the button is disabled with a one-line hint saying where to put it (``SyncTarget.missing``)
+and faq.json is left as it is. The id is never logged.
 
 Columns: only `faq_build.ALLOWED_COLUMNS` (Question, Current answer, Sources, Answer status,
 Topic, Segment, Last verified, Time-sensitive), each only with its expected Notion type
@@ -138,7 +141,7 @@ def describe(status: int, code: str) -> str:
                 "database with the integration")
     if status == 404:
         return (f"Notion FAQ not found ({detail}): share the database with the integration and "
-                "check faq_sync.notion_data_source in package.toml")
+                "check the Notion FAQ id in the package's data/faq_sync.toml")
     if status == 429:
         return f"Notion is rate limiting requests ({detail}); try again in a minute"
     if status >= 500:
@@ -260,7 +263,7 @@ def _pick_data_source(database: dict[str, Any]) -> str:
         sources = [s for s in sources if str(s.get("name", "")).strip().lower() == "questions"]
     if len(sources) != 1:
         raise NotionError("the Notion id names a database without one clear data source: put "
-                          "the Questions data source id in faq_sync.notion_data_source")
+                          "the Questions data source id in the package's data/faq_sync.toml")
     return sources[0]["id"]
 
 
@@ -473,8 +476,11 @@ class SyncTarget:
     """What a sync reads and writes: the package of the next Start."""
 
     package: str
-    data_source: str  # "" = this package has no Notion FAQ
+    data_source: str  # "" = no id: see `missing`
     faq_path: Path | None
+    # Why there is no id although the package syncs from Notion (where to enter it, or what is
+    # wrong with the local file); "" with no data_source = the package has no Notion FAQ.
+    missing: str = ""
 
 
 def _scrub(text: str, token: str) -> str:
@@ -573,11 +579,12 @@ class FaqSyncService:
         except Exception as exc:
             view.update({"available": False, "error": _short_error(exc)})
             return view
-        view.update({"package": target.package, "available": bool(target.data_source)})
+        view.update({"package": target.package,
+                     "available": bool(target.data_source or target.missing)})
         if target.faq_path is not None:
             view.update(faq_file_view(target.faq_path, self._now()))
         if not target.data_source:
-            view["disabled"] = NO_NOTION_FAQ
+            view["disabled"] = target.missing or NO_NOTION_FAQ
             return view
         try:
             has_token = bool(self._token_set())
@@ -658,7 +665,7 @@ class FaqSyncService:
         try:
             target = self._target()
             if not target.data_source or target.faq_path is None:
-                raise SyncError(NO_NOTION_FAQ)
+                raise SyncError(target.missing or NO_NOTION_FAQ)
             raw = str(self._token() or "")
             token = raw.strip()
             if not token:

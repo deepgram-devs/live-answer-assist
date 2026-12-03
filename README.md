@@ -948,10 +948,26 @@ the last sync result, a warning when it is over 7 days old, and a **Sync FAQ now
 
 ```toml
 [faq_sync]
-notion_data_source = "<your FAQ data source id>"  # AppEng Customer FAQ → Questions
+notion_data_source = ""  # empty: the id is supplied locally (below)
 ```
 
-The real id is set in `packages/appeng/package.toml`.
+**The Notion FAQ id is internal and never committed.** You supply it locally, in the package's
+gitignored data folder: create `packages/appeng/data/faq_sync.toml` with one line
+
+```toml
+notion_data_source = "<FAQ id>"
+```
+
+The id is 32 hex digits, with or without dashes (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`). To find
+it, open the "AppEng Customer FAQ" Questions database in Notion, **⋯ → Copy link to view**, and
+take the 32-hex-digit part of the link just before `?v=` (that is the database id; the app uses
+its Questions data source). Do this on the original database: a linked (inline) view of it on
+another page has a link that may carry a different id. Or ask the FAQ owner for it. The file
+may also use the `[faq_sync]` header copied from `package.toml`. The local file wins over a
+`notion_data_source` in `package.toml`, which a package's owner may still fill in for a package
+whose id isn't internal. Without an id the **Sync FAQ now** button is disabled with a one-line
+hint saying where to put it, and the last good `faq.json` is kept. A malformed file gets a
+one-line error naming the file (never its content). The id is never logged.
 
 One-time setup (a **read-only** Notion integration of your own):
 

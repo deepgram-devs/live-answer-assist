@@ -13,6 +13,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import stat
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,7 +23,7 @@ import pytest
 import requests
 from websockets.exceptions import InvalidStatus
 
-from dg_link_helper import faq_build, notion_faq
+from dg_link_helper import cli, faq_build, notion_faq
 from dg_link_helper.display.web.server import EventServer
 from dg_link_helper.knowledge_overlay import KnowledgeService
 from dg_link_helper.notion_faq import (
@@ -37,6 +38,7 @@ from dg_link_helper.notion_faq import (
 from dg_link_helper.packages import (
     PackageError,
     default_packages_dir,
+    faq_sync_source,
     load_package,
     parse_package,
     read_faq,
@@ -48,7 +50,7 @@ from tests.test_cli import _restore_logging, fakes, keys  # noqa: F401  (fixture
 from tests.test_start_screen_t64 import _ui_calls
 from tests.test_web_display import _connect, _recv, _wait_for
 
-SOURCE = "00000000-0000-4000-8000-000000000000"
+SOURCE = "00000000-0000-4000-8000-000000000000"  # fake id
 TOKEN = "ntn_FAKE_t0ken_value_1234567890"
 CUSTOMER = "Globex Secretcorp"  # stands in for customer names in Accounts / rollups
 DOC = "https://developers.deepgram.com/docs/widgets"
@@ -567,15 +569,163 @@ def test_knowledge_service_without_faq_sync_refuses() -> None:
 
 # ---------- package.toml [faq_sync] ----------
 
-def test_appeng_package_names_the_notion_data_source() -> None:
+def test_committed_appeng_package_names_no_notion_id() -> None:
+    """The internal Notion id is supplied locally, never committed."""
+    text = (Path(__file__).resolve().parent.parent / "packages" / "appeng"
+            / "package.toml").read_text(encoding="utf-8")
+    assert not re.search(r"[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}",
+                         text, re.IGNORECASE)
     package = load_package("appeng", default_packages_dir(), default_profiles_dir())
-    assert package.notion_data_source == SOURCE
+    assert package.notion_data_source == "" and package.faq_sync_file is not None
     sales = load_package("sales", default_packages_dir(), default_profiles_dir())
-    assert sales.notion_data_source == ""
+    assert sales.notion_data_source == "" and sales.faq_sync_file is None
+    assert faq_sync_source(sales) == ("", "")
+
+
+def _kb(tmp_path: Path, table: str = "[faq_sync]\nnotion_data_source = \"\"\n") -> Path:
+    """A package folder `kb` with a [faq_sync] table (default: no committed id)."""
+    folder = tmp_path / "packages" / "kb"
+    (folder / "data").mkdir(parents=True)
+    (folder / "package.toml").write_text(
+        'name = "kb"\nversion = "1"\ndescription = "d"\naudience = "a"\nprofile = "appeng"\n'
+        f'faq = "data/faq.json"\n\n{table}', encoding="utf-8")
+    return folder
+
+
+def _kb_package(folder: Path) -> Any:
+    return load_package("kb", folder.parent, default_profiles_dir())
+
+
+def _target(package: Any) -> SyncTarget:
+    """What cli.UiCalls.faq_target builds for `package`."""
+    source, missing = faq_sync_source(package)
+    return SyncTarget(package.name, source, package.faq_path, missing)
+
+
+def test_missing_id_gives_a_clear_hint_and_no_crash(tmp_path) -> None:
+    folder = _kb(tmp_path)
+    package = _kb_package(folder)
+    source, missing = faq_sync_source(package)
+    assert source == "" and "\n" not in missing
+    assert missing.startswith("set the Notion FAQ id")
+    assert "packages/kb/data/faq_sync.toml" in missing
+    # the table without the key works the same
+    assert faq_sync_source(_kb_package(_kb(tmp_path / "b", "[faq_sync]\n")))[1] == missing
+
+
+def test_missing_id_disables_the_button_and_keeps_the_last_good_faq(tmp_path) -> None:
+    folder = _kb(tmp_path)
+    faq = folder / "data" / "faq.json"
+    good = _service(tmp_path)
+    asyncio.run(_run(good))
+    faq.write_bytes(_faq_path(good).read_bytes())
+    before = faq.read_text()
+    session = FakeNotion([_page(9)])
+    package = _kb_package(folder)
+    service = FaqSyncService(
+        target=lambda: _target(package),
+        token=lambda: TOKEN, token_set=lambda: True,
+        session_factory=lambda: session, now=lambda: NOW)
+    view = service.snapshot()
+    assert view["available"] is True and view["disabled"].startswith("set the Notion FAQ id")
+    assert view["row_count"] == 2  # the last good file is still shown
+    asyncio.run(_run(service))  # a press anyway: refused in the worker, no crash
+    assert not service.last_ok and service.last.startswith("set the Notion FAQ id")
+    assert session.calls == []
+    assert faq.read_text() == before
+
+
+def test_local_id_file_is_used_by_the_sync(tmp_path) -> None:
+    folder = _kb(tmp_path)
+    (folder / "data" / "faq_sync.toml").write_text(
+        f'notion_data_source = "{SOURCE.replace("-", "").upper()}"\n', encoding="utf-8")
+    package = _kb_package(folder)
+    assert faq_sync_source(package) == (SOURCE.replace("-", ""), "")
+    # the local file wins over a committed id
+    other = "11111111-1111-4111-8111-111111111111"
+    folder2 = _kb(tmp_path / "b", f'[faq_sync]\nnotion_data_source = "{other}"\n')
+    assert faq_sync_source(_kb_package(folder2)) == (other, "")
+    (folder2 / "data" / "faq_sync.toml").write_text(f'notion_data_source = "{SOURCE}"\n')
+    assert faq_sync_source(_kb_package(folder2)) == (SOURCE, "")
+    # an end-to-end sync reads that id
+    (folder / "data" / "faq_sync.toml").write_text(f'notion_data_source = "{SOURCE}"\n')
+    session = FakeNotion([_page(1), _page(2)])
+    service = FaqSyncService(
+        target=lambda: _target(package),
+        token=lambda: TOKEN, token_set=lambda: True,
+        session_factory=lambda: session, now=lambda: NOW)
+    asyncio.run(_run(service))
+    assert service.last_ok, service.last
+    assert {c["path"] for c in session.calls} == {f"/data_sources/{SOURCE}",
+                                                  f"/data_sources/{SOURCE}/query"}
+    assert read_faq(folder / "data" / "faq.json").row_count == 2
+
+
+def test_local_id_file_may_use_the_faq_sync_table_copied_from_package_toml(tmp_path) -> None:
+    folder = _kb(tmp_path)
+    local = folder / "data" / "faq_sync.toml"
+    local.write_text(f'[faq_sync]\nnotion_data_source = "{SOURCE}"\n', encoding="utf-8")
+    assert faq_sync_source(_kb_package(folder)) == (SOURCE, "")
+    local.write_text('[faq_sync]\nnotion_data_source = "not-an-id"\n', encoding="utf-8")
+    assert "must be a Notion id" in faq_sync_source(_kb_package(folder))[1]
+    # a table plus a top-level key, or another key in the table: unknown, names not echoed
+    for content in (f'notion_data_source = "{SOURCE}"\n[faq_sync]\nnotion_data_source = ""\n',
+                    f'[faq_sync]\nnotion_data_source = "{SOURCE}"\nsecretkey = 1\n',
+                    '[other]\nnotion_data_source = ""\n'):
+        local.write_text(content, encoding="utf-8")
+        source, missing = faq_sync_source(_kb_package(folder))
+        assert source == "" and "unknown key" in missing
+        assert "secretkey" not in missing and "other" not in missing.split("(")[0]
+
+
+def test_malformed_local_file_blocks_sync_even_with_a_committed_id(tmp_path) -> None:
+    """Fail closed (deliberate): a broken local file never silently falls back to the id in
+    package.toml, so the user learns their local id isn't being used."""
+    other = "11111111-1111-4111-8111-111111111111"
+    folder = _kb(tmp_path, f'[faq_sync]\nnotion_data_source = "{other}"\n')
+    (folder / "data" / "faq_sync.toml").write_text("notion_data_source = [", encoding="utf-8")
+    package = _kb_package(folder)
+    assert package.notion_data_source == other
+    session = FakeNotion([_page(1)])
+    service = FaqSyncService(target=lambda: _target(package), token=lambda: TOKEN,
+                             token_set=lambda: True, session_factory=lambda: session,
+                             now=lambda: NOW)
+    assert "not valid TOML" in service.snapshot()["disabled"]
+    asyncio.run(_run(service))
+    assert not service.last_ok and "not valid TOML" in service.last
+    assert session.calls == [] and not (folder / "data" / "faq.json").exists()
+
+
+@pytest.mark.parametrize("content, match", [
+    ('notion_data_source = "not-an-id"\n', "must be a Notion id"),
+    ('notion_data_source = 5\n', "must be a Notion id"),
+    ('other = "x"\n', "unknown key"),
+    ("notion_data_source = [", "not valid TOML"),
+])
+def test_bad_local_id_file_is_a_one_line_message_without_its_content(
+        tmp_path, content, match) -> None:
+    folder = _kb(tmp_path)
+    (folder / "data" / "faq_sync.toml").write_text(content, encoding="utf-8")
+    source, missing = faq_sync_source(_kb_package(folder))
+    assert source == "" and match in missing and "\n" not in missing
+    assert "packages/kb/data/faq_sync.toml" in missing and "not-an-id" not in missing
+
+
+def test_cli_faq_target_uses_the_local_id(fakes, tmp_path, monkeypatch) -> None:  # noqa: F811
+    folder = _kb(tmp_path)
+    monkeypatch.setattr(cli, "default_packages_dir", lambda: folder.parent)
+    calls, _ = _ui_calls(fakes, keystore=FakeKeychain())
+    calls.base.package = "kb"
+    target = calls.faq_target()
+    assert target.data_source == "" and target.missing.startswith("set the Notion FAQ id")
+    (folder / "data" / "faq_sync.toml").write_text(f'notion_data_source = "{SOURCE}"\n')
+    target = calls.faq_target()
+    assert target == SyncTarget("kb", SOURCE, folder.resolve() / "data" / "faq.json")
 
 
 @pytest.mark.parametrize("faq_sync, faq, match", [
     ({"notion_data_source": "not-an-id"}, "data/faq.json", "Notion id"),
+    ({"notion_data_source": 5}, "data/faq.json", "Notion id"),
     ({"notion_data_source": SOURCE, "extra": 1}, "data/faq.json", "unknown key"),
     ("x", "data/faq.json", "must be a table"),
     ({"notion_data_source": SOURCE}, None, "needs a `faq` file"),

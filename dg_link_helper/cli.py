@@ -149,6 +149,7 @@ from dg_link_helper.packages import (  # noqa: E402
     available_packages,
     default_packages_dir,
     faq_status,
+    faq_sync_source,
     load_package,
     read_faq,
     resolve_package,
@@ -2244,10 +2245,12 @@ class UiCalls:
                                     default_profiles_dir()).name
 
     def faq_target(self) -> SyncTarget:
-        """The package the next Start uses, its Notion FAQ data source and faq.json. Blocking."""
+        """The package the next Start uses, its Notion FAQ data source (the local
+        data/faq_sync.toml, else package.toml) and faq.json. Blocking."""
         package = resolve_user_package(self.base, self.store.load(), default_packages_dir(),
                                        default_profiles_dir())
-        return SyncTarget(package.name, package.notion_data_source, package.faq_path)
+        source, missing = faq_sync_source(package)
+        return SyncTarget(package.name, source, package.faq_path, missing)
 
     def notion_token(self) -> str:
         """NOTION_TOKEN at sync time: env first, then Keychain ("" if neither). Blocking."""

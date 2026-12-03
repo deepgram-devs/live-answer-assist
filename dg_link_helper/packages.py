@@ -10,6 +10,11 @@ llms-full.txt or single `.md` URLs; off unless listed). They are retrieval only:
 indexes them with the docs but never links them (see `engine/extra_sources.py`); the user
 decides which sources are fit to use.
 
+In-app FAQ sync (T66): a `[faq_sync]` table says the package's FAQ comes from Notion. The
+Notion data source id is internal, so it is normally supplied locally, never committed:
+`data/faq_sync.toml` (gitignored, `notion_data_source = "<id>"`) wins over the table's own
+`notion_data_source`, which a package owner may still set (the shipped packages leave it empty).
+
 `--profile NAME` is an alias: a name with a package loads the package; a name with only a
 profile loads that profile as a docs-only package.
 
@@ -49,6 +54,9 @@ TOP_LEVEL_KEYS = frozenset(
 )
 # `[faq_sync]`: where the app's "Sync FAQ now" (T66) reads the FAQ (a Notion data source id).
 FAQ_SYNC_KEYS = frozenset({"notion_data_source"})
+# The locally supplied id (gitignored, in the package's data/): same key as `[faq_sync]`.
+LOCAL_FAQ_SYNC_FILE = "faq_sync.toml"
+MAX_LOCAL_FAQ_SYNC_BYTES = 4_000
 _NOTION_ID_RE = re.compile(r"^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$")
 EXTRA_SOURCE_KEYS = frozenset({"url", "kind", "title", "topic", "max_pages"})
 REQUIRED_KEYS = ("name", "version", "description", "audience", "profile")
@@ -77,8 +85,11 @@ class Package:
     from_profile: bool = False
     # Extra public Markdown sources (retrieval only, never linked); empty = docs only.
     extra_sources: tuple[ExtraSource, ...] = ()
-    # Notion data source id of the package's FAQ (`[faq_sync]`); "" = no in-app sync.
+    # Notion data source id named in package.toml (`[faq_sync]`); "" = none committed.
     notion_data_source: str = ""
+    # `data/faq_sync.toml` (the locally supplied id) if the package has a `[faq_sync]` table;
+    # None = no in-app sync.
+    faq_sync_file: Path | None = None
 
 
 @dataclass
@@ -185,8 +196,19 @@ def parse_extra_sources(value: Any, where: str) -> tuple[ExtraSource, ...]:
     return sources
 
 
+def _notion_id(value: Any) -> str | None:
+    """A Notion id (UUID, dashes optional) lowercased, "" for an empty string, else None."""
+    if not isinstance(value, str):
+        return None
+    value = value.strip().lower()
+    if not value:
+        return ""
+    return value if _NOTION_ID_RE.match(value) else None
+
+
 def parse_faq_sync(value: Any, has_faq: bool, where: str) -> str:
-    """The `[faq_sync]` table's Notion data source id (a UUID, lowercased), "" if absent."""
+    """The `[faq_sync]` table's Notion data source id (a UUID, lowercased), "" if absent or
+    left empty (then the id comes from the package's local `data/faq_sync.toml`)."""
     if value is None:
         return ""
     if not isinstance(value, dict):
@@ -195,13 +217,68 @@ def parse_faq_sync(value: Any, has_faq: bool, where: str) -> str:
     if extra:
         raise PackageError(f"{where}: unknown key(s) in faq_sync: {', '.join(extra)}; "
                            f"allowed: {', '.join(sorted(FAQ_SYNC_KEYS))}")
-    source = value.get("notion_data_source")
-    if not isinstance(source, str) or not _NOTION_ID_RE.match(source.strip().lower()):
+    source = _notion_id(value.get("notion_data_source", ""))
+    if source is None:
         raise PackageError(f"{where}: faq_sync.notion_data_source must be a Notion id "
-                           "(32 hex digits, dashes optional)")
+                           "(32 hex digits, dashes optional) or empty")
     if not has_faq:
         raise PackageError(f"{where}: faq_sync needs a `faq` file to write")
-    return source.strip().lower()
+    return source
+
+
+def local_faq_sync_hint(package: Package) -> str:
+    """The one-line "where to enter the id" message for a package with `[faq_sync]`."""
+    return (f"set the Notion FAQ id: put notion_data_source = \"<id>\" in packages/"
+            f"{package.name}/{DATA_DIR}/{LOCAL_FAQ_SYNC_FILE} (see README, FAQ sync from the app)")
+
+
+def read_local_faq_source(path: Path, shown: str) -> str:
+    """The id in a local `faq_sync.toml` ("" if the file is missing or leaves it empty).
+
+    Raises PackageError with a short message naming `shown` (the file), never its content.
+    """
+    try:
+        with path.open("rb") as handle:
+            raw = handle.read(MAX_LOCAL_FAQ_SYNC_BYTES + 1)
+    except FileNotFoundError:
+        return ""
+    except OSError as exc:
+        raise PackageError(f"cannot read {shown} ({type(exc).__name__})") from None
+    if len(raw) > MAX_LOCAL_FAQ_SYNC_BYTES:
+        raise PackageError(f"{shown} is too large")
+    try:
+        data = tomllib.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        raise PackageError(f"{shown} is not valid TOML") from None
+    # The form copied from package.toml (a [faq_sync] table) works too.
+    if set(data) == {"faq_sync"} and isinstance(data["faq_sync"], dict):
+        data = data["faq_sync"]
+    if set(data) - FAQ_SYNC_KEYS:  # never echo key names: an id typed as a key would leak
+        raise PackageError(f"{shown}: unknown key(s) (only notion_data_source is allowed, "
+                           "top-level or under one [faq_sync] header)")
+    source = _notion_id(data.get("notion_data_source", ""))
+    if source is None:
+        raise PackageError(f"{shown}: notion_data_source must be a Notion id "
+                           "(32 hex digits, dashes optional)")
+    return source
+
+
+def faq_sync_source(package: Package) -> tuple[str, str]:
+    """(Notion data source id, why there is none) for "Sync FAQ now". Blocking (reads the
+    local file). The local `data/faq_sync.toml` wins over package.toml's `[faq_sync]`.
+
+    ("", "") = the package has no Notion FAQ. Never raises; never returns the id in the
+    message.
+    """
+    if package.faq_sync_file is None:
+        return "", ""
+    shown = f"packages/{package.name}/{DATA_DIR}/{LOCAL_FAQ_SYNC_FILE}"
+    try:
+        source = read_local_faq_source(package.faq_sync_file, shown)
+    except PackageError as exc:
+        return "", str(exc)
+    source = source or package.notion_data_source
+    return (source, "") if source else ("", local_faq_sync_hint(package))
 
 
 def parse_package(
@@ -232,6 +309,8 @@ def parse_package(
         extra_sources=parse_extra_sources(data.get("extra_sources"), where),
         notion_data_source=parse_faq_sync(data.get("faq_sync"), data.get("faq") is not None,
                                           where),
+        faq_sync_file=(package_dir / DATA_DIR / LOCAL_FAQ_SYNC_FILE
+                       if data.get("faq_sync") is not None else None),
     )
 
 

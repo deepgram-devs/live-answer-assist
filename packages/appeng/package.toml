@@ -9,7 +9,9 @@ profile = "appeng"
 # Written by the app's Sync FAQ now or scripts/build_package.py. data/ is gitignored: internal content.
 faq = "data/faq.json"
 
-# The app's "Sync FAQ now" (Home → Knowledge) reads this Notion data source ("AppEng Customer
-# FAQ" → Questions) with the user's read-only Notion integration token (Settings → Keys).
+# The app's "Sync FAQ now" (Home → Knowledge) reads the FAQ from Notion ("AppEng Customer FAQ" →
+# Questions) with the user's read-only Notion integration token (Settings → Keys). The Notion id
+# is internal: put it in data/faq_sync.toml (gitignored) as notion_data_source = "<id>", never
+# here (see README, "FAQ sync from the app").
 [faq_sync]
-notion_data_source = "00000000-0000-4000-8000-000000000000"
+notion_data_source = ""
