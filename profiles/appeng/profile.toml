@@ -1,0 +1,40 @@
+# Applied Engineering (default). Same prompts and sources as before profiles existed.
+description = "Applied Engineering: technical answers and docs links"
+audience_prompt = "../../prompts/audience_appeng.md"
+sources = "../../sources.csv"
+
+[settings]
+# Deepgram keyterm prompting (Nova-3 only): product terms customers say on technical calls.
+# Keep it short (max 50 terms, 60 characters each).
+keyterms = [
+  "async", "SDK", "WebSocket", "diarization", "multichannel", "keyterm", "redaction",
+  "smart format", "Nova-3", "Aura", "Flux", "endpointing", "utterance end",
+]
+
+# Optional overrides of the built-in defaults (env vars and CLI flags still win):
+# writer_model = "claude-haiku-5-5"
+# critic_model = "claude-haiku-5-5"
+# writer_effort = "low"        # low | medium | high
+# critic_effort = "low"
+# cache_ttl = "5m"             # 5m | 1h
+# fetch_deadline = 60          # seconds
+# auto_refresh = true          # refresh a docs cache older than 7 days in the background
+# semantic = false             # hybrid keyword + embedding search (needs the semantic extra)
+# min_score = 8                # critic score threshold, 1-10 (--min-score / MIN_CRITIC_SCORE win)
+# quote_check = false          # experimental, off: answer cards must quote the retrieved docs
+#                              # (lowered correct answers in the scorecard; --[no-]quote-check wins)
+# flux_eager_eot_threshold = 0.5  # Flux early end-of-turn confidence, 0.3-0.9 (stt flux only)
+
+[routing]
+# Who the rep should ask when no approved answer can be shown ("No approved answer — ask: X").
+# PLACEHOLDERS: replace these with your real teams or Slack channels. The writer picks one name
+# from this list per card (using `covers` as the hint); anything else becomes `default`.
+default = "Product / Engineering"
+teams = [
+  { name = "Product / Engineering", covers = "why a feature or model behaves a certain way, limits, internals" },
+  { name = "Research", covers = "accuracy, model quality, languages" },
+  { name = "Account team", covers = "pricing, contracts, discounts" },
+  { name = "Security / Compliance", covers = "SOC 2, HIPAA, data retention, privacy" },
+  { name = "Support", covers = "bugs, outages, account problems" },
+  { name = "Product", covers = "roadmap, release dates" },
+]

@@ -1,0 +1,14 @@
+{
+  "source": "fixture (invented rows, not real FAQ content)",
+  "fetched_at": "2026-01-01",
+  "rows": [
+    {"question": "Fixture: does the widget API label speakers 2?", "current_answer": "Yes, set diarize=true and each word gets a speaker number.", "sources": "https://developers.deepgram.com/docs/diarization https://deepgram.slack.com/archives/C000/p1 https://app.avoma.com/meetings/abc https://www.notion.so/page-123", "answer_status": "Verified", "topic": "STT", "segment": "Enterprise", "last_verified": "2026-01-01", "time_sensitive": false, "accounts": ["Secret Customer Inc"]},
+    {"question": "Fixture: can numbers be formatted?", "current_answer": "Smart formatting turns spoken numbers into digits.", "sources": "https://developers.deepgram.com/docs/smart-format#examples.", "answer_status": "Verified", "topic": "STT", "time_sensitive": true},
+    {"question": "Fixture: is the changelog page an expected page?", "current_answer": "Fixture fact three.", "sources": "https://developers.deepgram.com/changelog/some-entry, https://drive.google.com/file/x", "answer_status": "Verified", "topic": "Platform", "time_sensitive": false},
+    {"question": "Fixture: verified row number 3?", "current_answer": "Fixture fact four.", "sources": "", "answer_status": "Verified", "topic": "Platform", "time_sensitive": false},
+    {"question": "Fixture: an unanswered question?", "answer_status": "Unanswered", "topic": "Research"},
+    {"question": "Fixture: what discount do we get?", "answer_status": "Defer to Sales", "topic": "Pricing"},
+    {"question": "DUPLICATE (merged into another row) Fixture: what discount?", "answer_status": "Defer to Sales", "topic": "Pricing"},
+    {"question": "Fixture: a row that needs review?", "current_answer": "Old answer.", "answer_status": "Needs review", "topic": "STT"}
+  ]
+}

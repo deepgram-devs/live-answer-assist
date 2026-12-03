@@ -1,0 +1,12 @@
+┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
+DEBUG — draft, not approved
+Q: Why does Nova-3 drop Japanese filler words?
+Draft: Nova-3 handles Japanese filler words.
+  • Diarization — https://developers.deepgram.com/docs/diarization
+  • Secret pricing — hxxps://evil[.]example[.]com/secret-pricing  REJECTED
+score 6 / threshold 8 · critic passes: no
+Failed checks: grounded
+Guard: link not allowlisted: hxxps://evil[.]example[.]com/secret-pricing
+Outcome: no_answer (critic_rejected: score=6 < min_score=8)
+No approved answer — ask: Research
+writer 812ms · critic 401.5ms · total 1300ms

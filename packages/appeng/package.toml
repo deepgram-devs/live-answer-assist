@@ -1,0 +1,17 @@
+# Knowledge package: Applied Engineering. The public docs (the profile's sources.csv) are always
+# the base layer; this package adds the internal AppEng FAQ on top (knowledge only, never linked).
+name = "appeng"
+version = "1"
+description = "Applied Engineering: docs + internal AppEng FAQ"
+audience = "Applied Engineering"
+# Audience prompt, sources, [settings] and [routing] come from profiles/<profile>/profile.toml.
+profile = "appeng"
+# Written by the app's Sync FAQ now or scripts/build_package.py. data/ is gitignored: internal content.
+faq = "data/faq.json"
+
+# The app's "Sync FAQ now" (Home → Knowledge) reads the FAQ from Notion ("AppEng Customer FAQ" →
+# Questions) with the user's read-only Notion integration token (Settings → Keys). The Notion id
+# is internal: put it in data/faq_sync.toml (gitignored) as notion_data_source = "<id>", never
+# here (see README, "FAQ sync from the app").
+[faq_sync]
+notion_data_source = ""

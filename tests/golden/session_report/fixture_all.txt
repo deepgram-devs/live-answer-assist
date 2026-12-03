@@ -1,0 +1,42 @@
+20261129T103000Z.jsonl
+Session started 2026-11-29T10:30:00.000Z · replay · ui terminal · debug off
+package appeng 1 · writer claude-haiku-5-5 · critic claude-haiku-5-5 · min score 8 · stt nova (nova-3)
+semantic on · quote check off · answer cache on · notes off · git abc1234
+FAQ 2026-11-10-abc · docs cache 2026-11-28
+
+[00:01] status    listening (Ctrl-C to stop)
+[00:02] You       Thanks for joining.
+[00:05] Customer  Does Nova-3 support diarization?
+[00:07] CARD answer · Q: Does Nova-3 support diarization?
+          Answer: Yes, set diarize=true for pre-recorded and streaming.
+          Link: Speaker Diarization — https://developers.deepgram.com/docs/diarization
+          Outcome: card (card)
+          Draft: Yes, set diarize=true for pre-recorded and streaming.
+            • Speaker Diarization — https://developers.deepgram.com/docs/diarization
+          Ask: Product / Engineering
+          Score: 9 / threshold 8 · critic passes: yes
+          Timings: retrieve 4ms · writer 900ms · critic 700ms · latency 1800ms
+          Confidence: Medium · check PCI scope
+          Latency: 1.8s
+[00:12] Customer  Why is Japanese accuracy lower?
+[00:15] CARD no_answer · Q: Why is Japanese accuracy lower?
+          No approved answer — ask: Research (reason critic_rejected)
+          Outcome: no_answer (critic_rejected: failed checks=grounded)
+          Draft: Japanese uses a smaller model.
+            • Evil — hxxps://evil[.]example[.]com/x  REJECTED
+          Ask: Research
+          Score: 5 / threshold 8 · critic passes: no
+          Failed checks: grounded
+          Guard: link not allowlisted: hxxps://evil[.]example[.]com/x
+          Draft confidence: Low · check with the team
+          Timings: writer 1000ms · critic 800ms · latency 2400ms
+          Latency: 2.4s
+[00:20] Customer  How's the weather?
+[00:21] DRAFT no_card · Q: How's the weather?
+          Outcome: no_card (no_card)
+          Draft: (none)
+          Score: — / threshold 8 · critic passes: —
+          Timings: writer 600ms · latency 650ms
+          Latency: 0.7s
+[00:30] ERROR     error: RuntimeError
+[00:31] status    replay finished

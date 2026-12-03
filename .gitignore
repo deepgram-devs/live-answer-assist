@@ -1,0 +1,10 @@
+.venv/
+.cache/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+# Internal notes (e.g. a Notion export) are private: never commit them.
+/notes/
+/.notes/
+# Knowledge packages: data (internal FAQ, eval sets, indexes) is private; only package.toml is committed.
+/packages/*/data/

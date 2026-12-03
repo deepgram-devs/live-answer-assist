@@ -1,0 +1,427 @@
+## Approved pages (table of contents)
+Every page you may link, grouped by topic: title — description <url>. Use it to choose links. Facts for an answer come from the retrieved docs sections, not from these one-line descriptions.
+
+### Audio Intelligence
+- Getting started — An introduction to using Deepgram's audio intelligence features to analyze audio using Deepgram SDKs. <https://developers.deepgram.com/docs/audio-intelligence>
+- Feature overview — Below is a matrix of Deepgram's Speech-to-Text Intelligence features. Please refer to the corresponding documentation for more details. <https://developers.deepgram.com/docs/stt-intelligence-feature-overview>
+- Entity detection — Entity Detection identifies and extracts key entities from content in submitted audio. <https://developers.deepgram.com/docs/detect-entities>
+- Intent recognition — Intent Recognition recognizes speaker intent throughout a transcript. <https://developers.deepgram.com/docs/intent-recognition>
+- Sentiment analysis — Sentiment Analysis recognizes the sentiment throughout an entire transcript. <https://developers.deepgram.com/docs/sentiment-analysis>
+- Summarization — Summarization provides a brief summary of the audio. <https://developers.deepgram.com/docs/summarization>
+- Topic detection — Detects topics throughout a transcript. <https://developers.deepgram.com/docs/topic-detection>
+
+### Developer Tools
+- Deepgram CLI — Getting started — Transcribe audio, synthesize speech, and manage your Deepgram account — all from your terminal. <https://developers.deepgram.com/developer-tools/cli/getting-started>
+- CLI installation — Install the Deepgram CLI on macOS, Linux, and Windows. <https://developers.deepgram.com/developer-tools/cli/installation>
+- CLI authentication — Authenticate the Deepgram CLI with your API key. <https://developers.deepgram.com/developer-tools/cli/authentication>
+- Speech-to-text commands — Transcribe audio files, URLs, microphone, and stdin with the dg CLI. <https://developers.deepgram.com/developer-tools/cli/speech-to-text>
+- Text-to-speech commands — Synthesize speech from text with Deepgram Flux TTS and Aura models using the dg CLI. <https://developers.deepgram.com/developer-tools/cli/text-to-speech>
+- Text Intelligence commands — Analyze text for sentiment, topics, summaries, and intents using the dg CLI. <https://developers.deepgram.com/developer-tools/cli/text-intelligence>
+- Account management commands — Manage projects, API keys, team members, and usage with the dg CLI. <https://developers.deepgram.com/developer-tools/cli/account-management>
+- MCP server — Use the Deepgram CLI as an MCP server for AI coding tools. <https://developers.deepgram.com/developer-tools/cli/mcp-server>
+- Shell completion — Enable tab completion for bash, zsh, and fish shells. <https://developers.deepgram.com/developer-tools/cli/shell-completion>
+- Plugin system — Extend the Deepgram CLI with community-built plugins. <https://developers.deepgram.com/developer-tools/cli/plugins>
+- Agentic developer tools — Deepgram CLI, MCP servers, and agent skills — give your AI coding tools built-in knowledge of Deepgram APIs, docs, and starter apps. <https://developers.deepgram.com/developer-tools/agentic-tools>
+
+### Integrations
+- Build a Voice Agent with Pipecat and Deepgram — Build a real-time voice agent with Pipecat for pipeline orchestration, Deepgram Nova-3 for speech-to-text, and Deepgram Aura for text-to-speech. <https://developers.deepgram.com/docs/build-voice-agent-with-pipecat-and-deepgram>
+- Build a Voice Agent with LiveKit and Deepgram — Build a real-time voice agent with LiveKit for WebRTC transport, Deepgram Nova-3 for speech-to-text, and Deepgram Aura for text-to-speech. <https://developers.deepgram.com/docs/build-voice-agent-with-livekit-and-deepgram>
+- Calculate talk time analytics — Using Deepgram's speech-to-text API with diarization, you can gather the data you need to make informed decisions about your organization's interactions. <https://developers.deepgram.com/docs/calculate-talk-time-analytics>
+- Amazon Connect and Deepgram — Integrate Deepgram's speech-to-text (STT) and text-to-speech (TTS) models directly into Amazon Connect and Amazon Lex to power intelligent IVR systems and virtual voice agents. <https://developers.deepgram.com/docs/deepgram-with-amazon-connect>
+- AWS S3 Presigned URLs and Deepgram — Use S3 to send audio data to Deepgram and store transcripts from Deepgram directly in S3. <https://developers.deepgram.com/docs/using-aws-s3-presigned-urls-with-the-deepgram-api>
+- AudioCodes (LiveHub) and Deepgram STT — Learn how to integrate Deepgram STT with AudioCodes (LiveHub). <https://developers.deepgram.com/docs/integrate-deepgram-stt-with-audiocodes>
+- Genesys and Deepgram — Genesys is a cloud-based platform used by many organizations to manage their call centers. With our plug-and-play Genesys integration, you can have all of your Genesys calls transcribed by Deepgram. <https://developers.deepgram.com/docs/genesys-deepgram>
+- LiveKit and Deepgram — Build a real-time voice AI agent using LiveKit Agents with Deepgram speech-to-text and text-to-speech. <https://developers.deepgram.com/docs/livekit-integration>
+- Google Dialogflow CX and Deepgram — Dialogflow CX is a framework for building virtual agents. Learn how to incorporate Deepgram's transcription and text-to-speech for improved accuracy. <https://developers.deepgram.com/docs/use-deepgram-with-dialogflow-cx>
+- Make.com and Deepgram — Learn how to use Deepgram in Make.com workflows. <https://developers.deepgram.com/docs/makecom-deepgram-integration>
+- Pipecat and Deepgram — Build a real-time voice AI agent using Pipecat with Deepgram speech-to-text and text-to-speech. <https://developers.deepgram.com/docs/pipecat-integration>
+- Twilio and Deepgram STT — Transcribe a live phone call in real time with Twilio and Deepgram. <https://developers.deepgram.com/docs/twilio-and-deepgram-stt>
+- Twilio and Deepgram TTS — Stream real-time speech generated by Deepgram Flux TTS into a live Twilio phone call. <https://developers.deepgram.com/docs/twilio-and-deepgram-tts>
+- Zapier and Deepgram — Learn how to use Deepgram in Zapier automated workflows. <https://developers.deepgram.com/docs/zapier-integration>
+- Zoom and Deepgram — Learn how to transcribe Zoom meetings using Deepgram. <https://developers.deepgram.com/docs/integrate-deepgram-with-zoom>
+
+### LLM
+- Deepgram LLMs overview — Deepgram-hosted LLMs for voice agents, served from the /v1/think endpoint. Early Access. <https://developers.deepgram.com/docs/llm>
+- Get started with Deepgram LLMs — Send your first request to a Deepgram LLM and read the response. <https://developers.deepgram.com/docs/llm/getting-started>
+- Models overview — Compare Think-Fast and phoneLLM mini, the Deepgram LLMs available in Early Access. <https://developers.deepgram.com/docs/llm/models>
+- Request and response format — Every field the /v1/think endpoint accepts and returns, including streaming, function calling, and errors. <https://developers.deepgram.com/docs/llm/request-response-format>
+- Use in the Voice Agent — Run Think-Fast or phoneLLM mini as the think stage of a Deepgram Voice Agent with the deepgram provider. <https://developers.deepgram.com/docs/llm/voice-agent>
+- Build a cascaded agent — Wire Think-Fast between Flux STT and Flux TTS: the agent loop, streaming tokens to speech, and barge-in. <https://developers.deepgram.com/docs/llm/cascaded-agent>
+- Prompting Deepgram LLMs — Write system prompts and tool definitions that work well with Think-Fast and phoneLLM mini. <https://developers.deepgram.com/docs/llm/prompting>
+- Data retention and MIP — What Deepgram stores from /v1/think requests during Early Access, and which models can opt out of the Model Improvement Program. <https://developers.deepgram.com/docs/llm/data-retention>
+
+### Platform
+- Welcome to Deepgram's docs — Deepgram developer documentation — APIs, SDKs, and tools for speech-to-text, text-to-speech, voice agents, and audio intelligence. <https://developers.deepgram.com/home>
+- Support — Every way to get help with Deepgram, starting with the fastest. <https://developers.deepgram.com/support>
+- Make your first API request — Follow these steps to get started with Deepgram and make your first request. <https://developers.deepgram.com/guides/fundamentals/make-your-first-api-request>
+- Authenticating — Learn how to authenticate with Deepgram's API. <https://developers.deepgram.com/guides/fundamentals/authenticating>
+- Token-Based Auth — Generates a temporary JSON Web Token (JWT) with a 30-second TTL (Time To Live) for Deepgram APIs. <https://developers.deepgram.com/guides/fundamentals/token-based-authentication>
+- Model Metadata — Use the Models endpoint to determine which models you can access and returns metadata about those models. <https://developers.deepgram.com/guides/fundamentals/model-metadata>
+- Using custom add on parameters with SDKs — Learn how to use custom add on parameters to set arbitrary key/value pairs with the Deepgram SDKs. <https://developers.deepgram.com/guides/fundamentals/using-custom-parameters-sdks>
+- Tagging your usage data — Tagging allows you to label your requests for grouping & filtering usage reports. <https://developers.deepgram.com/guides/fundamentals/tagging-your-usage-data>
+- Managing projects — Learn about Deepgram Projects, which organize all of your Deepgram resources and consist of a set of users, a set of API Keys, and billing and monitoring settings. <https://developers.deepgram.com/guides/deep-dives/managing-projects>
+- Using multiple projects — Learn about scenarios in which it would be best to set up multiple Deepgram projects. <https://developers.deepgram.com/guides/deep-dives/using-multiple-projects>
+- Working with roles & API scopes — Learn how to use roles and API scope permissions when working with the Deepgram API and Console. <https://developers.deepgram.com/guides/deep-dives/working-with-roles>
+- Supported audio formats — Learn about audio formats and encoding supported by Deepgram. <https://developers.deepgram.com/docs/supported-audio-formats>
+- Deployment options — Learn about the deployment options available for Deepgram services. <https://developers.deepgram.com/docs/deployment-options>
+- Creating API keys — Learn about the fundamentals of creating API keys with the Deepgram Console or the Deepgram API. <https://developers.deepgram.com/docs/create-additional-api-keys>
+- Safely Removing Team Members With Active API Keys — Learn how to offboard team members without disrupting production services that rely on their API keys. <https://developers.deepgram.com/guides/deep-dives/safely-removing-team-members-with-active-api-keys>
+- Using the Sec-WebSocket-Protocol — Learn how to to use the Sec-WebSocket-Protocol with Deepgram APIs to send secure client side requests via web sockets. <https://developers.deepgram.com/docs/using-the-sec-websocket-protocol>
+- Logs & usage data — Learn how to use Deepgram's Log and Usage features. <https://developers.deepgram.com/docs/using-logs-usage>
+- Model Improvement Partnership Program — Learn about how Deepgram trains our AI models and how you can opt out of our Model Improvement Program. <https://developers.deepgram.com/docs/the-deepgram-model-improvement-partnership-program>
+- Working With Concurrency Rate Limits — Learn how to better handle concurrency rate limit issues when using Deepgram. <https://developers.deepgram.com/docs/working-with-concurrency-rate-limits>
+- Audio preprocessing & barge-in — When noise suppression and echo cancellation help speech-to-text — and when they hurt. <https://developers.deepgram.com/guides/deep-dives/audio-preprocessing-barge-in>
+- Understanding NAT port exhaustion — Learn how NAT port exhaustion causes intermittent connection failures and how to diagnose and resolve it in your environment. <https://developers.deepgram.com/docs/understanding-nat-port-exhaustion>
+- Deepgram API overview — Overview of all Deepgram REST and WebSocket APIs — voice agents, speech-to-text, text-to-speech, audio intelligence, text intelligence, and account management. <https://developers.deepgram.com/reference/deepgram-api-overview>
+- Authentication — Authenticating requests made to the Deepgram API <https://developers.deepgram.com/reference/authentication>
+- Regional endpoints — Use Deepgram's regional endpoints to keep data processing within specific geographic regions. <https://developers.deepgram.com/reference/regional-endpoints>
+- Configuring custom endpoints — Instructions for using Deepgram's regional, Dedicated, and self-hosted endpoints with your applications. <https://developers.deepgram.com/reference/custom-endpoints>
+- Errors — Errors you might encounter when making requests to the Deepgram API <https://developers.deepgram.com/docs/errors>
+- API rate limits — Understand the different service limits of Deepgram's APIs. <https://developers.deepgram.com/reference/api-rate-limits>
+- List projects <https://developers.deepgram.com/reference/manage/projects/list>
+- Get a project <https://developers.deepgram.com/reference/manage/projects/get>
+- Update a project <https://developers.deepgram.com/reference/manage/projects/update>
+- Delete a project <https://developers.deepgram.com/reference/manage/projects/delete>
+- Leave a project <https://developers.deepgram.com/reference/manage/projects/leave>
+- List project models <https://developers.deepgram.com/reference/manage/projects/models/list>
+- Get a project model <https://developers.deepgram.com/reference/manage/projects/models/get>
+- List all available models <https://developers.deepgram.com/reference/manage/models/list>
+- Get an available model <https://developers.deepgram.com/reference/manage/models/get>
+- List project keys <https://developers.deepgram.com/reference/manage/keys/list>
+- Create a project key <https://developers.deepgram.com/reference/manage/keys/create>
+- Get a project key <https://developers.deepgram.com/reference/manage/keys/get>
+- Delete a project key <https://developers.deepgram.com/reference/manage/keys/delete>
+- List project members <https://developers.deepgram.com/reference/manage/members/list>
+- Delete a Project Member <https://developers.deepgram.com/reference/manage/members/delete>
+- List Project Member Scopes <https://developers.deepgram.com/reference/manage/members/scopes/list>
+- Update Project Member Scopes <https://developers.deepgram.com/reference/manage/members/scopes/update>
+- List project invites <https://developers.deepgram.com/reference/manage/invites/list>
+- Create a project invite <https://developers.deepgram.com/reference/manage/invites/create>
+- Delete a project invite <https://developers.deepgram.com/reference/manage/invites/delete>
+- List project requests <https://developers.deepgram.com/reference/manage/requests/list>
+- Get a project request <https://developers.deepgram.com/reference/manage/requests/get>
+- Get project usage <https://developers.deepgram.com/reference/manage/usage/get>
+- List project usage fields <https://developers.deepgram.com/reference/manage/usage/list>
+- Get project usage breakdown <https://developers.deepgram.com/reference/manage/usage/breakdown/get>
+- Get project balances <https://developers.deepgram.com/reference/manage/billing/list>
+- Get a project balance <https://developers.deepgram.com/reference/manage/billing/get>
+- Get project billing breakdown <https://developers.deepgram.com/reference/manage/billing/breakdown/get>
+- List project billing fields <https://developers.deepgram.com/reference/manage/billing/fields/get>
+- List project purchases <https://developers.deepgram.com/reference/manage/billing/purchases/get>
+- Token-based authentication <https://developers.deepgram.com/reference/auth/tokens/grant>
+
+### SDKs
+- SDK feature matrix — A matrix of all Deepgram API features supported by our different SDKs. <https://developers.deepgram.com/sdks/sdk-features>
+
+### Self-Hosted
+- Introduction — Deepgram can be self-hosted on cloud infrastructure, bare metal, or through marketplace solutions like our Amazon SageMaker listings. <https://developers.deepgram.com/docs/self-hosted-introduction>
+- Deployment environments — Deepgram can be self-hosted using container orchestrators like Docker/Podman or Kubernetes, deployed as a managed service through Amazon SageMaker, or run on bare-metal servers. Supported cloud providers include AWS, GCP, Oracle, and Azure. <https://developers.deepgram.com/docs/self-hosted-deployment-environments>
+- Amazon SageMaker — Overview of running Deepgram on Amazon SageMaker AI. Compare benefits and tradeoffs versus self-hosted Docker or Kubernetes, review deployment options, and understand SageMaker pricing for Deepgram models. <https://developers.deepgram.com/docs/amazon-sagemaker>
+- Supported products — Deepgram products available as SageMaker Model Packages on the AWS Marketplace, and the GPU instance types each product supports. <https://developers.deepgram.com/docs/supported-products-sagemaker>
+- Requesting SageMaker Quota — How to check and increase AWS service quotas for SageMaker endpoint instance types (ml.g4dn.2xlarge, ml.g5.2xlarge, ml.g6.2xlarge, ml.g6e.2xlarge, ml.g7.2xlarge, ml.g7e.2xlarge, and the ml.g6e.4xlarge, ml.g7.4xlarge, and ml.g7e.4xlarge types used by non-English Flux TTS, and the *.12xlarge types used by Aura-2) required by Deepgram deployments. <https://developers.deepgram.com/docs/request-sagemaker-quota>
+- Subscribe on AWS Marketplace — Subscribe to a Deepgram SageMaker product through the AWS Marketplace console or API, find the Model Package ARN, and manage private offers. <https://developers.deepgram.com/docs/subscribe-aws-marketplace>
+- Deploy Deepgram on Amazon SageMaker — Create the SageMaker Model, Endpoint Configuration, and Endpoint with the AWS CLI or Boto3, pinning the inference AMI version that current Deepgram model packages require. <https://developers.deepgram.com/docs/deploy-amazon-sagemaker>
+- Deploy with Terraform — Deploy a Deepgram SageMaker Endpoint with Terraform using an AWS Marketplace Model Package ARN. Includes IAM role, endpoint configuration, auto-scaling, and optional environment variable overrides. <https://developers.deepgram.com/docs/terraform-deploy-sagemaker>
+- Configure Amazon SageMaker Deployments — Customize Deepgram services on Amazon SageMaker through environment variables that map to TOML configuration settings. <https://developers.deepgram.com/docs/configure-sagemaker-deployments>
+- Invoke a Deepgram SageMaker Endpoint — Send audio to a Deepgram SageMaker Endpoint using streaming or synchronous invocation, or through the Deepgram SDKs' SageMaker transport. <https://developers.deepgram.com/docs/invoke-sagemaker-endpoint>
+- Validate a Deepgram SageMaker Endpoint — Test a Deepgram SageMaker endpoint using the open-source client scripts in the dg-sagemaker repository, with one script per product and language. <https://developers.deepgram.com/docs/test-amazon-sagemaker-endpoint>
+- Update an Amazon SageMaker Endpoint — Roll out a newer Deepgram Model Package or a different model version on a SageMaker Endpoint that is already serving production traffic. <https://developers.deepgram.com/docs/update-amazon-sagemaker-endpoint>
+- Auto-Scaling SageMaker Endpoints — Compare real-time and asynchronous SageMaker endpoint types and choose the right autoscaling strategy for your Deepgram deployment. <https://developers.deepgram.com/docs/auto-scaling-sagemaker>
+- Auto-scaling real-time endpoints — Use the CloudWatch ConcurrentRequestsPerModel metric to automatically scale your Amazon SageMaker real-time endpoints based on concurrent in-flight requests. <https://developers.deepgram.com/docs/auto-scaling-sagemaker-streaming>
+- Auto-Scaling Asynchronous SageMaker Endpoints (Temporarily Unavailable) — Configure autoscaling with scale-to-zero for asynchronous Deepgram endpoints on Amazon SageMaker using queue-depth metrics. <https://developers.deepgram.com/docs/auto-scaling-sagemaker-async>
+- Observability for Amazon SageMaker — Use Amazon CloudWatch to monitor Deepgram SageMaker Endpoints. Covers key metrics like ConcurrentRequestsPerModel and FirstChunkLatency, enhanced per-instance metrics, CloudWatch Logs for Deepgram container output, and alarm configuration for proactive alerting. <https://developers.deepgram.com/docs/observability-sagemaker>
+- Prometheus & OpenTelemetry Metrics — Enable Amazon SageMaker detailed observability on Deepgram Endpoints to collect per-GPU, host, and container Prometheus metrics through an AWS-managed OpenTelemetry Collector, and query them with PromQL from CloudWatch or Prometheus-compatible observability tools. <https://developers.deepgram.com/docs/prometheus-otel-sagemaker>
+- Deepgram Enhanced Metrics — Reference for the CloudWatch metrics Deepgram SageMaker containers emit via Embedded Metric Format: billing metrics in the Deepgram/SageMakerInference namespace and per-feature usage metrics in the Deepgram/SelfHosted namespace, with dimensions, units, and example queries. <https://developers.deepgram.com/docs/enhanced-metrics-sagemaker>
+- Health checks & automatic recovery — Understand the health check contract between Deepgram containers and Amazon SageMaker: what the container reports while models load and while it serves traffic, how SageMaker replaces unhealthy instances, the WebSocket ping/pong requirement for streaming connections, and the health-related log lines to look for in CloudWatch. <https://developers.deepgram.com/docs/health-checks-sagemaker>
+- Security and compliance — Security and compliance for Deepgram on Amazon SageMaker: TLS requirements for API access, FIPS 140-3 endpoints for the control plane and inference traffic, FedRAMP coverage, network isolation for AWS Marketplace containers, container vulnerability scanning with no Critical or High CVEs, and VPC endpoint options for restricting access to your endpoint. <https://developers.deepgram.com/docs/security-and-compliance-sagemaker>
+- Use FIPS endpoints — How to configure boto3, the AWS SDKs, and the AWS CLI to reach Deepgram on Amazon SageMaker over FIPS 140-3 endpoints, including bidirectional streaming on port 8443, asynchronous endpoints on s3-fips, the IAM Identity Center caveat, and how to confirm a run used FIPS endpoints. <https://developers.deepgram.com/docs/fips-endpoints-sagemaker>
+- Troubleshooting — Diagnose Deepgram SageMaker Endpoints that fail to start, stay stuck in Creating, or return errors, using CloudWatch logs and the checks below. <https://developers.deepgram.com/docs/troubleshooting-sagemaker>
+- Docker/Podman — Docker and are popular container runtimes that allows you to run applications in isolated environments. This guide section discusses running Deepgram products in a self-hosted environment using Docker or Podman. <https://developers.deepgram.com/docs/dockerpodman>
+- Amazon Web Services — With Docker/Podman <https://developers.deepgram.com/docs/aws-docker-podman>
+- Google Cloud Platform — With Docker/Podman <https://developers.deepgram.com/docs/gcp-docker-podman>
+- Oracle Cloud Infrastructure — With Docker/Podman <https://developers.deepgram.com/docs/oci-docker-podman>
+- Microsoft Azure — With Docker/Podman <https://developers.deepgram.com/docs/azure-docker-podman>
+- Bare-metal servers — With Docker/Podman <https://developers.deepgram.com/docs/bare-metal>
+- Drivers and Container Orchestration Tools — With Docker/Podman <https://developers.deepgram.com/docs/drivers-and-containerization-platforms>
+- Kubernetes — Kubernetes, also known as K8s, is an open source system for automating deployment, scaling, and management of containerized applications. This guide section discusses running Deepgram products in a self-hosted environment using Kubernetes. <https://developers.deepgram.com/docs/kubernetes>
+- Amazon Web Services — With Kubernetes <https://developers.deepgram.com/docs/aws-k8s>
+- Google Cloud Platform — With Kubernetes <https://developers.deepgram.com/docs/gcp-k8s>
+- Self-managed Kubernetes — You can deploy Deepgram using Kubernetes which will provide a scalable instance of Deepgram's API and Engine services running on your own hardware or in your Kubernetes cloud environment. In this guide, we will look at how to deploy Deepgram on-premises with Kubernetes on a system with a Ubuntu operating system installed. ​ <https://developers.deepgram.com/docs/self-managed-kubernetes>
+- Securing your cluster — Deepgram strongly recommends regular reviews of the security posture of your self-hosted environment. In a Kubernetes context, this may include reviewing the of the official Kubernetes documentation, as well as any security guidance from your cloud provider. <https://developers.deepgram.com/docs/securing-your-cluster>
+- Troubleshooting — If you encounter any challenges while deploying or maintaining your Deepgram Self-Hosted services on Kubernetes, please consult this guide. <https://developers.deepgram.com/docs/k8s-troubleshooting>
+- Self service licensing & credentials — Learn how to deploy Deepgram Self-Hosted using self service. Deepgram’s self-serve self-hosted solution is available through both the Deepgram Console and the Deepgram API. <https://developers.deepgram.com/docs/self-hosted-self-service-tutorial>
+- Deploy speech-to-text (STT) services — With Docker/Podman <https://developers.deepgram.com/docs/deploy-stt-services>
+- Using the Flux STT model — Flux STT is a purpose-built, low-latency streaming speech-to-text model tailored for voice agent use cases. This article describes how to ensure Flux STT is present in your self-hosted Deepgram environment, the configuration steps, and key considerations unique to Flux STT. <https://developers.deepgram.com/docs/flux-self-hosted>
+- Deploy text-to-speech (TTS) services — Deploy Deepgram's TTS services including Aura-2 for conversational AI voice synthesis <https://developers.deepgram.com/docs/deploy-tts-services>
+- Deploying Flux TTS — Flux TTS is Deepgram's streaming-first, voice-agent-first speech synthesis model, served on the /v2/speak endpoint. This article describes how to enable Flux TTS in your self-hosted Deepgram environment, the configuration steps, and considerations unique to Flux TTS. <https://developers.deepgram.com/docs/deploy-flux-tts>
+- Deploy Voice Agent — Deploy Deepgram's Voice Agent API for self-hosted conversational AI with real-time speech-to-speech interactions <https://developers.deepgram.com/docs/deploy-voice-agent>
+- Status endpoint — Monitor self-hosted node health and readiness. <https://developers.deepgram.com/docs/self-hosted-status-endpoint>
+- Certificate status — Query certificate lifecycle dates for your self-hosted deployment. <https://developers.deepgram.com/docs/certificates-endpoint>
+- FIPS-compliant deployment — Deploy Deepgram Self-Hosted with FIPS-capable images for environments that require FIPS 140-3 cryptography. <https://developers.deepgram.com/docs/fips-compliant-deployment>
+- Deploy Deepgram on Modal — Deploy Deepgram as a Modal app for serverless, GPU-powered hosting of speech-to-text, text-to-speech, and Flux STT. <https://developers.deepgram.com/docs/deploy-deepgram-on-modal>
+- Configure Deepgram on Modal — Manage Deepgram Modal deployments by label, edit TOML configs and models on Modal Volumes, and configure deployments for STT or TTS. <https://developers.deepgram.com/docs/configure-deepgram-modal-deployment>
+- Configure Modal Resources — Configure hardware, autoscaling, and region selection for a Deepgram Modal deployment. <https://developers.deepgram.com/docs/modal-compute-and-autoscaling>
+- Scaling and deployment strategies — Once you have a basic running environment, there are a number of considerations to iterate towards a true production environment. Unlike our hosted offerings, concerns around scaling, maintenance, and security are fully managed by your team. However, we are happy to advise, including the information included in the following guides. <https://developers.deepgram.com/docs/scaling-and-deployment-strategies>
+- System maintenance — Periodically, you will update configuration files and models, install product updates for your self-hosted deployment, and rotate licensing credentials. A regularly updated system will be both more secure and more performant than a lagging one. <https://developers.deepgram.com/docs/maintaining>
+- Blue-green deployment — Blue-green deployments are an effective strategy for managing self-hosted updates, especially in cases when backwards compatibility is not maintained and multiple container dependencies exist. <https://developers.deepgram.com/docs/blue-green-deployment>
+- Auto-scaling — Auto-scaling is a complex endeavor. It is highly dependent on the application deployed, the use case of that application, and business needs and constraints. As such, this guide does not attempt to address all scenarios. A basic understanding of containerized infrastructure is assumed, and specific implementation details are out of scope save for some selected example configurations. References to other materials may also be provided where appropriate. <https://developers.deepgram.com/docs/autoscaling-best-practices>
+- Networking — Configure ingress and load balancing for self-hosted Deepgram streaming workloads. <https://developers.deepgram.com/docs/networking>
+- Metrics Guide — Monitoring system metrics is an important part of maintaining a healthy Deepgram Self-Hosted deployment. Metrics can also aid in decision making around scaling and performance concerns. To this end, Deepgram services publish a variety of metrics on exposed endpoints that you can query to determine system health. <https://developers.deepgram.com/docs/metrics-guide>
+- Ingress authentication — When deploying Deepgram's self-hosted API container with our and guides, your environment will only be accessible from within your private network. This should be sufficient for the majority of enterprise use cases. You can send requests from other services within your private network, or setup a proxy to allow requests from the public internet to pass through your existing application before being passed into your Deepgram Self-Hosted environment. <https://developers.deepgram.com/docs/self-hosted-ingress-auth>
+- Redact usage — Configure usage data redaction in your self-hosted Deepgram deployment to enhance privacy and comply with security requirements. <https://developers.deepgram.com/docs/self-hosted-redact-usage>
+- Log formats — Configure structured log output for self-hosted containers. <https://developers.deepgram.com/docs/log-formats>
+- Using Private Container Registries — Mirror Deepgram container images to a private registry (AWS ECR, GCP Artifact Registry) for faster autoscaling and tighter network security. <https://developers.deepgram.com/docs/using-private-container-registries>
+- Smart formatting — Understand how smart formatting behaves across Deepgram models and languages in self-hosted deployments, and how to enable NER formatting. <https://developers.deepgram.com/docs/self-hosted-smart-formatting>
+- Self-Hosted Add Ons — Learn about the different Deepgram Self-Hosted Add Ons you can leverage. <https://developers.deepgram.com/docs/self-hosted-add-ons>
+- License Proxy — For customers self-hosted Deepgram in production, we recommend the License Proxy, which is a caching proxy that communicates with the Deepgram-hosted license server to ensure uptime and simplify network security. <https://developers.deepgram.com/docs/license-proxy>
+- Prometheus Integration — Prometheus is a powerful monitoring and alerting toolkit, often used for collecting and querying various system metrics. This guide outlines the steps required to integrate Prometheus with an self-hosted instance. <https://developers.deepgram.com/docs/prometheus-integration>
+- Deepgram UniMRCP Plugin — Deepgram offers a plugin for speech recognition for the UniMRCP Server (UMS), which is a popular open-source project that offers cross-platform MRCP services. To use this plugin with self-hosted deployments, you must take some additional steps. <https://developers.deepgram.com/docs/deepgram-unimrcp-plugin>
+- Validate Deepgram Self-Hosted TTS — An open-source terminal utility for validating Deepgram Aura-2 text-to-speech on self-hosted deployments. <https://developers.deepgram.com/self-hosted/tools/tts-tui>
+- Using SDKs with Self-Hosted — Learn about how to use Deepgram SDKs with Deepgram Self-Hosted deployments. <https://developers.deepgram.com/docs/using-sdks-with-self-hosted>
+- List Project Self-Hosted Distribution Credentials <https://developers.deepgram.com/reference/self-hosted/distribution-credentials/list>
+- Create a Project Self-Hosted Distribution Credential <https://developers.deepgram.com/reference/self-hosted/distribution-credentials/create>
+- Get a Project Self-Hosted Distribution Credential <https://developers.deepgram.com/reference/self-hosted/distribution-credentials/get>
+- Delete a Project Self-Hosted Distribution Credential <https://developers.deepgram.com/reference/self-hosted/distribution-credentials/delete>
+
+### Speech-to-text
+- Getting started with speech-to-text <https://developers.deepgram.com/docs/stt/getting-started>
+- Getting started — An introduction to getting transcription data from pre-recorded audio files. <https://developers.deepgram.com/docs/pre-recorded-audio>
+- Feature overview — Below is a matrix of Deepgram's speech-to-text Pre-Recorded features. Please refer to the corresponding documentation for more details. <https://developers.deepgram.com/docs/stt-pre-recorded-feature-overview>
+- Template apps — Get up and running fast with our pre-recorded speech-to-text template applications, fully integrated with Deepgram out-of-the-box. <https://developers.deepgram.com/docs/stt-pre-recorded-template-apps>
+- Automatically Generating WebVTT & SRT Captions — Learn how to create ready-to-upload caption files for the web and broadcast. <https://developers.deepgram.com/docs/automatically-generating-webvtt-and-srt-captions>
+- Automatically transcribe and summarize phone calls — Learn how to use Twilio Functions and Deepgram's Summarization feature to transcribe and summarize phone calls before providing call participants with a phone call summary via SMS. <https://developers.deepgram.com/docs/automatically-transcribing-and-summarizing-phone-calls>
+- Getting Started with Deepgram Whisper Cloud — Deepgram Whisper Cloud is a fully managed API that gives you access to Deepgram’s version of OpenAI’s Whisper model. <https://developers.deepgram.com/docs/deepgram-whisper-cloud>
+- Generating and saving transcripts from the terminal — It can be helpful to know how to see and save Deepgram transcripts directly in your terminal. Learn how to use bash commands and scripts to execute directly in your terminal. <https://developers.deepgram.com/docs/generating-and-saving-transcripts-from-the-terminal>
+- Using callbacks to return transcripts to your server — Learn how to return transcripts to a callback URL sent to Deepgram's API. <https://developers.deepgram.com/docs/using-callbacks-to-return-transcripts-to-your-server>
+- When callback is not received — How to troubleshoot issues when a callback is not received. <https://developers.deepgram.com/docs/payload-too-large>
+- Multichannel vs Diarization — Compare Deepgram's Multichannel and Diarization features to better understand when to use each feature. <https://developers.deepgram.com/docs/multichannel-vs-diarization>
+- When to use keywords and search — Compare Deepgram's Keywords and Search features to better understand when to use each feature. <https://developers.deepgram.com/docs/keywords-vs-search>
+- Getting started with Flux STT — Flux STT is the first conversational speech recognition model built specifically for voice agents. Unlike traditional STT that just transcribes words, Flux STT understands conversational flow and automatically handles turn-taking. <https://developers.deepgram.com/docs/flux/quickstart>
+- Flux STT feature overview — A feature compatibility matrix for Deepgram Flux STT. <https://developers.deepgram.com/docs/flux/feature-overview>
+- Template apps — Get up and running fast with our Flux STT conversational template applications, fully integrated with Deepgram out-of-the-box. <https://developers.deepgram.com/docs/flux-template-apps>
+- End-of-turn detection parameters — Configure Flux STT's end-of-turn detection behavior with eot_threshold, eager_eot_threshold, and eot_timeout_ms. <https://developers.deepgram.com/docs/flux/configuration>
+- Flux STT Multilingual & language prompting — Use Flux STT Multilingual with language hints to get near-monolingual accuracy in 10 languages, or let the model auto-detect. <https://developers.deepgram.com/docs/flux/language-prompting>
+- Build a Flux STT-enabled voice agent — Build a cascaded voice agent using Flux STT for conversational transcription, an OpenAI LLM, and Deepgram Aura-2 text-to-speech. <https://developers.deepgram.com/docs/flux/agent>
+- Understanding the Flux STT state machine — Traditional STT+VAD requires you to build complex interruption logic. Flux STT handles this natively. <https://developers.deepgram.com/docs/flux/state>
+- Configure — Send a Configure message to update Flux STT stream settings in real-time without reconnecting. <https://developers.deepgram.com/docs/flux/configure>
+- Close Stream — Send a CloseStream message to close the WebSocket stream. <https://developers.deepgram.com/docs/flux/close-stream>
+- Force End Turn — Send a ForceEndTurn message to end the current turn immediately from an external signal. <https://developers.deepgram.com/docs/flux/force-end-turn>
+- Migrating from Nova-3 to Flux STT — Migrate from Nova-3 to Flux STT, Deepgram's conversational speech recognition purpose-built for interactive voice agents. <https://developers.deepgram.com/docs/flux/nova-3-migration>
+- Optimize voice agent latency with Eager End of Turn — Reduce end-to-end latency by preparing responses early with Eager End of Turn events. <https://developers.deepgram.com/docs/flux/voice-agent-eager-eot>
+- Bring your own turn detection — Keep your existing turn detection and drive Flux STT turn endings yourself with eot_threshold and ForceEndTurn. <https://developers.deepgram.com/docs/flux/own-turn-detection>
+- Getting started — An introduction to getting transcription data from live streaming audio in real time. <https://developers.deepgram.com/docs/live-streaming-audio>
+- Feature overview — Below is a matrix of Deepgram's speech-to-text streaming features. Please refer to the corresponding documentation for more details. <https://developers.deepgram.com/docs/stt-streaming-feature-overview>
+- Live Streaming Starter Kit — Deepgram's Live Streaming Starter Kit will take you step by step through the process of getting up and running with Deepgram's live streaming API. <https://developers.deepgram.com/docs/getting-started-with-the-streaming-test-suite>
+- Template apps — Get up and running fast with our streaming speech-to-text template applications, fully integrated with Deepgram out-of-the-box. <https://developers.deepgram.com/docs/stt-streaming-template-apps>
+- Close Stream — Send a CloseStream message to close the WebSocket stream. <https://developers.deepgram.com/docs/close-stream>
+- Finalize — Send a Finalize message to flush the WebSocket stream. <https://developers.deepgram.com/docs/finalize>
+- Audio Keep Alive — Send keep alive messages while streaming audio to keep the connection open. <https://developers.deepgram.com/docs/audio-keep-alive>
+- Configure — Send a Configure message to update keyterms and formatting features on a live Nova-3 stream without reconnecting. <https://developers.deepgram.com/docs/configure>
+- Speech Started — Speech Started sends a message when the start of speech is detected in live streaming audio. <https://developers.deepgram.com/docs/speech-started>
+- Utterance End — Utterance End sends a message when the end of speech is detected in live streaming audio. <https://developers.deepgram.com/docs/utterance-end>
+- Endpointing — Endpointing returns transcripts when pauses in speech are detected. <https://developers.deepgram.com/docs/endpointing>
+- Interim results — Interim Results provides preliminary results for streaming audio. <https://developers.deepgram.com/docs/interim-results>
+- End of speech detection while live streaming — Learn how to use End of Speech when transcribing live streaming audio with Deepgram. <https://developers.deepgram.com/docs/understanding-end-of-speech-detection>
+- Using interim results — Learn how Interim Results can be useful for streaming audio. <https://developers.deepgram.com/docs/using-interim-results>
+- Configure endpointing and interim results — Control when transcripts are returned during live streaming audio. <https://developers.deepgram.com/docs/understand-endpointing-interim-results>
+- Determining your audio format for live streaming audio — Learn how to determine if your audio is containerized or raw, and what this means for correctly formatting your requests to Deepgram's API. <https://developers.deepgram.com/docs/determining-your-audio-format-for-live-streaming-audio>
+- Measuring STT latency — Learn how to measure and analyze latency in speech-to-text transcription using Deepgram. <https://developers.deepgram.com/docs/measuring-streaming-latency>
+- STT Troubleshooting WebSocket, NET, and DATA Errors — Learn how to debug common real-time, live streaming transcription errors. <https://developers.deepgram.com/docs/stt-troubleshooting-websocket-data-and-net-errors>
+- Recovering From Connection Errors & Timeouts When Live Streaming — Learn how to implement real-time, live streaming transcription solutions for long-running audio streams. <https://developers.deepgram.com/docs/recovering-from-connection-errors-and-timeouts-when-live-streaming-audio>
+- Using lower-level WebSockets with the Deepgram streaming API — Learn how to implement using lower-level WebSockets with the Deepgram streaming API. <https://developers.deepgram.com/docs/lower-level-websockets>
+- Compare Flux STT to Nova-3 — Compare Flux STT to Nova-3 to understand the differences so you can choose the right model for your use case. <https://developers.deepgram.com/docs/flux/flux-nova-3-comparison>
+- Models & Languages Overview — An overview of Deepgram's speech-to-text models and supported languages. <https://developers.deepgram.com/docs/models-languages-overview>
+- Languages support — An overview of Deepgram's speech-to-text supported languages. <https://developers.deepgram.com/docs/language>
+- Language detection — Language Detection identifies the dominant language spoken in submitted audio. <https://developers.deepgram.com/docs/language-detection>
+- Multilingual Codeswitching — Transcribe conversations where speakers switch between multiple languages. <https://developers.deepgram.com/docs/multilingual-code-switching>
+- Nova-3 language prompting — Use language hints with Nova-3 multilingual to bias detection toward the languages you expect across 55 languages, or let the model auto-detect. <https://developers.deepgram.com/docs/nova-3-language-prompting>
+- Model options — Model options allows you to supply a model to use for speech-to-text. <https://developers.deepgram.com/docs/model>
+- Version — Version allows you to specify the version of the model you want to use to process your submitted audio. <https://developers.deepgram.com/docs/version>
+- Speaker Diarization — Diarize recognizes speaker changes and assigns a speaker to each word in the transcript. <https://developers.deepgram.com/docs/diarization>
+- Dictation — Dictation automatically formats spoken commands for punctuation into their respective punctuation marks. <https://developers.deepgram.com/docs/dictation>
+- Filler words — Filler Words can help transcribe interruptions in your audio, like "uh" and "um". <https://developers.deepgram.com/docs/filler-words>
+- Measurements — Measurements automatically formats spoken measurement units into their respective abbreviations. <https://developers.deepgram.com/docs/measurements>
+- Numerals — Numerals converts numbers from written format to numerical format. <https://developers.deepgram.com/docs/numerals>
+- Paragraphs — Paragraphs splits audio into paragraphs to improve transcript readability. <https://developers.deepgram.com/docs/paragraphs>
+- Profanity filtering — Profanity Filter looks for recognized profanity and replaces it with asterisks. <https://developers.deepgram.com/docs/profanity-filter>
+- Punctuation — Punctuation adds punctuation and capitalization to your transcript. <https://developers.deepgram.com/docs/punctuation>
+- Redaction — Redaction removes sensitive information from your transcripts. <https://developers.deepgram.com/docs/redaction>
+- Smart formatting — Smart Format can automatically format transcripts to improve readability. <https://developers.deepgram.com/docs/smart-format>
+- Supported entity types — A list of supported entity types. <https://developers.deepgram.com/docs/supported-entity-types>
+- Utterances — Utterances segments speech into meaningful semantic units. <https://developers.deepgram.com/docs/utterances>
+- Utterance Split — Utterance Split detects pauses between words in submitted audio. Used when the Utterances feature is enabled for pre-recorded audio. <https://developers.deepgram.com/docs/utterance-split>
+- Find and replace — Find and Replace searches for terms or phrases in submitted audio and replaces them. <https://developers.deepgram.com/docs/find-and-replace>
+- Keyterm Prompting — Keyterm Prompting allows you to improve Keyword Recall Rate (KRR) for important keyterms or phrases up to 90%. <https://developers.deepgram.com/docs/keyterm>
+- Keywords (legacy) — Keywords can boost or suppress specialized terminology. <https://developers.deepgram.com/docs/keywords>
+- Search — Search searches for terms or phrases in submitted audio. <https://developers.deepgram.com/docs/search>
+- Media Input Settings — Media input settings allow you to define the parameters for audio data submitted to for processing. <https://developers.deepgram.com/docs/media-input-settings>
+- Channels — Channels allows you to specify the number of independent audio channels your submitted audio contains. <https://developers.deepgram.com/docs/channels>
+- Encoding — Encoding allows you to specify the expected encoding of your submitted audio. <https://developers.deepgram.com/docs/encoding>
+- Multichannel — Multichannel transcribes each channel in submitted audio independently. <https://developers.deepgram.com/docs/multichannel>
+- Sample rate — Sample Rate allows you to specify the sample rate of your submitted audio. <https://developers.deepgram.com/docs/sample-rate>
+- Understanding word confidence scores — Use word-level confidence scores to detect transcription errors and assess transcript quality. <https://developers.deepgram.com/docs/confidence>
+- STT callback — Speech-to-text Callback allows you to have your submitted audio processed asynchronously. <https://developers.deepgram.com/docs/callback>
+- Tagging STT requests — Tagging allows you to label your requests for grouping & filtering usage reports. <https://developers.deepgram.com/docs/stt-tagging>
+- Extra Metadata — Extra Metadata allows you to label your requests for the purpose of identification in downstream processing. <https://developers.deepgram.com/docs/extra-metadata>
+- Redact usage — Redact usage replaces keyterms and other text you send as request parameters with `[REDACTED]` in Deepgram's usage records. <https://developers.deepgram.com/docs/redact-usage>
+- Migrating from Amazon Web Services (AWS) Transcribe to Deepgram — Learn how to migrate from Amazon Web Services (AWS) Transcribe to Deepgram. For developers who are using AWS Transcribe and and want to migrate to Deepgram. <https://developers.deepgram.com/docs/migrating-from-amazon-web-services-aws-transcribe-to-deepgram>
+- Migrating from Google Speech-to-Text (STT) to Deepgram — Learn how to migrate from Google's Speech-to-Text to Deepgram. For developers who are using Google Speech-to-Text and want to migrate to Deepgram. <https://developers.deepgram.com/docs/migrating-from-google-speech-to-text-stt-to-deepgram>
+- Migrating From OpenAI Whisper to Deepgram — Learn how to migrate from OpenAI Whisper to Deepgram. For developers or practitioners who are using OpenAI Whisper for transcription and are considering or actively moving to Deepgram. <https://developers.deepgram.com/docs/migrating-from-openai-whisper-to-deepgram>
+- Migrating from AssemblyAI Speech-to-Text to Deepgram — A step-by-step guide for developers to migrate from AssemblyAI to Deepgram speech-to-text. <https://developers.deepgram.com/docs/migrating-from-assembly-ai-speech-to-text-to-deepgram>
+- Live audio <https://developers.deepgram.com/reference/speech-to-text/listen-streaming>
+- Pre-recorded audio <https://developers.deepgram.com/reference/speech-to-text/listen-pre-recorded>
+- Turn-based audio (Flux STT) <https://developers.deepgram.com/reference/speech-to-text/listen-flux>
+
+### Text Intelligence
+- Getting started — An introduction to using Deepgram's text intelligence features to analyze text using Deepgram SDKs. <https://developers.deepgram.com/docs/text-intelligence>
+- Feature overview — Below is a matrix of Deepgram's Text Intelligence features. Please refer to the corresponding documentation for more details. <https://developers.deepgram.com/docs/text-intelligence-feature-overview>
+- Template apps — Get up and running fast with our text intelligence template applications, fully integrated with Deepgram out-of-the-box. <https://developers.deepgram.com/docs/text-intelligence-template-apps>
+- Intent recognition — Intent Recognition recognizes intent throughout the input text. <https://developers.deepgram.com/docs/text-intention-recognition>
+- Sentiment analysis — Sentiment Analysis recognizes sentiment throughout the inputed text. <https://developers.deepgram.com/docs/text-sentiment-analysis>
+- Summarization — Summarization provides a brief summary of the input text. <https://developers.deepgram.com/docs/text-summarization>
+- Topic detection — Topic Detection detects topics throughout the input text. <https://developers.deepgram.com/docs/text-topic-detection>
+- Tagging Intelligence Requests — Tagging allows you to label your requests for grouping & filtering usage reports. <https://developers.deepgram.com/docs/text-intelligence-tagging>
+- Text Intelligence callback — Text Intelligence Callback allows you to have your submitted text processed asynchronously. <https://developers.deepgram.com/docs/text-intelligence-callback>
+- Analyze text <https://developers.deepgram.com/reference/text-intelligence/analyze-text>
+
+### Text-to-speech
+- Models & languages overview — An overview of Deepgram's text-to-speech models and supported languages. <https://developers.deepgram.com/docs/tts-models-languages-overview>
+- Flux TTS overview — Flux TTS is Deepgram's voice-agent-first, streaming-first text-to-speech family, served on /v2/speak over both a real-time WebSocket and a batch REST transport. <https://developers.deepgram.com/docs/flux-tts/overview>
+- Getting started with Flux TTS — Flux TTS is Deepgram's streaming-first, voice-agent-first text-to-speech API. The /v2/speak WebSocket treats synthesis as a conversation — turn-based, interruptible, and context-aware — instead of a one-shot text-to-audio pipe. <https://developers.deepgram.com/docs/flux-tts/quickstart>
+- Flux TTS feature overview — A matrix of Flux TTS (/v2/speak) capabilities — the streaming-first, voice-agent-first text-to-speech surface. <https://developers.deepgram.com/docs/flux-tts/feature-overview>
+- Client messages — The messages you send to the Flux TTS /v2/speak WebSocket — Speak, Flush, Interrupt, Configure, and Close. <https://developers.deepgram.com/docs/flux-tts/client-messages>
+- Server messages — The messages Flux TTS sends back on /v2/speak — Connected, lifecycle and metadata events, interruption and configuration responses, warnings, errors, and the code reference. <https://developers.deepgram.com/docs/flux-tts/server-messages>
+- Interruption handling — Handle barge-in on the Flux TTS WebSocket — stop playback, send Interrupt, and use the server's text_spoken / text_remaining report to keep your LLM context in sync. <https://developers.deepgram.com/docs/flux-tts/interrupt-handling>
+- The speech lifecycle and state machine — How Flux TTS models a conversation as turns — Idle, Generating, Finalizing, Closing — and which events fire at each boundary. <https://developers.deepgram.com/docs/flux-tts/state>
+- Cross-turn context — How Flux TTS keeps prosody consistent across a multi-turn conversation by persisting model state — with no new API parameters to manage. <https://developers.deepgram.com/docs/flux-tts/context>
+- Getting started with Flux TTS batch (REST) — Synthesize a complete block of text into a single audio file with the Flux TTS batch endpoint — POST /v2/speak — for pre-rendering fixed audio. <https://developers.deepgram.com/docs/flux-tts/batch>
+- Flux TTS Voices & Languages — The Flux TTS voice catalog. Every voice is a flux-{voice}-{language} model string served on /v2/speak over both the streaming WebSocket and batch REST transports. <https://developers.deepgram.com/docs/flux-tts/voices>
+- Batch vs streaming: which should I use? — Both transports serve the same Flux TTS voices. Use streaming for live, conversational voice agents; use batch for pre-rendering fixed audio you know up front. <https://developers.deepgram.com/docs/flux-tts/batch-vs-streaming>
+- Voice agent integration patterns — Wire Flux TTS into a voice agent pipeline — the basic agent loop, barge-in handling, and streaming LLM output. <https://developers.deepgram.com/docs/flux-tts/voice-agent>
+- Template apps — Get up and running fast with our Flux TTS (/v2/speak) template applications, fully integrated with Deepgram out-of-the-box. <https://developers.deepgram.com/docs/flux-tts/template-apps>
+- Migrating from /v1/speak to Flux TTS — A step-by-step path from the /v1/speak WebSocket to the streaming-first /v2/speak Flux TTS surface, with a side-by-side of what changes. <https://developers.deepgram.com/docs/flux-tts/migrating>
+- Text-to-speech streaming — An introduction to using Deepgram's Aura text-to-speech API to convert streaming text into audio using WebSockets. <https://developers.deepgram.com/docs/tts-websocket>
+- Getting started — An introduction to using Deepgram's Aura streaming text-to-speech WebSocket API to convert streaming text into audio. <https://developers.deepgram.com/docs/streaming-text-to-speech>
+- Feature overview — Below is a matrix of Deepgram's Aura streaming text-to-speech Websocket API features. Please refer to the corresponding documentation for more details. <https://developers.deepgram.com/docs/tts-streaming-feature-overview>
+- Template apps — Get up and running fast with our Aura (/v1/speak) streaming text-to-speech template applications, fully integrated with Deepgram out-of-the-box. <https://developers.deepgram.com/docs/tts-streaming-template-apps>
+- Flush — Flush forces the generation of audio from Deepgram's internal text buffer. <https://developers.deepgram.com/docs/tts-ws-flush>
+- Clear — Clear will clear out Deepgram's internal text buffer. <https://developers.deepgram.com/docs/tts-ws-clear>
+- Close — Close will close the websocket connection immediately. <https://developers.deepgram.com/docs/tts-ws-close>
+- Text-to-speech REST — An introduction to using Deepgram's Aura text-to-speech API to convert text into audio using REST. <https://developers.deepgram.com/docs/tts-rest>
+- Getting started — An introduction to using Deepgram's Aura text-to-speech REST API to convert text into audio. <https://developers.deepgram.com/docs/text-to-speech>
+- Feature overview — Below is a matrix of Deepgram's Aura text-to-speech REST features. Please refer to the corresponding documentation for more details. <https://developers.deepgram.com/docs/tts-feature-overview>
+- Template apps — Get up and running fast with our text-to-speech REST template applications, fully integrated with Deepgram out-of-the-box. <https://developers.deepgram.com/docs/tts-rest-template-apps>
+- Voices and languages — An overview of Deepgram's Aura text-to-speech voice models <https://developers.deepgram.com/docs/tts-models>
+- Speed, pause, pronunciation — Adjust speaking speed, insert pauses, and override pronunciation for specific words with Flux TTS. <https://developers.deepgram.com/docs/tts-voice-controls>
+- Expressivity — Shift a Flux TTS voice's delivery register along a calm to animated axis with the expressivity parameter. <https://developers.deepgram.com/docs/tts-expressivity>
+- Media Output Settings — Deepgram provides support for generating audio output in various formats, each with specific encoding options. <https://developers.deepgram.com/docs/tts-media-output-settings>
+- Encoding — Encoding allows you to specify the expected encoding of your audio output. <https://developers.deepgram.com/docs/tts-encoding>
+- Bit rate — Bit Rate specifies the bit rate of the audio output. <https://developers.deepgram.com/docs/tts-bit-rate>
+- Container — Container specifies the file format wrapper for the output audio. <https://developers.deepgram.com/docs/tts-container>
+- Sample rate — Sample Rate specifies the sample rate for the output audio. <https://developers.deepgram.com/docs/tts-sample-rate>
+- Tagging TTS requests — Tagging allows you to label your requests for grouping & filtering usage reports. <https://developers.deepgram.com/docs/tts-tagging>
+- TTS callback — A text-to-speech Callback allows you to have your submitted text processed asynchronously. <https://developers.deepgram.com/docs/tts-callback>
+- Audio output streaming — Start streaming your text-to-speech REST audio as soon as the first byte arrives. <https://developers.deepgram.com/docs/streaming-the-audio-output>
+- Real-time TTS with WebSockets — Implement low-latency streaming text-to-speech using Deepgram's WebSocket API. <https://developers.deepgram.com/docs/tts-websocket-streaming>
+- Text chunking for TTS — Basic techniques for breaking text into chunks to reduce latency in text-to-speech applications. <https://developers.deepgram.com/docs/tts-text-chunking>
+- Formatting text for Aura-2 — Optimize Aura-2 text-to-speech generation quality <https://developers.deepgram.com/docs/improving-aura-2-formatting>
+- Handling audio issues in text-to-speech — Learn how to better handle audio issues when processing text-to-speech. <https://developers.deepgram.com/docs/handling-audio-issues-in-text-to-speech>
+- Sending LLM outputs to a WebSocket — Learn some tips and strategies to send LLM outputs to a Web Socket. <https://developers.deepgram.com/docs/send-llm-outputs-to-the-tts-web-socket>
+- Text Chunking for TTS REST Optimization — Text chunking is the process of breaking down text inputs into smaller, manageable chunks before processing. <https://developers.deepgram.com/docs/text-chunking-for-tts-optimization>
+- Text-to-speech latency — Learn some tips and strategies for minimizing latency in text-to-speech requests. <https://developers.deepgram.com/docs/text-to-speech-latency>
+- Text-to-speech prompting — Prompting text-to-speech with natural pauses or filler words can help to make your audio sound more natural. <https://developers.deepgram.com/docs/text-to-speech-prompting>
+- TTS Troubleshooting WebSocket, NET, and DATA Errors — Learn how to debug common real-time, live streaming text-to-speech errors. <https://developers.deepgram.com/docs/tts-troubleshooting-websocket-net-and-data-errors>
+- Continuous text stream <https://developers.deepgram.com/reference/text-to-speech/speak-streaming>
+- Single text request <https://developers.deepgram.com/reference/text-to-speech/speak-request>
+- Turn-based speech (Flux TTS) <https://developers.deepgram.com/reference/text-to-speech/speak-flux>
+- Flux Text to Speech (batch) <https://developers.deepgram.com/reference/speak/v-2/audio/generate>
+
+### Trust & Security
+- Your Data at Deepgram — How Deepgram handles your audio, text, and transcripts: what we store, how long we keep it, where it is processed, and the controls you have over each. <https://developers.deepgram.com/trust-security/your-data>
+- Security Policy — Learn about Deepgram's commitment to maintaining a company culture that values information security and data privacy <https://developers.deepgram.com/trust-security/security-policy>
+- Data Privacy Compliance — Learn about Deepgram data privacy compliance frameworks and certifications. <https://developers.deepgram.com/trust-security/data-privacy-compliance>
+- Information Security & Privacy Statement — Review Deepgram's information security and privacy statement. <https://developers.deepgram.com/trust-security/information-security-privacy>
+
+### Voice Agent
+- Getting started — Build real-time, interactive voice agents powered by Deepgram's speech-to-text, LLM integration, and text-to-speech, all over a single WebSocket connection. <https://developers.deepgram.com/docs/voice-agent>
+- Architecture overview — One API for the entire voice conversation — listening, thinking, and speaking over a single connection. <https://developers.deepgram.com/docs/voice-agent-architecture>
+- Build a Voice Agent — Learn how to build a real-time voice agent using Deepgram's Agent API. <https://developers.deepgram.com/docs/build-a-voice-agent>
+- Build a Voice Agent with Python — Create a real-time voice agent using the Deepgram Python SDK. <https://developers.deepgram.com/docs/build-a-voice-agent-python>
+- Build a Voice Agent with JavaScript — Create a real-time voice agent using the Deepgram JavaScript SDK. <https://developers.deepgram.com/docs/build-a-voice-agent-javascript>
+- Build a Voice Agent with C# — Create a real-time voice agent using the Deepgram .NET SDK. <https://developers.deepgram.com/docs/build-a-voice-agent-csharp>
+- Build a Voice Agent with Go — Create a real-time voice agent using the Deepgram Go SDK. <https://developers.deepgram.com/docs/build-a-voice-agent-go>
+- Feature overview — Below is a matrix of Deepgram's Voice Agent API features. Please refer to the corresponding documentation for more details. <https://developers.deepgram.com/docs/voice-agent-feature-overview>
+- Template apps — Get up and running fast with our Voice Agent template applications, fully integrated with Deepgram out-of-the-box. <https://developers.deepgram.com/docs/voice-agent-template-apps>
+- Configure the Voice Agent — Learn about the voice agent configuration options for the agent, and both input and output audio. <https://developers.deepgram.com/docs/configure-voice-agent>
+- STT models — An overview of the speech-to-text models you can use with the Voice Agent API. <https://developers.deepgram.com/docs/voice-agent-stt-models>
+- LLM models — An overview of the LLM providers and models you can use with the Voice Agent API. <https://developers.deepgram.com/docs/voice-agent-llm-models>
+- Think Live — Deepgram's Think Live model runs alongside your reasoning LLM and manages the floor: when to hold it, when to yield it, and when a short "mhmm" beats waiting for a full LLM turn. <https://developers.deepgram.com/docs/voice-agent-think-live>
+- TTS models — An overview of text-to-speech providers and models you can use with the Voice Agent API. <https://developers.deepgram.com/docs/voice-agent-tts-models>
+- Media inputs & outputs — Use different media inputs and outputs when using the Voice Agent API. <https://developers.deepgram.com/docs/voice-agent-media-inputs-outputs>
+- Prompting Voice Agents — Write effective system prompts that shape how your voice agent behaves on a live call. <https://developers.deepgram.com/docs/prompting-voice-agents>
+- Multilingual Voice Agents — Pick the right STT and TTS models for a voice agent that speaks more than one language. <https://developers.deepgram.com/docs/multilingual-voice-agent>
+- Maintaining context — Every lever the Voice Agent API gives you for shaping what the agent knows and remembers across a session. <https://developers.deepgram.com/docs/voice-agent-conversation-context>
+- Reusable agent configurations — Learn how to create, store, and reuse agent configurations for the Voice Agent API. <https://developers.deepgram.com/docs/reusable-agent-configurations>
+- Function calling — Understand how Voice Agents interact with external APIs and services. <https://developers.deepgram.com/docs/voice-agents-function-calling>
+- Build a function call — Learn how to build a Function Call to use with your Agent. <https://developers.deepgram.com/docs/build-a-function-call>
+- Function Call Request — Server-initiated message requesting a function call, to be handled by either client or server <https://developers.deepgram.com/docs/voice-agent-function-call-request>
+- Function Call Response — Message containing the result of a function call, sent by client or server <https://developers.deepgram.com/docs/voice-agent-function-call-response>
+- Function call context — Provide function call context as part of the conversation history when starting a new Voice Agent session. <https://developers.deepgram.com/docs/voice-agent-function-call-context>
+- Browser Agent SDK — Four composable packages that connect your web app to Deepgram's Voice Agent API. Works with any JavaScript framework. Ship in minutes, customize for months. <https://developers.deepgram.com/docs/browser-agent-overview>
+- JavaScript SDK — API reference for @deepgram/agents — the core WebSocket session, microphone capture, and audio playback with volume and frequency analysis for browser-based voice agents. <https://developers.deepgram.com/docs/browser-agent-javascript>
+- React hooks & provider — API reference for @deepgram/react — AgentProvider, connection state hooks, playback-aware mode tracking, conversation hooks, component-scoped client tools, and standalone useDeepgramAgent for simpler apps. <https://developers.deepgram.com/docs/browser-agent-react>
+- React UI components — API reference for @deepgram/ui — composable components for building voice agent UIs with Deepgram. Includes orb visualizer, waveforms, frequency bars, conversation display, and CSS custom property theming. <https://developers.deepgram.com/docs/browser-agent-react-ui>
+- Widget Embedding Guide — How to embed the Deepgram voice agent widget on any web page. Covers CDN and ES module installation, six layout modes, theming with design tokens, callbacks, and programmatic teardown. <https://developers.deepgram.com/docs/browser-agent-widget>
+- Build a multi-agent architecture — Create a multi-agent architecture using Deepgram's Voice Agent API, where specialized agents handle different phases of customer interactions through seamless handoffs. <https://developers.deepgram.com/docs/multi-agent-architecture>
+- Build an inbound telephony agent — Learn how to build an inbound telephony agent, enabling your customers to dial a phone number and talk to an AI receptionist <https://developers.deepgram.com/docs/inbound-telephony-agent>
+- Build an inbound telephony agent with Plivo — Learn how to build an inbound telephony agent with Plivo, enabling your customers to dial a phone number and talk to an AI customer support agent <https://developers.deepgram.com/docs/inbound-telephony-agent-plivo>
+- Build an outbound telephony agent — Create an outbound telephony agent that enables an AI voice agent to call users to follow up on inbound requests. <https://developers.deepgram.com/docs/outbound-telephony-agent>
+- Build an outbound telephony agent with Plivo — Create an outbound telephony agent with Plivo that enables an AI voice agent to call users to follow up on trial signups and demo requests. <https://developers.deepgram.com/docs/outbound-telephony-agent-plivo>
+- Twilio and Deepgram Voice Agent — Build a real-time phone agent that bridges Twilio call audio to the Deepgram Voice Agent API, a single WebSocket that runs speech-to-text, the LLM, text-to-speech, and turn-taking, including barge-in. <https://developers.deepgram.com/docs/twilio-and-deepgram-voice-agent>
+- Plivo and Deepgram Voice Agent — Build a real-time phone agent that connects Plivo call audio to the Deepgram Voice Agent API, for inbound and outbound calls. <https://developers.deepgram.com/docs/plivo-and-deepgram-voice-agent>
+- Genesys Cloud CX and Deepgram Voice Agent — Learn how to integrate Genesys Cloud CX with the Deepgram Voice Agent API for real-time conversational AI using the Genesys Audio Connector. <https://developers.deepgram.com/docs/genesys-and-deepgram-voice-agent>
+- Amazon Connect and Deepgram Voice Agent — Learn how to integrate Amazon Connect telephony with Deepgram Voice Agent to build real-time conversational AI with function calling. <https://developers.deepgram.com/docs/amazon-connect-and-deepgram-voice-agent>
+- AudioCodes (LiveHub) and Deepgram Voice Agent API — Learn how to integrate Deepgram Voice Agent API with AudioCodes (LiveHub). <https://developers.deepgram.com/docs/integrate-deepgram-voice-agent-with-audiocodes>
+- Inputs: client messages — Client messages you can send to the server to control the Voice Agent. <https://developers.deepgram.com/docs/voice-agent-inputs>
+- Settings — Send a Settings message to configure the voice agent's behavior, audio formats, and provider configurations before starting the conversation. <https://developers.deepgram.com/docs/voice-agent-settings>
+- Update Listen — Update the Listen configuration on the fly — switch the STT model and language, and adjust EOT thresholds and keyterms — without restarting the session. <https://developers.deepgram.com/docs/voice-agent-update-listen>
+- Update Think — Send a message to replace the Think provider in the middle of a conversation. <https://developers.deepgram.com/docs/voice-agent-update-think>
+- Update Speak — Send a message to change the Speak model in the middle of a conversation. <https://developers.deepgram.com/docs/voice-agent-update-speak>
+- Update Prompt — Send a message to update the system prompt of the agent. <https://developers.deepgram.com/docs/voice-agent-update-prompt>
+- Inject Agent — Send a message to immediately trigger an Agent statement. <https://developers.deepgram.com/docs/voice-agent-inject-agent-message>
+- Inject User — Send a text based message to the agent. <https://developers.deepgram.com/docs/voice-agent-inject-user-message>
+- Force End Turn — End the current turn immediately. <https://developers.deepgram.com/docs/voice-agent-force-end-turn>
+- Agent Keep Alive — Send periodic `KeepAlive` messages to prevent the WebSocket from timing out during long silences. <https://developers.deepgram.com/docs/agent-keep-alive>
+- Outputs: server events — Server messages you will receive from the Agent server. <https://developers.deepgram.com/docs/voice-agent-outputs>
+- Welcome — Receive a welcome message from the server to confirm the websocket has opened. <https://developers.deepgram.com/docs/voice-agent-welcome-message>
+- Settings Applied — Confirms the server has successfully received and applied the Settings message. <https://developers.deepgram.com/docs/voice-agent-setting-applied-message>
+- Conversation Text — Facilitates real-time communication by relaying spoken statements from both the user and the agent. <https://developers.deepgram.com/docs/voice-agent-conversation-text>
+- User Started Speaking — Notifies the client that the user has begun speaking. <https://developers.deepgram.com/docs/voice-agent-user-started-speaking>
+- Agent Thinking — Informs the client when the agent is processing information. <https://developers.deepgram.com/docs/voice-agent-agent-thinking>
+- Function Call Cancelled — Tells the client that a function call it already received will not be used, because the user started speaking again, either before or after the turn was confirmed. <https://developers.deepgram.com/docs/voice-agent-function-call-cancelled>
+- Acknowledgements — Server confirms that an `Update*` message has been applied. <https://developers.deepgram.com/docs/voice-agent-acknowledgements>
+- Agent Audio Done — The server sends `AgentAudioDone` after streaming the final audio chunk for an agent utterance. <https://developers.deepgram.com/docs/voice-agent-agent-audio-done>
+- Errors & Warnings — Server sends `Error` for fatal failures and `Warning` for non-fatal issues. <https://developers.deepgram.com/docs/voice-agent-errors-warnings>
+- Latency Report — Provides a detailed STT, LLM, and TTS latency breakdown for each turn. <https://developers.deepgram.com/docs/voice-agent-latency-report>
+- History — Provide conversation and function call history when starting a new Voice Agent session. <https://developers.deepgram.com/docs/voice-agent-history>
+- Voice Agent TTS controls — Apply speed, expressivity, pronunciation, and pacing controls inside Voice Agent sessions. <https://developers.deepgram.com/docs/voice-agent-tts-controls>
+- Voice Agent message flow — Implement the correct WebSocket message sequence for Voice Agent conversations. <https://developers.deepgram.com/docs/voice-agent-message-flow>
+- Speculative replies & turn confirmation — The agent starts building a reply before it is certain the user has finished speaking. Audio waits for confirmation. Function calls do not, unless you ask them to. <https://developers.deepgram.com/docs/voice-agent-speculative-replies>
+- Session observability — Log client and server WebSocket messages for per-session, turn-by-turn observability into transcripts, agent behavior, function calls, errors, and latency. <https://developers.deepgram.com/docs/voice-agent-observability>
+- Voice Agent audio & playback — Learn some strategies for dealing with audio and playback issues. <https://developers.deepgram.com/docs/voice-agent-audio-playback>
+- Voice Agent adaptive echo cancellation — Learn some tips and strategies for dealing with echo cancellation. <https://developers.deepgram.com/docs/voice-agent-echo-cancellation>
+- Build a Voice Agent <https://developers.deepgram.com/reference/voice-agent/voice-agent>
+- Think Models <https://developers.deepgram.com/reference/voice-agent/think-models>
+- Create agent configuration <https://developers.deepgram.com/reference/voice-agent/agent-configurations/create-agent-configuration>
+- List agent configurations <https://developers.deepgram.com/reference/voice-agent/agent-configurations/list-agent-configurations>
+- Get agent configuration <https://developers.deepgram.com/reference/voice-agent/agent-configurations/get-agent-configuration>
+- Update Agent Metadata <https://developers.deepgram.com/reference/voice-agent/agent-configurations/update-agent-metadata>
+- Delete agent configuration <https://developers.deepgram.com/reference/voice-agent/agent-configurations/delete-agent-configuration>
+- Create agent variable <https://developers.deepgram.com/reference/voice-agent/agent-variables/create-agent-variable>
+- List agent variables <https://developers.deepgram.com/reference/voice-agent/agent-variables/list-agent-variables>
+- Get agent variable <https://developers.deepgram.com/reference/voice-agent/agent-variables/get-agent-variable>
+- Update agent variable <https://developers.deepgram.com/reference/voice-agent/agent-variables/update-agent-variable>
+- Delete agent variable <https://developers.deepgram.com/reference/voice-agent/agent-variables/delete-agent-variable>
+
+### Other
+- Deepgram on GitHub — public SDKs and examples <https://github.com/deepgram>

@@ -1,0 +1,38 @@
+# Deepgram docs
+
+## Instructions for AI Agents
+
+- For clean Markdown of any page, append `.md` to the page URL
+- [Not a page](https://developers.deepgram.com/docs/instructions-only.md): outside included sections
+
+## Docs
+
+- [Welcome to Deepgram's docs](https://developers.deepgram.com/home.md): Deepgram developer documentation.
+- [Ask AI](https://developers.deepgram.com/ask-ai.md): Get instant answers
+- [Changelog](https://developers.deepgram.com/changelog/llms.txt)
+- [Old release](https://developers.deepgram.com/changelog/2024/release.md): changelog page
+- [CLI installation](https://developers.deepgram.com/developer-tools/cli/installation.md): Install the Deepgram CLI.
+- [Authenticating](https://developers.deepgram.com/guides/fundamentals/authenticating.md): Learn how to authenticate.
+- [Supported audio formats](https://developers.deepgram.com/docs/supported-audio-formats.md): Formats we accept.
+- [Getting started](https://developers.deepgram.com/docs/voice-agent.md): Build a voice agent.
+- [Function calling](https://developers.deepgram.com/docs/voice-agents-function-calling.md)
+- [Getting started with speech-to-text](https://developers.deepgram.com/docs/stt/getting-started.md): STT intro.
+- [Speaker Diarization](https://developers.deepgram.com/docs/diarization.md): Recognize speaker changes.
+- [Getting started with Flux STT](https://developers.deepgram.com/docs/flux/quickstart.md): Flux quickstart.
+- [Speaker Diarization again](https://developers.deepgram.com/docs/diarization.md): duplicate entry
+- [Elsewhere](https://example.com/docs/other.md): not a Deepgram docs page
+
+## API Docs
+
+- REST API > Voice Agent [Build a Voice Agent](https://developers.deepgram.com/reference/voice-agent/voice-agent.md)
+- REST API > Manage > Keys [List project keys](https://developers.deepgram.com/reference/manage/keys/list.md): List keys.
+
+## OpenAPI Specification
+
+The raw OpenAPI 3.1 specification for this API is available at:
+- [OpenAPI JSON](https://developers.deepgram.com/openapi.json)
+- [OpenAPI YAML](https://developers.deepgram.com/openapi.yaml)
+
+## AsyncAPI Specification
+
+- [AsyncAPI JSON](https://developers.deepgram.com/asyncapi.json)

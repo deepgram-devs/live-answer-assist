@@ -1,0 +1,10 @@
+{"id": "gb-01", "question": "can the transcript like hide the swear words", "source_id": "out-01", "source_set": "outside"}
+{"id": "gb-02", "question": "can you just ping our server when its done instead of us waiting a sync", "source_id": "out-02", "source_set": "outside"}
+{"id": "gb-03", "question": "we dont know what language theyll speak can it figure it out", "source_id": "out-04", "source_set": "outside"}
+{"id": "gb-04", "question": "agent and caller are on separate tracks can we get a transcript for each side", "source_id": "out-09", "source_set": "outside"}
+{"id": "gb-05", "question": "if nobodys talking does the live stream connection just drop", "source_id": "out-10", "source_set": "outside"}
+{"id": "gb-06", "question": "browser wont let me set the auth header on the web socket how do i log in", "source_id": "out-12", "source_set": "outside"}
+{"id": "gb-07", "question": "can the on prem version run in fips mode for government", "source_id": "out-21", "source_set": "outside"}
+{"id": "gb-08", "question": "which voice model should a new project use flocks tts or or aura", "source_id": "out-25", "source_set": "outside"}
+{"id": "gb-09", "question": "people pause mid sentence and it chops them up can it wait longer", "source_id": "out-30", "source_set": "outside"}
+{"id": "gb-10", "question": "what does point nine three confidence mean is that like percent right", "source_id": "out-37", "source_set": "outside"}

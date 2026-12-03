@@ -1,0 +1,138 @@
+{
+  "v": 1,
+  "meta": {
+    "package": "appeng",
+    "started_at": "2026-11-24T06:40:26Z",
+    "faq": {
+      "fetched_at": "2026-11-17",
+      "source": "notion AppEng Customer FAQ / Questions"
+    },
+    "package_faq": {
+      "version": "2026-11-17-196a8e3b",
+      "synced_at": "2026-11-17T00:00:00Z",
+      "row_count": 87
+    },
+    "frozen_at": "2026-11-18T00:03:50Z",
+    "docs_cache_date": "2026-11-23T21:02:57Z",
+    "git": {
+      "commit": "f985c5c",
+      "dirty": true
+    },
+    "models": {
+      "writer": "claude-haiku-5-5",
+      "critic": "claude-haiku-5-5",
+      "judge": "claude-haiku-5-5"
+    },
+    "min_score": 8,
+    "prompts": "repo",
+    "semantic": true,
+    "runs": 5,
+    "concurrency": 4,
+    "limit": null,
+    "retrieval": "hybrid",
+    "finished_at": "2026-11-24T06:46:28Z",
+    "cost": {
+      "usd_approx": 7.4706,
+      "unpriced_models": [],
+      "note": "approximate: token counts x list prices in PRICES_PER_MTOK"
+    },
+    "usage": {
+      "claude-haiku-5-5": {
+        "calls": 1180,
+        "input": 3864729,
+        "output": 161827,
+        "cache_write": 0,
+        "cache_read": 27966914
+      }
+    },
+    "interrupted": false
+  },
+  "consistency": {
+    "heldout": {
+      "questions": 52,
+      "runs_per_question": {
+        "min": 5,
+        "max": 5
+      },
+      "all_same": 20,
+      "all_same_pct": 38.5,
+      "modal_share_mean": 0.823,
+      "flipped": {
+        "total": 32,
+        "input_varied": 0,
+        "same_input": 32,
+        "input_unknown": 0
+      },
+      "flips": {
+        "correct<->error": 2,
+        "correct<->redirect": 30,
+        "correct<->wrong": 1,
+        "redirect<->error": 1
+      },
+      "input_varied": {
+        "any": 0,
+        "retrieval": 0,
+        "transcript": 0
+      }
+    },
+    "outside": {
+      "questions": 41,
+      "runs_per_question": {
+        "min": 5,
+        "max": 5
+      },
+      "all_same": 27,
+      "all_same_pct": 65.9,
+      "modal_share_mean": 0.893,
+      "flipped": {
+        "total": 14,
+        "input_varied": 0,
+        "same_input": 14,
+        "input_unknown": 0
+      },
+      "flips": {
+        "correct<->nothing": 5,
+        "correct<->redirect": 8,
+        "redirect<->nothing": 4,
+        "wrong<->nothing": 1,
+        "wrong<->redirect": 2
+      },
+      "input_varied": {
+        "any": 0,
+        "retrieval": 0,
+        "transcript": 0
+      }
+    },
+    "heldout+outside": {
+      "questions": 93,
+      "runs_per_question": {
+        "min": 5,
+        "max": 5
+      },
+      "all_same": 47,
+      "all_same_pct": 50.5,
+      "modal_share_mean": 0.854,
+      "flipped": {
+        "total": 46,
+        "input_varied": 0,
+        "same_input": 46,
+        "input_unknown": 0
+      },
+      "flips": {
+        "correct<->error": 2,
+        "correct<->nothing": 5,
+        "correct<->redirect": 38,
+        "correct<->wrong": 1,
+        "redirect<->error": 1,
+        "redirect<->nothing": 4,
+        "wrong<->nothing": 1,
+        "wrong<->redirect": 2
+      },
+      "input_varied": {
+        "any": 0,
+        "retrieval": 0,
+        "transcript": 0
+      }
+    }
+  }
+}

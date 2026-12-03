@@ -1,0 +1,35 @@
+20261120T100014Z.jsonl
+Session started 2026-11-20T10:00:21.000Z · replay · ui window · debug on
+package appeng 1.2 · writer w · critic c · min score 8 · stt deepgram (nova-3)
+semantic on · quote check off · answer cache off · notes off · git abc
+FAQ 2026-11-01 · docs cache 2026-11-02
+
+[00:14] You       hello [31m there
+[00:21] Customer  Does Nova-3 support diarization?
+[00:28] CARD answer · Q: Does Nova-3 support diarization?
+          Answer: Yes.
+          Link: Diar — https://developers.deepgram.com/docs/diarization
+          Outcome: card
+          Draft: Yes see hxxps://evil[.]example[.]com/x
+            • Diar — https://developers.deepgram.com/docs/diarization
+            • Evil — hxxps://evil[.]example[.]com/a  REJECTED
+          Score: 9 / threshold 8 · critic passes: yes
+          Guard: guard tripped on hxxps://bad[.]example[.]org
+          Timings: writer 900ms · latency 1800ms
+          Confidence: High
+          Latency: 1.8s
+[00:42] Customer  What does it cost?
+[00:49] CARD no_answer · Q: What does it cost?
+          No approved answer — ask: Account team (reason critic)
+          Outcome: no_answer (score 5 < 8)
+          Draft: Draft says it is 0.0043 per minute
+            • Smart — https://developers.deepgram.com/docs/smart-format
+          Score: 5 / threshold 8 · critic passes: no
+          Failed checks: no_commitments
+          Draft confidence: Low · draft confidence note
+          Latency: 0.0s
+[01:03] DRAFT error · Q: orphan draft
+          Outcome: error (timeout)
+          Draft: (none)
+          Score: — / threshold 8 · critic passes: —
+[01:17] ERROR     boom error

@@ -1,0 +1,258 @@
+{
+  "description": "Offline retrieval eval: realistic customer questions -> acceptable allowlisted pages. A case is a hit if any acceptable URL is among the pages of the top-k retrieved chunks. 'prior' turns are fed to CallSearch first (topic carryover).",
+  "k": 6,
+  "cases": [
+    {
+      "id": "python-sdk-async",
+      "question": "Does the Python SDK support async for live streaming?",
+      "acceptable": ["https://developers.deepgram.com/sdks/sdk-features", "https://github.com/deepgram"]
+    },
+    {
+      "id": "python-sdk-a-sync-mistranscribed",
+      "question": "Does the Python SDK support a sync for live streaming?",
+      "acceptable": ["https://developers.deepgram.com/sdks/sdk-features", "https://github.com/deepgram"]
+    },
+    {
+      "id": "go-sdk",
+      "question": "Is there a Go SDK we could use?",
+      "acceptable": ["https://developers.deepgram.com/sdks/sdk-features", "https://github.com/deepgram"]
+    },
+    {
+      "id": "word-timestamps-after-sdk-question",
+      "prior": [
+        {"speaker": "customer", "text": "Which SDKs support text to speech?"},
+        {"speaker": "rep", "text": "Most of the SDKs support text to speech with Aura."}
+      ],
+      "question": "How do I get word level timestamps with smart formatting turned on?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/pre-recorded-audio",
+        "https://developers.deepgram.com/docs/live-streaming-audio",
+        "https://developers.deepgram.com/reference/speech-to-text/listen-pre-recorded",
+        "https://developers.deepgram.com/reference/speech-to-text/listen-streaming",
+        "https://developers.deepgram.com/docs/confidence"
+      ]
+    },
+    {
+      "id": "start-end-time-per-word",
+      "question": "Can you give us the start and end time of every word in the transcript?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/pre-recorded-audio",
+        "https://developers.deepgram.com/docs/live-streaming-audio",
+        "https://developers.deepgram.com/reference/speech-to-text/listen-pre-recorded",
+        "https://developers.deepgram.com/reference/speech-to-text/listen-streaming",
+        "https://developers.deepgram.com/docs/confidence"
+      ]
+    },
+    {
+      "id": "diarization",
+      "question": "How do we separate the speakers on a recorded sales call?",
+      "acceptable": ["https://developers.deepgram.com/docs/diarization", "https://developers.deepgram.com/docs/multichannel-vs-diarization"]
+    },
+    {
+      "id": "multichannel",
+      "question": "We record the agent and the caller on separate channels. Can you transcribe each channel on its own?",
+      "acceptable": ["https://developers.deepgram.com/docs/multichannel", "https://developers.deepgram.com/docs/multichannel-vs-diarization"]
+    },
+    {
+      "id": "redaction",
+      "question": "Can you remove credit card numbers and social security numbers from transcripts?",
+      "acceptable": ["https://developers.deepgram.com/docs/redaction"]
+    },
+    {
+      "id": "redaction-after-diarization",
+      "prior": [
+        {"speaker": "customer", "text": "Does diarization work when we stream audio live?"},
+        {"speaker": "rep", "text": "Yes, diarization works on streaming audio too."}
+      ],
+      "question": "And can we redact PII on those streams as well?",
+      "acceptable": ["https://developers.deepgram.com/docs/redaction"]
+    },
+    {
+      "id": "keyterm",
+      "question": "Our product names keep getting misspelled. Can we add custom vocabulary?",
+      "acceptable": ["https://developers.deepgram.com/docs/keyterm"]
+    },
+    {
+      "id": "languages",
+      "question": "Which languages does Nova-3 support?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/language",
+        "https://developers.deepgram.com/docs/models-languages-overview",
+        "https://developers.deepgram.com/docs/nova-3-language-prompting"
+      ]
+    },
+    {
+      "id": "language-detection",
+      "question": "Can it automatically detect which language is being spoken?",
+      "acceptable": ["https://developers.deepgram.com/docs/language-detection"]
+    },
+    {
+      "id": "end-of-speech",
+      "question": "How do I know when the person has finished talking in a live stream?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/endpointing",
+        "https://developers.deepgram.com/docs/utterance-end",
+        "https://developers.deepgram.com/docs/understanding-end-of-speech-detection",
+        "https://developers.deepgram.com/docs/flux/configuration"
+      ]
+    },
+    {
+      "id": "interim-results",
+      "question": "Do you send partial results while someone is still speaking?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/interim-results",
+        "https://developers.deepgram.com/docs/using-interim-results",
+        "https://developers.deepgram.com/docs/understand-endpointing-interim-results"
+      ]
+    },
+    {
+      "id": "tts-voices",
+      "question": "What voices do you have for text to speech?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/tts-models",
+        "https://developers.deepgram.com/docs/tts-models-languages-overview",
+        "https://developers.deepgram.com/docs/flux-tts/voices"
+      ]
+    },
+    {
+      "id": "tts-websocket",
+      "question": "Can I stream text to speech over a WebSocket?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/tts-websocket",
+        "https://developers.deepgram.com/docs/tts-websocket-streaming",
+        "https://developers.deepgram.com/docs/streaming-text-to-speech",
+        "https://developers.deepgram.com/docs/tts-streaming-feature-overview",
+        "https://developers.deepgram.com/docs/send-llm-outputs-to-the-tts-web-socket"
+      ]
+    },
+    {
+      "id": "voice-agent-function-calling",
+      "question": "Can the voice agent call our own functions, like looking up an order?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/voice-agents-function-calling",
+        "https://developers.deepgram.com/docs/build-a-function-call",
+        "https://developers.deepgram.com/docs/voice-agent-function-call-request",
+        "https://developers.deepgram.com/docs/voice-agent-function-call-context"
+      ]
+    },
+    {
+      "id": "voice-agent-llm",
+      "question": "Can we bring our own LLM to the voice agent?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/voice-agent-llm-models",
+        "https://developers.deepgram.com/docs/configure-voice-agent"
+      ]
+    },
+    {
+      "id": "self-hosted",
+      "question": "Can we run Deepgram on premises in our own data center?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/self-hosted-introduction",
+        "https://developers.deepgram.com/docs/deployment-options",
+        "https://developers.deepgram.com/docs/bare-metal",
+        "https://developers.deepgram.com/docs/self-hosted-deployment-environments"
+      ]
+    },
+    {
+      "id": "self-hosted-kubernetes",
+      "question": "Do you support Kubernetes for a self-hosted deployment?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/self-managed-kubernetes",
+        "https://developers.deepgram.com/docs/aws-k8s",
+        "https://developers.deepgram.com/docs/gcp-k8s",
+        "https://developers.deepgram.com/docs/drivers-and-containerization-platforms"
+      ]
+    },
+    {
+      "id": "api-key",
+      "question": "How do I create a new API key for our staging environment?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/create-additional-api-keys",
+        "https://developers.deepgram.com/reference/manage/keys/create",
+        "https://developers.deepgram.com/guides/fundamentals/authenticating"
+      ]
+    },
+    {
+      "id": "short-lived-token",
+      "question": "Can the browser use a short-lived token instead of our real API key?",
+      "acceptable": [
+        "https://developers.deepgram.com/guides/fundamentals/token-based-authentication",
+        "https://developers.deepgram.com/reference/auth/tokens/grant"
+      ]
+    },
+    {
+      "id": "usage",
+      "question": "Where can I see how many hours of audio we used this month?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/using-logs-usage",
+        "https://developers.deepgram.com/reference/manage/usage/get",
+        "https://developers.deepgram.com/reference/manage/usage/breakdown/get"
+      ]
+    },
+    {
+      "id": "balance",
+      "question": "How do I check the remaining balance on our account?",
+      "acceptable": [
+        "https://developers.deepgram.com/reference/manage/billing/list",
+        "https://developers.deepgram.com/reference/manage/billing/get"
+      ]
+    },
+    {
+      "id": "usage-tagging",
+      "question": "Can we tag requests so we can track usage per customer?",
+      "acceptable": [
+        "https://developers.deepgram.com/guides/fundamentals/tagging-your-usage-data",
+        "https://developers.deepgram.com/docs/tts-tagging"
+      ]
+    },
+    {
+      "id": "audio-formats",
+      "question": "What audio formats and encodings can we send?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/supported-audio-formats",
+        "https://developers.deepgram.com/docs/encoding",
+        "https://developers.deepgram.com/docs/determining-your-audio-format-for-live-streaming-audio"
+      ]
+    },
+    {
+      "id": "summaries-sentiment",
+      "question": "Can you summarize the call and tell us the customer's sentiment?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/summarization",
+        "https://developers.deepgram.com/docs/sentiment-analysis",
+        "https://developers.deepgram.com/docs/audio-intelligence"
+      ]
+    },
+    {
+      "id": "smart-format",
+      "question": "Does it add punctuation and format numbers and dates?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/smart-format",
+        "https://developers.deepgram.com/docs/punctuation",
+        "https://developers.deepgram.com/docs/numerals"
+      ]
+    },
+    {
+      "id": "flux-vs-nova3",
+      "question": "Should we use Flux or Nova-3 for our voice agent?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/flux/flux-nova-3-comparison",
+        "https://developers.deepgram.com/docs/flux/nova-3-migration"
+      ]
+    },
+    {
+      "id": "filler-words",
+      "question": "Will the transcript keep the ums and uhs, or are those removed?",
+      "acceptable": ["https://developers.deepgram.com/docs/filler-words"]
+    },
+    {
+      "id": "endpointing-by-name",
+      "question": "How does endpointing work?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/endpointing",
+        "https://developers.deepgram.com/docs/understand-endpointing-interim-results",
+        "https://developers.deepgram.com/docs/understanding-end-of-speech-detection"
+      ]
+    }
+  ]
+}

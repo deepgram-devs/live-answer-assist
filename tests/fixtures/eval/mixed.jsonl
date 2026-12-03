@@ -1,0 +1,1 @@
+{"id": "mx-fx-1", "question": "Fixture mixed: nice weather today. Can it mask swear words?", "expected_pages": ["https://developers.deepgram.com/docs/profanity-filter"], "expected_fact": "Set profanity_filter=true to mask profanity."}

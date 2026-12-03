@@ -1,0 +1,119 @@
+{
+ "note": "T43e topic-switch retrieval cases: a question from the tuned / held-out retrieval sets (`base`; its question and acceptable pages are used unchanged) asked after unrelated earlier customer statements or questions. `generic`: company facts with no docs topic; `cross-topic`: a different public docs topic. Priors written for this set from public docs topics, not copied from any eval item; no internal content.",
+ "k": 6,
+ "cases": [
+  {"id": "ts-go-sdk", "base": "go-sdk", "kind": "generic", "prior": [
+   {"speaker": "customer", "text": "We're a team of forty engineers in Toronto, mostly backend people."},
+   {"speaker": "rep", "text": "Great, thanks."}]},
+  {"id": "ts-python-sdk-async", "base": "python-sdk-async", "kind": "cross-topic", "prior": [
+   {"speaker": "customer", "text": "Last month we started recording all of our board meetings."},
+   {"speaker": "rep", "text": "Okay."},
+   {"speaker": "customer", "text": "Could you give us a short written recap of each one?"},
+   {"speaker": "rep", "text": "We can look at that."}]},
+  {"id": "ts-diarization", "base": "diarization", "kind": "cross-topic", "prior": [
+   {"speaker": "customer", "text": "We'd want to buy through the AWS Marketplace if we sign."},
+   {"speaker": "rep", "text": "Sure, noted."}]},
+  {"id": "ts-multichannel", "base": "multichannel", "kind": "cross-topic", "prior": [
+   {"speaker": "customer", "text": "Our developers write everything in TypeScript on Node."},
+   {"speaker": "rep", "text": "Okay."},
+   {"speaker": "customer", "text": "Anyway, different topic."}]},
+  {"id": "ts-redaction", "base": "redaction", "kind": "generic", "prior": [
+   {"speaker": "customer", "text": "We're a hospital network in Ohio with about twelve clinics."},
+   {"speaker": "rep", "text": "Got it."}]},
+  {"id": "ts-keyterm", "base": "keyterm", "kind": "cross-topic", "prior": [
+   {"speaker": "customer", "text": "How long do you keep our audio after you process it?"},
+   {"speaker": "rep", "text": "I'll check on that."},
+   {"speaker": "customer", "text": "Thanks."},
+   {"speaker": "rep", "text": "Sure."}]},
+  {"id": "ts-languages", "base": "languages", "kind": "cross-topic", "prior": [
+   {"speaker": "customer", "text": "We're also comparing text-to-speech voices for our phone greeting."},
+   {"speaker": "rep", "text": "Okay."}]},
+  {"id": "ts-language-detection", "base": "language-detection", "kind": "generic", "prior": [
+   {"speaker": "customer", "text": "Our platform team deploys everything with Terraform."},
+   {"speaker": "rep", "text": "Makes sense."},
+   {"speaker": "customer", "text": "We have about two hundred services in production."},
+   {"speaker": "rep", "text": "Okay."}]},
+  {"id": "ts-end-of-speech", "base": "end-of-speech", "kind": "cross-topic", "prior": [
+   {"speaker": "customer", "text": "We also publish a weekly podcast that we upload every Friday."},
+   {"speaker": "rep", "text": "Nice."}]},
+  {"id": "ts-interim-results", "base": "interim-results", "kind": "generic", "prior": [
+   {"speaker": "customer", "text": "Our company sells point-of-sale software to restaurants."},
+   {"speaker": "rep", "text": "Okay."},
+   {"speaker": "customer", "text": "We're growing fast in the Midwest."},
+   {"speaker": "rep", "text": "Great."}]},
+  {"id": "ts-tts-voices", "base": "tts-voices", "kind": "cross-topic", "prior": [
+   {"speaker": "customer", "text": "We already use your speech-to-text for call transcripts and it works well."},
+   {"speaker": "rep", "text": "Glad to hear it."}]},
+  {"id": "ts-tts-websocket", "base": "tts-websocket", "kind": "cross-topic", "prior": [
+   {"speaker": "customer", "text": "Where does our finance team download the invoices?"},
+   {"speaker": "rep", "text": "I'll send that over."},
+   {"speaker": "customer", "text": "Great."},
+   {"speaker": "rep", "text": "Anything else?"}]},
+  {"id": "ts-voice-agent-function-calling", "base": "voice-agent-function-calling", "kind": "cross-topic", "prior": [
+   {"speaker": "customer", "text": "We got a 401 error last week but it's fixed now."},
+   {"speaker": "rep", "text": "Good."}]},
+  {"id": "ts-self-hosted", "base": "self-hosted", "kind": "generic", "prior": [
+   {"speaker": "customer", "text": "We're a startup of about ten people in Austin."},
+   {"speaker": "rep", "text": "Nice."}]},
+  {"id": "ts-self-hosted-kubernetes", "base": "self-hosted-kubernetes", "kind": "cross-topic", "prior": [
+   {"speaker": "customer", "text": "Most of our customers call in Portuguese."},
+   {"speaker": "rep", "text": "Okay."},
+   {"speaker": "customer", "text": "Separate question though."},
+   {"speaker": "rep", "text": "Go ahead."}]},
+  {"id": "ts-api-key", "base": "api-key", "kind": "cross-topic", "prior": [
+   {"speaker": "customer", "text": "We'd like subtitles for our training videos as well."},
+   {"speaker": "rep", "text": "Okay."}]},
+  {"id": "ts-usage", "base": "usage", "kind": "generic", "prior": [
+   {"speaker": "customer", "text": "We switched over from another vendor this quarter."},
+   {"speaker": "rep", "text": "Welcome aboard."}]},
+  {"id": "ts-audio-formats", "base": "audio-formats", "kind": "generic", "prior": [
+   {"speaker": "customer", "text": "Our security team has to approve every new vendor."},
+   {"speaker": "rep", "text": "Understood."},
+   {"speaker": "customer", "text": "That usually takes a few weeks."},
+   {"speaker": "rep", "text": "Okay."}]},
+  {"id": "ts-summaries-sentiment", "base": "summaries-sentiment", "kind": "generic", "prior": [
+   {"speaker": "customer", "text": "We run all of our infrastructure on Google Cloud."},
+   {"speaker": "rep", "text": "Okay."}]},
+  {"id": "ts-smart-format", "base": "smart-format", "kind": "cross-topic", "prior": [
+   {"speaker": "customer", "text": "Can the voice agent speak with a British accent?"},
+   {"speaker": "rep", "text": "Let me find that."},
+   {"speaker": "customer", "text": "Thanks."},
+   {"speaker": "rep", "text": "Sure."}]},
+  {"id": "ts-filler-words", "base": "filler-words", "kind": "generic", "prior": [
+   {"speaker": "customer", "text": "We're a legal transcription company with around three hundred clients."},
+   {"speaker": "rep", "text": "Great."}]},
+  {"id": "ts-ho-profanity", "base": "ho-profanity", "kind": "cross-topic", "prior": [
+   {"speaker": "customer", "text": "We fine-tuned our own LLM for support replies."},
+   {"speaker": "rep", "text": "Interesting."}]},
+  {"id": "ts-ho-callback", "base": "ho-callback", "kind": "generic", "prior": [
+   {"speaker": "customer", "text": "Our app is a fitness coach for iPhone."},
+   {"speaker": "rep", "text": "Fun."},
+   {"speaker": "customer", "text": "Users record short voice notes after workouts."},
+   {"speaker": "rep", "text": "Okay."}]},
+  {"id": "ts-ho-keepalive", "base": "ho-keepalive", "kind": "cross-topic", "prior": [
+   {"speaker": "customer", "text": "Later we also want to translate some transcripts into English."},
+   {"speaker": "rep", "text": "Noted."}]},
+  {"id": "ts-ho-topics", "base": "ho-topics", "kind": "generic", "prior": [
+   {"speaker": "customer", "text": "We have offices in Berlin and Singapore."},
+   {"speaker": "rep", "text": "Okay."}]},
+  {"id": "ts-hs2-numerals", "base": "hs2-numerals", "kind": "cross-topic", "prior": [
+   {"speaker": "customer", "text": "We want a voice agent for outbound appointment reminders."},
+   {"speaker": "rep", "text": "Okay."},
+   {"speaker": "customer", "text": "But that's for later."},
+   {"speaker": "rep", "text": "Sure."}]},
+  {"id": "ts-hs2-twilio", "base": "hs2-twilio", "kind": "cross-topic", "prior": [
+   {"speaker": "customer", "text": "Our data science team measures accuracy with word error rate."},
+   {"speaker": "rep", "text": "Good approach."}]},
+  {"id": "ts-hs2-errors", "base": "hs2-errors", "kind": "generic", "prior": [
+   {"speaker": "customer", "text": "We're a small nonprofit that runs a crisis hotline."},
+   {"speaker": "rep", "text": "Thanks for sharing."}]},
+  {"id": "ts-hs2-s3", "base": "hs2-s3", "kind": "cross-topic", "prior": [
+   {"speaker": "customer", "text": "At some point we'd like to try Flux for turn-taking."},
+   {"speaker": "rep", "text": "Okay."},
+   {"speaker": "customer", "text": "Not now though."},
+   {"speaker": "rep", "text": "Got it."}]},
+  {"id": "ts-hs2-roles", "base": "hs2-roles", "kind": "cross-topic", "prior": [
+   {"speaker": "customer", "text": "Our recordings are mostly eight kilohertz phone audio."},
+   {"speaker": "rep", "text": "Okay."}]}
+ ]
+}

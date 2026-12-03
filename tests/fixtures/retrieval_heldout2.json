@@ -1,0 +1,90 @@
+{
+  "description": "HELD-OUT retrieval eval #2 (T24d): 11 customer questions written by hand (after T24c where applicable), never used to tune search. Do not add synonyms for these phrasings and do not use them to build the committed snapshot. Scored only against the real docs cache (opt-in: DG_RETRIEVAL_REAL=1). Same format and hit@k rule as retrieval_eval.json.",
+  "k": 6,
+  "cases": [
+    {
+      "id": "hs2-numerals",
+      "question": "When someone reads out a phone number, can it come through as digits instead of spelled-out words?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/numerals",
+        "https://developers.deepgram.com/docs/smart-format"
+      ]
+    },
+    {
+      "id": "hs2-find-replace",
+      "question": "We renamed a product. Can the transcript automatically swap the old name for the new one?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/find-and-replace"
+      ]
+    },
+    {
+      "id": "hs2-search-phrase",
+      "question": "Is there a way to check whether the agent actually said the compliance disclaimer in a recording?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/search",
+        "https://developers.deepgram.com/docs/keywords-vs-search"
+      ]
+    },
+    {
+      "id": "hs2-intent",
+      "question": "Can it figure out what the caller wanted, like whether they're trying to cancel or upgrade?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/intent-recognition",
+        "https://developers.deepgram.com/docs/text-intention-recognition"
+      ]
+    },
+    {
+      "id": "hs2-entities",
+      "question": "Can you pull out names, addresses and account numbers mentioned in the call as structured data?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/detect-entities",
+        "https://developers.deepgram.com/docs/supported-entity-types"
+      ]
+    },
+    {
+      "id": "hs2-twilio",
+      "question": "Our phone lines run on Twilio. Is there a guide for sending those calls to you for live transcription?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/twilio-and-deepgram-stt"
+      ]
+    },
+    {
+      "id": "hs2-s3",
+      "question": "Our recordings sit in a private S3 bucket. Can you read them straight from there?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/using-aws-s3-presigned-urls-with-the-deepgram-api"
+      ]
+    },
+    {
+      "id": "hs2-tts-slower",
+      "question": "Can the generated voice talk a bit slower for older callers?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/tts-voice-controls"
+      ]
+    },
+    {
+      "id": "hs2-offboard",
+      "question": "An engineer is leaving. What happens to the keys he created if we remove him from the account?",
+      "acceptable": [
+        "https://developers.deepgram.com/guides/deep-dives/safely-removing-team-members-with-active-api-keys",
+        "https://developers.deepgram.com/reference/manage/members/delete"
+      ]
+    },
+    {
+      "id": "hs2-roles",
+      "question": "Can our support staff get read-only access to the console without being able to make keys?",
+      "acceptable": [
+        "https://developers.deepgram.com/guides/deep-dives/working-with-roles",
+        "https://developers.deepgram.com/reference/manage/members/scopes/update",
+        "https://developers.deepgram.com/reference/manage/members/scopes/list"
+      ]
+    },
+    {
+      "id": "hs2-errors",
+      "question": "Some files come back with a 400 error. Where do we look up what the error codes mean?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/errors"
+      ]
+    }
+  ]
+}

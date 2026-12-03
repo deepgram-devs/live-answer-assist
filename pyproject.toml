@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "live-answer-assist"
+version = "0.1.0"
+description = "In-call copilot only the Deepgram rep sees: live transcription to answer/link cards."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "anthropic>=2.8.0",
+    "deepgram-sdk>=7.17.0",
+    "sounddevice>=0.5.6",
+    "requests>=2.34.2",
+    "beautifulsoup4>=4.15.0",
+    # Web display (--ui browser/window). Already installed with deepgram-sdk; declared because
+    # display/web/server.py imports it directly (asyncio server API, 14.0+).
+    "websockets>=14.0",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=9.2.0"]
+# Floating card window (--ui window): native always-on-top, frameless, transparent window.
+# On macOS it pulls in pyobjc-core and pyobjc-framework-{Cocoa,WebKit,Quartz,Security,
+# UniformTypeIdentifiers}, plus bottle and proxy_tools.
+ui = ["pywebview>=6.2.1"]
+# Semantic docs search (hybrid BM25 + BAAI/bge-small-en-v1.5 embeddings, local, no key).
+# Pulls in onnxruntime, numpy, tokenizers, huggingface-hub (+ hf-xet, fsspec, filelock, tqdm,
+# pyyaml), pillow, py-rust-stemmers, mmh3, loguru, protobuf, flatbuffers, click: ~170 MB.
+semantic = ["fastembed>=0.9.1"]
+
+[project.scripts]
+live-answer-assist = "live_answer_assist.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["live_answer_assist*"]
+
+[tool.setuptools.package-data]
+"live_answer_assist.display.web" = ["static/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

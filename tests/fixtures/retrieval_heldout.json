@@ -1,0 +1,111 @@
+{
+  "description": "HELD-OUT retrieval eval (T24d): 11 customer questions written by hand (after T24c where applicable), never used to tune search. Do not add synonyms for these phrasings and do not use them to build the committed snapshot (tests/fixtures/retrieval_docs.json). Scored only against the real docs cache (opt-in: DG_RETRIEVAL_REAL=1). Same format and hit@k rule as retrieval_eval.json. (ho-filler moved to the tuned set: search was changed with it in view.)",
+  "k": 6,
+  "cases": [
+    {
+      "id": "ho-profanity",
+      "question": "Can you bleep out swear words in the transcript?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/profanity-filter"
+      ]
+    },
+    {
+      "id": "ho-callback",
+      "question": "Instead of holding the request open, can you post the transcript back to our server when it's done?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/callback",
+        "https://developers.deepgram.com/docs/using-callbacks-to-return-transcripts-to-your-server"
+      ]
+    },
+    {
+      "id": "ho-concurrency",
+      "question": "How many calls can we stream at the same time before you start throttling us?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/working-with-concurrency-rate-limits",
+        "https://developers.deepgram.com/reference/api-rate-limits"
+      ]
+    },
+    {
+      "id": "ho-keepalive",
+      "question": "Our connection keeps dropping when the caller is on hold and nobody is talking. How do we keep it open?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/audio-keep-alive",
+        "https://developers.deepgram.com/docs/recovering-from-connection-errors-and-timeouts-when-live-streaming-audio",
+        "https://developers.deepgram.com/docs/stt-troubleshooting-websocket-data-and-net-errors"
+      ]
+    },
+    {
+      "id": "ho-eu-region",
+      "question": "Our legal team wants all processing to stay in Europe. Is that possible?",
+      "acceptable": [
+        "https://developers.deepgram.com/reference/regional-endpoints",
+        "https://developers.deepgram.com/reference/custom-endpoints",
+        "https://developers.deepgram.com/trust-security/your-data"
+      ]
+    },
+    {
+      "id": "ho-topics",
+      "question": "Can it tell us which topics came up during each call?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/topic-detection",
+        "https://developers.deepgram.com/docs/text-topic-detection",
+        "https://developers.deepgram.com/docs/audio-intelligence"
+      ]
+    },
+    {
+      "id": "ho-paragraphs",
+      "question": "Can the transcript be split into paragraphs so it's easier for agents to read?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/paragraphs",
+        "https://developers.deepgram.com/docs/utterances"
+      ]
+    },
+    {
+      "id": "ho-tts-mulaw",
+      "question": "Can the generated speech come back as mulaw at 8 kilohertz for our phone system?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/tts-encoding",
+        "https://developers.deepgram.com/docs/tts-media-output-settings",
+        "https://developers.deepgram.com/docs/tts-sample-rate"
+      ]
+    },
+    {
+      "id": "ho-mip-optout",
+      "question": "Do you train your models on our recordings, and can we opt out of that?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/the-deepgram-model-improvement-partnership-program",
+        "https://developers.deepgram.com/trust-security/your-data",
+        "https://developers.deepgram.com/docs/llm/data-retention"
+      ]
+    },
+    {
+      "id": "ho-finalize-hangup",
+      "question": "When the caller hangs up, how do we make sure we get the last few words back?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/finalize",
+        "https://developers.deepgram.com/docs/close-stream"
+      ]
+    },
+    {
+      "id": "ho-bargein-followup",
+      "prior": [
+        {
+          "speaker": "customer",
+          "text": "We're building a phone agent on your voice agent API."
+        },
+        {
+          "speaker": "rep",
+          "text": "Great, that's a common setup."
+        }
+      ],
+      "question": "What happens if the caller starts talking while the agent is still speaking?",
+      "acceptable": [
+        "https://developers.deepgram.com/docs/voice-agent-user-started-speaking",
+        "https://developers.deepgram.com/guides/deep-dives/audio-preprocessing-barge-in",
+        "https://developers.deepgram.com/docs/flux-tts/interrupt-handling",
+        "https://developers.deepgram.com/docs/flux/state",
+        "https://developers.deepgram.com/docs/flux-tts/voice-agent"
+      ]
+    }
+  ]
+}
