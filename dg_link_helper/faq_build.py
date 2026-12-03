@@ -1,5 +1,5 @@
 """Build a knowledge package's internal FAQ (`faq.json`) from raw FAQ rows: the one implementation
-shared by `scripts/build_package.py` (rows from the sync-faq skill) and the app's "Sync FAQ now"
+shared by `scripts/build_package.py` (rows from a raw rows JSON) and the app's "Sync FAQ now"
 (T66, rows fetched from Notion by `notion_faq.py`, kept in memory only).
 
 Rules (stdlib only; the URL neutralizer is the one internal notes use):

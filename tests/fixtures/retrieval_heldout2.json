@@ -1,5 +1,5 @@
 {
-  "description": "HELD-OUT retrieval eval #2 (T24d): 11 customer questions written by the tester, never used to tune search. Do not add synonyms for these phrasings and do not use them to build the committed snapshot. Scored only against the real docs cache (opt-in: DG_RETRIEVAL_REAL=1). Same format and hit@k rule as retrieval_eval.json.",
+  "description": "HELD-OUT retrieval eval #2 (T24d): 11 customer questions written by hand (after T24c where applicable), never used to tune search. Do not add synonyms for these phrasings and do not use them to build the committed snapshot. Scored only against the real docs cache (opt-in: DG_RETRIEVAL_REAL=1). Same format and hit@k rule as retrieval_eval.json.",
   "k": 6,
   "cases": [
     {

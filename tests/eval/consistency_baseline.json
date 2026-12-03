@@ -5,7 +5,7 @@
     "started_at": "2026-11-24T06:40:26Z",
     "faq": {
       "fetched_at": "2026-11-17",
-      "source": "notion collection://00000000-0000-4000-8000-000000000000 (AppEng Customer FAQ / Questions)"
+      "source": "notion AppEng Customer FAQ / Questions"
     },
     "package_faq": {
       "version": "2026-11-17-196a8e3b",

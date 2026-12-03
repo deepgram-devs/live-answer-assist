@@ -3,7 +3,7 @@
 Usage:
     .venv/bin/python scripts/build_package.py RAW_JSON [--package appeng] [--packages-dir DIR]
 
-RAW_JSON is what the sync-faq skill writes (`.cache/faq-raw/questions_raw.json`):
+RAW_JSON is a raw FAQ rows export (e.g. `.cache/faq-raw/questions_raw.json`):
 `{source, fetched_at, rows: [{question, current_answer, sources, answer_status, topic, segment,
 last_verified, time_sensitive}]}`. The output is `{version, synced_at, row_count, rows}`, written
 atomically (temp file + rename, mode 0600), so the app always finds the last good copy.
@@ -107,7 +107,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="build_package.py",
         description="Build packages/<pkg>/data/faq.json from raw FAQ rows (Verified only).",
     )
-    parser.add_argument("raw", type=Path, help="raw rows JSON (from the sync-faq skill)")
+    parser.add_argument("raw", type=Path, help="raw rows JSON (FAQ rows export)")
     parser.add_argument("--package", default="appeng", help="package name (default: appeng)")
     parser.add_argument("--packages-dir", type=Path, default=None,
                         help="packages folder (default: the repo's packages/)")

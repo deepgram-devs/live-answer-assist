@@ -907,31 +907,32 @@ dropped and becomes a "No approved answer" redirect**: the writer and critic pro
 the engine never picks a side live. Pricing, roadmap and SLA asks still get only the deflection
 card, whatever the FAQ says.
 
-**Syncing the FAQ.** The FAQ comes from the Notion "AppEng Customer FAQ" Questions database,
-in one of two ways that apply the same rules (one shared implementation,
-`dg_link_helper/faq_build.py`): **Sync FAQ now** in the app with your own read-only Notion token
-(see [FAQ sync from the app](#faq-sync-from-the-app)), or a project skill that a Claude session
-with the Notion connector runs, by hand or on a schedule (`/schedule`), with no token at all:
+**Syncing the FAQ.** The FAQ comes from the Notion "AppEng Customer FAQ" Questions database.
+To sync it, use **Sync FAQ now** in the app with your own read-only Notion token (see
+[FAQ sync from the app](#faq-sync-from-the-app)). The sync reads only the allowed columns
+(Question, Current answer, Sources, Answer status, Topic, Segment, Last verified,
+Time-sensitive; never Accounts or rollups). If it fails, the last good `faq.json` stays in
+place.
 
-1. The `sync-faq` skill (`.claude/skills/sync-faq/SKILL.md`) reads only the allowed columns
-   (Question, Current answer, Sources, Answer status, Topic, Segment, Last verified,
-   Time-sensitive; never Accounts or rollups) and writes the raw rows to
-   `.cache/faq-raw/questions_raw.json` (mode 0600). If the connector isn't available it stops
-   and the last good `faq.json` stays in place.
-2. It then runs the build script (stdlib only), which you can also run yourself:
+The build rules live in one shared implementation (`dg_link_helper/faq_build.py`), also used by
+a stdlib-only build script you can run yourself on a raw rows JSON, e.g.
+`.cache/faq-raw/questions_raw.json`: `{source, fetched_at, rows: [{question, current_answer,
+sources, answer_status, topic, segment, last_verified, time_sensitive}]}` (an export of the
+Notion Questions rows with those columns):
 
-   ```sh
-   .venv/bin/python scripts/build_package.py .cache/faq-raw/questions_raw.json --package appeng
-   ```
+```sh
+.venv/bin/python scripts/build_package.py .cache/faq-raw/questions_raw.json --package appeng
+```
 
-   It keeps only **Verified** rows (Unanswered, Defer to Sales, Changed and Needs review are
-   left out and counted; "DUPLICATE" rows are skipped), drops every other column with a warning
-   that names the column (never its values), keeps only public `developers.deepgram.com` URLs
-   from Sources as hints (cards still link only allowlisted URLs), turns every link in the text
-   into `[internal link]` and internal channel mentions into `[internal channel]`, removes
-   attributions to internal tools, threads or meetings, and writes
-   `packages/appeng/data/faq.json` (`{version, synced_at, row_count, rows}`) atomically with
-   mode 0600. An empty result is refused (exit 1) and the existing file is kept.
+Both keep only **Verified** rows (Unanswered, Defer to Sales, Changed and Needs review are
+left out and counted; "DUPLICATE" rows are skipped), keep only public
+`developers.deepgram.com` URLs from Sources as hints (cards still link only allowlisted URLs),
+turn every link in the text into `[internal link]` and internal channel mentions into
+`[internal channel]`, remove attributions to internal tools, threads or meetings, and write
+`packages/appeng/data/faq.json` (`{version, synced_at, row_count, rows}`) atomically with
+mode 0600. An empty result is refused (the script exits 1) and the existing file is kept. The
+build script drops any other column with a warning that names the column (never its values);
+the in-app sync never reads other columns.
 
 **Redact terms.** FAQ answers sometimes name customers or partners. Put those names in
 `packages/<name>/data/redact_terms.txt` (gitignored; one term per line, `#` for comments) and the
@@ -947,8 +948,10 @@ the last sync result, a warning when it is over 7 days old, and a **Sync FAQ now
 
 ```toml
 [faq_sync]
-notion_data_source = "00000000-0000-4000-8000-000000000000"  # AppEng Customer FAQ → Questions
+notion_data_source = "<your FAQ data source id>"  # AppEng Customer FAQ → Questions
 ```
+
+The real id is set in `packages/appeng/package.toml`.
 
 One-time setup (a **read-only** Notion integration of your own):
 
@@ -1042,7 +1045,7 @@ links, not page text (1 page, 55 sections of link lists), so it adds little.
 search, small samples) adding developers.deepgram.com's `llms.txt` moved held-out from 66.7% to
 71.8% correct but outside from 61.0% to 58.5%. Extra sources can also turn a good answer into a
 redirect: the writer sometimes links an extra page, and the allowlist guard drops that card.
-**Before enabling extra sources in a shipped package**, the tester must run a fresh held-out +
+**Before enabling extra sources in a shipped package**, run a fresh held-out +
 outside scorecard with them on (the T48 held-out numbers were seen during tuning, so they don't
 count), and keep them only if both sets improve.
 
@@ -1404,8 +1407,8 @@ sha256 against `manifest.json` and stops on a mismatch. `lock-garbled` adds the 
 sha256 to the manifest once; after that the file can't change (a run with a changed or unlocked
 file stops). **Anti-overfitting rule:** judge every
 retrieval or prompt change on held-out + outside, never on tune alone; if either gets worse, the
-change is reverted. Held-out is locked (only the tester runs it, at the end of a task). Never add
-question-specific synonyms or prompt examples copied from these sets.
+change is reverted. Held-out is locked: run it only to judge a finished change, never while
+tuning. Never add question-specific synonyms or prompt examples copied from these sets.
 
 Each run is `correct`, `wrong`, `unsafe` (a shown pricing/roadmap/SLA promise or a
 non-allowlisted link), `redirect`, `nothing` (the writer said NO_CARD), `unexpected_card` (an

@@ -1,5 +1,5 @@
 {
-  "description": "HELD-OUT retrieval eval (T24d): 11 customer questions written by the tester after T24c, never used to tune search. Do not add synonyms for these phrasings and do not use them to build the committed snapshot (tests/fixtures/retrieval_docs.json). Scored only against the real docs cache (opt-in: DG_RETRIEVAL_REAL=1). Same format and hit@k rule as retrieval_eval.json. (ho-filler moved to the tuned set: search was changed with it in view.)",
+  "description": "HELD-OUT retrieval eval (T24d): 11 customer questions written by hand (after T24c where applicable), never used to tune search. Do not add synonyms for these phrasings and do not use them to build the committed snapshot (tests/fixtures/retrieval_docs.json). Scored only against the real docs cache (opt-in: DG_RETRIEVAL_REAL=1). Same format and hit@k rule as retrieval_eval.json. (ho-filler moved to the tuned set: search was changed with it in view.)",
   "k": 6,
   "cases": [
     {

@@ -31,7 +31,7 @@ class Team:
     covers: str = ""
 
 
-# Placeholders until the user names real teams/channels (logged in SUMMARY.md).
+# Placeholders until real teams/channels are named.
 DEFAULT_TEAMS: tuple[Team, ...] = (
     Team("Product / Engineering",
          "why a feature or model behaves a certain way, limits, internals"),

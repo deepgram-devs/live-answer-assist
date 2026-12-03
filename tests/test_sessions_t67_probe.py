@@ -157,7 +157,7 @@ def test_ws_drafts_off_sends_no_draft_content(tmp_path: Path) -> None:
 # ---------- open: draft links and crafted log lines never become openable ----------
 
 def test_allowlisted_draft_link_is_not_openable(tmp_path: Path) -> None:
-    """Decision recorded by the tester: a draft link stays text even when its URL is on the
+    """Design decision: a draft link stays text even when its URL is on the
     allowlist (it was not approved for the card); only card links are openable."""
     folder = tmp_path / "s"
     first = varied_logs(folder)[0]

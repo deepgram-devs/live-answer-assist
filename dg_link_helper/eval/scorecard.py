@@ -1333,7 +1333,7 @@ def cmd_run(args: argparse.Namespace, environ: Mapping[str, str] = os.environ) -
     for note in notes:
         print(f"note: {note}", file=sys.stderr)
     if HELDOUT in sets:
-        print("reminder: held-out is locked; only the tester runs it, at the end of a task "
+        print("reminder: held-out is locked; run it only to judge a finished change "
               "(never tune on its results)", file=sys.stderr)
     meta = {
         "package": args.package,

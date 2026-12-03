@@ -372,6 +372,6 @@ def faq_status(
     if age > STALE_AFTER:
         lines.append(
             f"warning: the FAQ is {age.days} days old (over {STALE_AFTER.days}); refresh it "
-            "with Sync FAQ now (Home → Knowledge) or the sync-faq skill. Using this copy for now."
+            "with Sync FAQ now (Home → Knowledge). Using this copy for now."
         )
     return lines
