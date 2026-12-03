@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper import cli
+from live_answer_assist import cli
 from tests.test_cli import REPO, fakes, keys  # noqa: F401  (fixture re-export)
 from tests.test_live import FakeSoundDevice, make_capture
 

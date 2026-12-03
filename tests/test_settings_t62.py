@@ -16,11 +16,11 @@ from typing import Any
 import pytest
 from websockets.exceptions import InvalidStatus
 
-from dg_link_helper import cli
-from dg_link_helper import settings_store as ss
-from dg_link_helper.display.web.server import STATIC_DIR, EventServer
-from dg_link_helper.events import CardEvent, parse_event
-from dg_link_helper.settings_store import (
+from live_answer_assist import cli
+from live_answer_assist import settings_store as ss
+from live_answer_assist.display.web.server import STATIC_DIR, EventServer
+from live_answer_assist.events import CardEvent, parse_event
+from live_answer_assist.settings_store import (
     APPLIES,
     APPLIES_NOW,
     NEXT_CALL,
@@ -56,7 +56,7 @@ def _warnings() -> tuple[list[str], Any]:
 
 def test_default_path_is_user_level_not_repo_and_env_overrides(tmp_path) -> None:
     path = ss.default_path({})
-    assert path == Path.home() / "Library" / "Application Support" / "dg-link-helper" / \
+    assert path == Path.home() / "Library" / "Application Support" / "live-answer-assist" / \
         "settings.json"
     assert REPO not in path.parents
     assert ss.default_path({ss.ENV_PATH: str(tmp_path / "s.json")}) == tmp_path / "s.json"
@@ -306,7 +306,7 @@ def test_package_precedence_flag_then_settings_then_default(tmp_path, caplog) ->
     assert cli.resolve_user_package(_args("--package", "appeng"), sales, pdir, prof).name == \
         "appeng"
     assert cli.resolve_user_package(_args(), UserSettings(), pdir, prof).name == "appeng"
-    with caplog.at_level(logging.WARNING, logger="dg_link_helper.cli"):
+    with caplog.at_level(logging.WARNING, logger="live_answer_assist.cli"):
         got = cli.resolve_user_package(_args(), UserSettings(package="gone"), pdir, prof)
     assert got.name == cli.DEFAULT_PACKAGE and "not available" in caplog.text
     with pytest.raises(cli.PackageError):  # a bad flag is still an error
@@ -499,7 +499,7 @@ def test_ui_browser_offers_settings_and_terminal_does_not(fakes, monkeypatch, ca
 
 def test_ui_window_mirrors_applies_now_look_to_window_prefs(fakes, monkeypatch, tmp_path):
     from tests.test_web_window import _window_cli, _ws_url
-    from dg_link_helper.display.web.window import load_prefs
+    from live_answer_assist.display.web.window import load_prefs
     from websockets.asyncio.client import connect
 
     async def page(url: str, server: EventServer) -> None:

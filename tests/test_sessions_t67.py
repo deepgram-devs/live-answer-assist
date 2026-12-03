@@ -21,9 +21,9 @@ from typing import Any
 import pytest
 from websockets.exceptions import InvalidStatus
 
-from dg_link_helper import cli, session_view
-from dg_link_helper.display.web.server import EventServer
-from dg_link_helper.session_view import (
+from live_answer_assist import cli, session_view
+from live_answer_assist.display.web.server import EventServer
+from live_answer_assist.session_view import (
     OPEN_ARGV,
     SessionsService,
     SessionViewError,
@@ -39,7 +39,7 @@ from tests.test_web_display import _connect, _recv, _wait_for
 
 REPO = Path(__file__).resolve().parent.parent
 GOLDEN = REPO / "tests" / "golden" / "session_report"
-STATIC = REPO / "dg_link_helper" / "display" / "web" / "static"
+STATIC = REPO / "live_answer_assist" / "display" / "web" / "static"
 NAME = FIXTURE.name
 DIAR = "https://developers.deepgram.com/docs/diarization"
 DRAFT_SAY = "Japanese uses a smaller model."

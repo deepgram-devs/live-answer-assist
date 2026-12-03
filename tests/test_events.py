@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from dg_link_helper.events import (
+from live_answer_assist.events import (
     CardEvent,
     EventError,
     Link,

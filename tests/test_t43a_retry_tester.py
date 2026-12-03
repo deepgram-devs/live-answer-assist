@@ -11,8 +11,8 @@ import random
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.engine.core import LABELS, Core, is_backchannel
+from live_answer_assist import cli
+from live_answer_assist.engine.core import LABELS, Core, is_backchannel
 from tests.test_split_questions import (
     Advance,
     Check,

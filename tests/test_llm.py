@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from dg_link_helper.engine.llm import (
+from live_answer_assist.engine.llm import (
     AnthropicLlm,
     LlmConfigError,
     LlmResult,
@@ -160,14 +160,14 @@ def test_thinking_and_effort_omitted_by_default() -> None:
 def test_only_thinking_blocks_returns_empty_and_warns(caplog) -> None:
     content = [_block("thinking", thinking=""), _block("thinking", thinking="")]
     llm, _ = _sdk_llm(content, stop_reason="max_tokens", usage=_usage(output=400))
-    with caplog.at_level("INFO", logger="dg_link_helper.llm"):
+    with caplog.at_level("INFO", logger="live_answer_assist.llm"):
         out = asyncio.run(llm.complete(model="m", system="SYSTEM-PROMPT",
                                        user="USER-PROMPT", max_tokens=400))
     assert out == ""
     warnings = [r for r in caplog.records if r.levelname == "WARNING"]
     assert len(warnings) == 1
     msg = warnings[0].getMessage()
-    assert warnings[0].name == "dg_link_helper.llm"
+    assert warnings[0].name == "live_answer_assist.llm"
     assert "stop_reason=max_tokens" in msg
     assert "['thinking', 'thinking']" in msg
     assert "output_tokens=400" in msg
@@ -180,7 +180,7 @@ def test_only_thinking_blocks_returns_empty_and_warns(caplog) -> None:
 def test_usage_logged_at_info_without_warning(caplog) -> None:
     llm, _ = _sdk_llm([_block("text", text="hi")],
                       usage=_usage(output=3, cache_read=900, cache_creation=0))
-    with caplog.at_level("INFO", logger="dg_link_helper.llm"):
+    with caplog.at_level("INFO", logger="live_answer_assist.llm"):
         assert asyncio.run(llm.complete(model="m", system="s", user="u", max_tokens=5)) == "hi"
     infos = [r.getMessage() for r in caplog.records if r.levelname == "INFO"]
     assert any("input=11" in m and "output=3" in m and "stop_reason=end_turn" in m

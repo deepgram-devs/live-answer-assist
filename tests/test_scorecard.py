@@ -1,4 +1,4 @@
-"""Tests for the opt-in scorecard (dg_link_helper/eval/): fixtures and fake LLMs only."""
+"""Tests for the opt-in scorecard (live_answer_assist/eval/): fixtures and fake LLMs only."""
 
 from __future__ import annotations
 
@@ -11,14 +11,14 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.engine.answer import WARMUP_CRITIC_USER, WARMUP_WRITER_USER
-from dg_link_helper.engine.docs_index import Chunk, DocsIndex
-from dg_link_helper.engine.llm import LlmResult
-from dg_link_helper.engine.sources import Allowlist, Source
-from dg_link_helper.eval import scorecard as sc
-from dg_link_helper.eval import sets as es
-from dg_link_helper.events import CardEvent, DebugEvent, Link
+from live_answer_assist import cli
+from live_answer_assist.engine.answer import WARMUP_CRITIC_USER, WARMUP_WRITER_USER
+from live_answer_assist.engine.docs_index import Chunk, DocsIndex
+from live_answer_assist.engine.llm import LlmResult
+from live_answer_assist.engine.sources import Allowlist, Source
+from live_answer_assist.eval import scorecard as sc
+from live_answer_assist.eval import sets as es
+from live_answer_assist.events import CardEvent, DebugEvent, Link
 from tests.fakes import FakeLlm, LlmCall, critic_json
 
 REPO = Path(__file__).resolve().parent.parent
@@ -743,8 +743,8 @@ def test_print_report_has_no_question_text():
 
 
 def test_engine_never_imports_eval():
-    for path in (REPO / "dg_link_helper" / "engine").rglob("*.py"):
-        assert "dg_link_helper.eval" not in path.read_text(encoding="utf-8"), path
+    for path in (REPO / "live_answer_assist" / "engine").rglob("*.py"):
+        assert "live_answer_assist.eval" not in path.read_text(encoding="utf-8"), path
 
 
 def test_combined_heldout_outside_row_and_unsafe_breakdown():
@@ -881,7 +881,7 @@ def test_scorecard_loads_the_package_like_the_app(tmp_path, monkeypatch):
         "version": "2026-11-10-feedbeef", "synced_at": "2026-11-10T00:00:00Z", "row_count": 1}
 
     async def fake_load_docs_index(sources, **kw):
-        from dg_link_helper.engine.docs_index import LoadedDocs
+        from live_answer_assist.engine.docs_index import LoadedDocs
         return LoadedDocs(index=DocsIndex([Chunk(url=DIAR, title="Diarization", text="d")]),
                           statuses={}, elapsed_s=0.0)
 
@@ -892,7 +892,7 @@ def test_scorecard_loads_the_package_like_the_app(tmp_path, monkeypatch):
     assert any("package kb v2: FAQ v2026-11-10-feedbeef" in line for line in lines)
     harness = sc.Harness(settings, FakeLlm(), index=index, toc="", prompts=None,
                          allowlist=ALLOWLIST)
-    from dg_link_helper.engine.notes import NoteCappedRetriever
+    from live_answer_assist.engine.notes import NoteCappedRetriever
     assert isinstance(harness.retriever()[1], NoteCappedRetriever)
 
 

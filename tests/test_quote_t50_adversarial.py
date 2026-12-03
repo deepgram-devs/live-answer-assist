@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from dg_link_helper.engine.answer import (
+from live_answer_assist.engine.answer import (
     EXTRA_PAGE_LABEL,
     NO_RETRIEVED,
     PAGE_OVERVIEW_LABEL,
@@ -16,9 +16,9 @@ from dg_link_helper.engine.answer import (
     format_retrieved_quotable,
     load_prompts,
 )
-from dg_link_helper.engine.docs_index import Chunk
-from dg_link_helper.engine.guards import is_deflection
-from dg_link_helper.engine.quote import verify_quote
+from live_answer_assist.engine.docs_index import Chunk
+from live_answer_assist.engine.guards import is_deflection
+from live_answer_assist.engine.quote import verify_quote
 from tests.fakes import critic_json, is_redirect
 from tests.test_quote_t50 import (  # noqa: F401  (checker is a fixture)
     PROMPTS,

@@ -12,12 +12,12 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper.engine.answer import CardPipeline, Prompts, card_note
-from dg_link_helper.engine.answer_cache import MemoryAnswerCache
-from dg_link_helper.engine.faq import OMITTED_MARKER, strip_commitments
-from dg_link_helper.engine.guards import check_card, check_commitments
-from dg_link_helper.engine.sources import Allowlist, load_sources
-from dg_link_helper.engine.speculation import SPECULATIVE_EFFECTS, DeferredEffects
+from live_answer_assist.engine.answer import CardPipeline, Prompts, card_note
+from live_answer_assist.engine.answer_cache import MemoryAnswerCache
+from live_answer_assist.engine.faq import OMITTED_MARKER, strip_commitments
+from live_answer_assist.engine.guards import check_card, check_commitments
+from live_answer_assist.engine.sources import Allowlist, load_sources
+from live_answer_assist.engine.speculation import SPECULATIVE_EFFECTS, DeferredEffects
 from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text, is_redirect
 
 REPO = Path(__file__).resolve().parent.parent

@@ -12,10 +12,10 @@ from pathlib import Path
 
 import pytest
 
-from dg_link_helper.engine import docs_index as di
-from dg_link_helper.engine.answer import RETRIEVED_HEADER, CardPipeline, Prompts
-from dg_link_helper.engine.core import Core, aiter_events
-from dg_link_helper.engine.docs_index import (
+from live_answer_assist.engine import docs_index as di
+from live_answer_assist.engine.answer import RETRIEVED_HEADER, CardPipeline, Prompts
+from live_answer_assist.engine.core import Core, aiter_events
+from live_answer_assist.engine.docs_index import (
     DOC_CACHED,
     DOC_FETCH_TIMEOUT,
     DOC_FETCHED,
@@ -28,10 +28,10 @@ from dg_link_helper.engine.docs_index import (
     expand_query,
     load_docs_index,
 )
-from dg_link_helper.engine.knowledge import _candidate_urls, fetch_page, is_docs_url
-from dg_link_helper.engine.search import CallSearch
-from dg_link_helper.engine.sources import load_sources
-from dg_link_helper.events import Link, TranscriptEvent
+from live_answer_assist.engine.knowledge import _candidate_urls, fetch_page, is_docs_url
+from live_answer_assist.engine.search import CallSearch
+from live_answer_assist.engine.sources import load_sources
+from live_answer_assist.events import Link, TranscriptEvent
 from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text
 from tests.test_docs_index import CORPUS, DOCS, SOURCES, FakeFetch, Src
 from tests.test_knowledge import FakeSession, Resp
@@ -205,7 +205,7 @@ def test_core_observer_error_is_ignored() -> None:
 
     class Pipe:
         async def run(self, conversation, utterance, answered=None):
-            from dg_link_helper.engine.answer import PipelineResult
+            from live_answer_assist.engine.answer import PipelineResult
             return PipelineResult(card=None, reason="no_card")
 
     async def go():
@@ -220,7 +220,7 @@ def test_core_observer_sees_every_event_in_order() -> None:
 
     class Pipe:
         async def run(self, conversation, utterance, answered=None):
-            from dg_link_helper.engine.answer import PipelineResult
+            from live_answer_assist.engine.answer import PipelineResult
             return PipelineResult(card=None, reason="no_card")
 
     events = [_ev("rep", "hello"), _interim("can"), _ev("customer", "can you?")]

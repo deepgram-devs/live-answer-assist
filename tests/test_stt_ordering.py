@@ -1,6 +1,6 @@
 """Odd/interleaved Deepgram message orders for the TranscriptAssembler."""
 
-from dg_link_helper.engine.stt import STEREO_SPEAKERS, TranscriptAssembler
+from live_answer_assist.engine.stt import STEREO_SPEAKERS, TranscriptAssembler
 from tests.test_stt import results, utterance_end
 
 

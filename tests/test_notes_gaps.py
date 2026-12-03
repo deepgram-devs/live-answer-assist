@@ -9,14 +9,14 @@ from pathlib import Path
 
 import pytest
 
-from dg_link_helper.engine.answer import CardPipeline, Prompts
-from dg_link_helper.engine.core import Core, aiter_events, transcript_events_from_text
-from dg_link_helper.engine.docs_index import Chunk, DocsIndex
-from dg_link_helper.engine.guards import check_card, find_urls
-from dg_link_helper.engine.notes import INTERNAL_LINK, load_notes, neutralize_urls, with_notes
-from dg_link_helper.engine.search import CallSearch
-from dg_link_helper.engine.sources import Allowlist, load_sources
-from dg_link_helper.events import CardEvent, TranscriptEvent
+from live_answer_assist.engine.answer import CardPipeline, Prompts
+from live_answer_assist.engine.core import Core, aiter_events, transcript_events_from_text
+from live_answer_assist.engine.docs_index import Chunk, DocsIndex
+from live_answer_assist.engine.guards import check_card, find_urls
+from live_answer_assist.engine.notes import INTERNAL_LINK, load_notes, neutralize_urls, with_notes
+from live_answer_assist.engine.search import CallSearch
+from live_answer_assist.engine.sources import Allowlist, load_sources
+from live_answer_assist.events import CardEvent, TranscriptEvent
 from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text, redirects_only
 
 REPO = Path(__file__).resolve().parent.parent
@@ -141,7 +141,7 @@ def test_adversarial_note_leaves_no_url_in_retrieved_block(tmp_path, allowlist):
     (root / f"Escalation Runbook {HEX}.md").write_text(ADVERSARIAL_NOTE, encoding="utf-8")
     loaded = load_notes(root)
     assert loaded.chunks
-    from dg_link_helper.engine.answer import format_retrieved
+    from live_answer_assist.engine.answer import format_retrieved
 
     text, urls = format_retrieved(loaded.chunks, 3500)
     assert "internal note: Escalation Runbook" in text and urls == []

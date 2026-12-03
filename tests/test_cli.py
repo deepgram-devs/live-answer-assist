@@ -14,19 +14,19 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.engine.answer import WARMUP_CRITIC_USER, WARMUP_WRITER_USER
-from dg_link_helper.engine.guards import check_commitments
-from dg_link_helper.engine.docs_index import Chunk, DocsIndex, LoadedDocs
-from dg_link_helper.engine.sources import load_sources
-from dg_link_helper.engine.stt import SttError
-from dg_link_helper.engine.toc import build_toc, toc_page_count
-from dg_link_helper.events import TranscriptEvent
-from dg_link_helper.profiles import load_profile
+from live_answer_assist import cli
+from live_answer_assist.engine.answer import WARMUP_CRITIC_USER, WARMUP_WRITER_USER
+from live_answer_assist.engine.guards import check_commitments
+from live_answer_assist.engine.docs_index import Chunk, DocsIndex, LoadedDocs
+from live_answer_assist.engine.sources import load_sources
+from live_answer_assist.engine.stt import SttError
+from live_answer_assist.engine.toc import build_toc, toc_page_count
+from live_answer_assist.events import TranscriptEvent
+from live_answer_assist.profiles import load_profile
 from tests.fakes import FakeLlm, LlmCall, critic_json, ends_stopped
 
 REPO = Path(__file__).resolve().parent.parent
-PACKAGE = REPO / "dg_link_helper"
+PACKAGE = REPO / "live_answer_assist"
 DIAR = "https://developers.deepgram.com/docs/diarization"
 QUESTION = "Can you send me the diarization docs?"
 SECRET_DG = "dg-test-SECRET-123"
@@ -43,7 +43,7 @@ PASS_JSON = critic_json()
 
 @pytest.fixture(autouse=True)
 def _restore_logging():
-    logger = logging.getLogger("dg_link_helper")
+    logger = logging.getLogger("live_answer_assist")
     level = logger.level
     yield
     logger.setLevel(level)
@@ -201,7 +201,7 @@ def test_list_devices_error_exit_1(monkeypatch, capsys):
     monkeypatch.setattr(cli, "list_input_devices", broken)
     assert cli.main(["--list-devices"]) == 1
     err = capsys.readouterr().err
-    assert err.strip() == "dg-link-helper: error: PortAudio not available"
+    assert err.strip() == "live-answer-assist: error: PortAudio not available"
 
 
 # ---------- end-to-end replay wiring with fakes ----------
@@ -494,7 +494,7 @@ def test_cache_ttl_default_and_choices(capsys):
 
 
 def test_toc_page_count_logged_from_toc(fakes, capsys, caplog):
-    with caplog.at_level(logging.INFO, logger="dg_link_helper.cli"):
+    with caplog.at_level(logging.INFO, logger="live_answer_assist.cli"):
         assert cli.main(_replay_args(fakes, "-v")) == 0
     toc = build_toc(load_sources(REPO / "sources.csv"))
     line = next(r.getMessage() for r in caplog.records
@@ -718,7 +718,7 @@ def test_stt_error_exits_1_with_one_line(fakes, capsys):
     out, err = capsys.readouterr()
     assert code == 1
     assert err.strip().splitlines() == [
-        "dg-link-helper: error: Deepgram error (Error): bad auth for ***"
+        "live-answer-assist: error: Deepgram error (Error): bad auth for ***"
     ]
     assert SECRET_DG not in err
     assert fakes["closed"]
@@ -746,20 +746,21 @@ def test_sources_error_exits_1(fakes, capsys, tmp_path):
     code = cli.main(["--replay", str(fakes["wav"]), "--sources", str(tmp_path / "none.csv")])
     err = capsys.readouterr().err
     assert code == 1
-    assert err.strip() == f"dg-link-helper: error: sources file not found: {tmp_path / 'none.csv'}"
+    assert err.strip() == \
+        f"live-answer-assist: error: sources file not found: {tmp_path / 'none.csv'}"
 
 
 def test_verbose_enables_info_logging(fakes, capsys):
     assert cli.main(_replay_args(fakes, "-v")) == 0
-    assert logging.getLogger("dg_link_helper").getEffectiveLevel() == logging.INFO
-    assert not logging.getLogger("dg_link_helper.answer").isEnabledFor(logging.DEBUG)
+    assert logging.getLogger("live_answer_assist").getEffectiveLevel() == logging.INFO
+    assert not logging.getLogger("live_answer_assist.answer").isEnabledFor(logging.DEBUG)
 
 
 def test_double_verbose_logs_raw_model_output_at_debug(fakes, capsys, caplog):
-    with caplog.at_level(logging.DEBUG, logger="dg_link_helper.answer"):
+    with caplog.at_level(logging.DEBUG, logger="live_answer_assist.answer"):
         assert cli.main(_replay_args(fakes, "-vv")) == 0
-    assert logging.getLogger("dg_link_helper").getEffectiveLevel() == logging.DEBUG
-    raw = [r.getMessage() for r in caplog.records if r.name == "dg_link_helper.answer"]
+    assert logging.getLogger("live_answer_assist").getEffectiveLevel() == logging.DEBUG
+    raw = [r.getMessage() for r in caplog.records if r.name == "live_answer_assist.answer"]
     assert any(r.startswith("writer raw (stop_reason=end_turn):") and "SAY THIS:" in r
                for r in raw)
     assert any(r.startswith("critic raw (stop_reason=end_turn):") and '"passes"' in r
@@ -800,7 +801,8 @@ COMPONENTS = ("capture", "engine", "display")
 
 
 def _imports(path: Path) -> set[str]:
-    """Absolute dg_link_helper.* modules imported anywhere in a file (incl. inside functions)."""
+    """Absolute live_answer_assist.* modules imported anywhere in a file (incl. inside
+    functions)."""
     module_parts = list(path.relative_to(REPO).with_suffix("").parts)
     package = module_parts[:-1]  # the containing package (also right for __init__.py)
     found: set[str] = set()
@@ -815,7 +817,7 @@ def _imports(path: Path) -> set[str]:
                 module = node.module or ""
             found.add(module)
             found |= {f"{module}.{alias.name}" for alias in node.names}
-    return {m for m in found if m == "dg_link_helper" or m.startswith("dg_link_helper.")}
+    return {m for m in found if m == "live_answer_assist" or m.startswith("live_answer_assist.")}
 
 
 def _component(module: str) -> str | None:
@@ -840,25 +842,26 @@ def _only(imports: set[str], *allowed: str) -> set[str]:
 
 def test_import_rule():
     files = _package_files()
-    assert "dg_link_helper/cli.py" in files
+    assert "live_answer_assist/cli.py" in files
     for name, imports in files.items():
-        if name.startswith("dg_link_helper/engine/"):
+        if name.startswith("live_answer_assist/engine/"):
             bad = {m for m in imports if _component(m) in ("capture", "display", "cli")}
             assert not bad, (name, bad)
-        elif name.startswith("dg_link_helper/capture/"):
-            bad = _only(imports, "dg_link_helper.events", "dg_link_helper.capture.base")
+        elif name.startswith("live_answer_assist/capture/"):
+            bad = _only(imports, "live_answer_assist.events", "live_answer_assist.capture.base")
             assert not bad, (name, bad)
-        elif name == "dg_link_helper/display/web/window.py":
+        elif name == "live_answer_assist/display/web/window.py":
             # the floating window shows the web display's page (same component)
-            bad = _only(imports, "dg_link_helper.events", "dg_link_helper.display.web.server")
+            bad = _only(imports, "live_answer_assist.events",
+                        "live_answer_assist.display.web.server")
             assert not bad, (name, bad)
-        elif name.startswith("dg_link_helper/display/"):
-            bad = _only(imports, "dg_link_helper.events")
+        elif name.startswith("live_answer_assist/display/"):
+            bad = _only(imports, "live_answer_assist.events")
             assert not bad, (name, bad)
-        elif name == "dg_link_helper/events.py":
+        elif name == "live_answer_assist/events.py":
             assert not imports, (name, imports)
-        elif name == "dg_link_helper/__main__.py":
-            assert not _only(imports, "dg_link_helper.cli"), (name, imports)
+        elif name == "live_answer_assist/__main__.py":
+            assert not _only(imports, "live_answer_assist.cli"), (name, imports)
 
 
 def test_only_cli_imports_across_components():
@@ -866,4 +869,4 @@ def test_only_cli_imports_across_components():
         name for name, imports in _package_files().items()
         if len({_component(m) for m in imports} - {None, "cli"}) >= 2
     }
-    assert crossing == {"dg_link_helper/cli.py"}
+    assert crossing == {"live_answer_assist/cli.py"}

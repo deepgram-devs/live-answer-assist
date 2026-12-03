@@ -14,10 +14,10 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.call_control import FINISHED
-from dg_link_helper.engine.docs_index import DocsIndex
-from dg_link_helper.events import CardEvent
+from live_answer_assist import cli
+from live_answer_assist.call_control import FINISHED
+from live_answer_assist.engine.docs_index import DocsIndex
+from live_answer_assist.events import CardEvent
 from tests.test_cli import (  # noqa: F401  (fixtures)
     FakeStt,
     _restore_logging,

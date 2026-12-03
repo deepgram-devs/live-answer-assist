@@ -17,10 +17,10 @@ from typing import Any, Sequence
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.engine.docs_index import Chunk, DocsIndex, tokenize
-from dg_link_helper.engine.search import CallSearch
-from dg_link_helper.engine.semantic import (
+from live_answer_assist import cli
+from live_answer_assist.engine.docs_index import Chunk, DocsIndex, tokenize
+from live_answer_assist.engine.search import CallSearch
+from live_answer_assist.engine.semantic import (
     RRF_K,
     EmbeddingStore,
     SemanticSearch,
@@ -28,9 +28,9 @@ from dg_link_helper.engine.semantic import (
     content_key,
     rrf_merge,
 )
-from dg_link_helper.eval import scorecard
-from dg_link_helper.events import TranscriptEvent
-from dg_link_helper.profiles import ProfileError, parse_profile
+from live_answer_assist.eval import scorecard
+from live_answer_assist.events import TranscriptEvent
+from live_answer_assist.profiles import ProfileError, parse_profile
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -543,8 +543,8 @@ def test_scorecard_harness_passes_semantic() -> None:
 
 
 def test_engine_import_does_not_load_fastembed() -> None:
-    code = ("import sys, dg_link_helper.engine.semantic, dg_link_helper.engine.search, "
-            "dg_link_helper.cli; print('fastembed' in sys.modules)")
+    code = ("import sys, live_answer_assist.engine.semantic, live_answer_assist.engine.search, "
+            "live_answer_assist.cli; print('fastembed' in sys.modules)")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                          cwd=REPO, check=True)
     assert out.stdout.strip() == "False"
@@ -557,7 +557,7 @@ REAL = os.environ.get("DG_SEMANTIC_REAL") == "1"
 
 @pytest.mark.skipif(not REAL, reason="real embedding model: set DG_SEMANTIC_REAL=1")
 def test_real_model_paraphrase_and_latency() -> None:
-    from dg_link_helper.engine.semantic import FastEmbedder
+    from live_answer_assist.engine.semantic import FastEmbedder
 
     models = os.environ.get("DG_SEMANTIC_MODELS_DIR") or REPO / ".cache" / "models"
     embedder = FastEmbedder(Path(models), threads=cli.EMBED_THREADS)  # as the app runs it

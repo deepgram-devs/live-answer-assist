@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from dg_link_helper.engine.guards import find_urls
+from live_answer_assist.engine.guards import find_urls
 
 
 @pytest.mark.parametrize(

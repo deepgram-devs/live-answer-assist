@@ -9,14 +9,14 @@ from pathlib import Path
 
 import pytest
 
-from dg_link_helper.engine.answer import CardPipeline, PipelineResult, Prompts
-from dg_link_helper.engine.core import (
+from live_answer_assist.engine.answer import CardPipeline, PipelineResult, Prompts
+from live_answer_assist.engine.core import (
     CallContext,
     Core,
     aiter_events,
     transcript_events_from_text,
 )
-from dg_link_helper.events import CardEvent, Link, TranscriptEvent
+from live_answer_assist.events import CardEvent, Link, TranscriptEvent
 from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text, redirects_only
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "transcripts"
@@ -351,7 +351,7 @@ def test_coalesces_to_latest_while_pipeline_busy(caplog):
         cards = [c async for c in Core(pipeline).run(events())]
         return pipeline, cards
 
-    with caplog.at_level(logging.INFO, logger="dg_link_helper.core"):
+    with caplog.at_level(logging.INFO, logger="live_answer_assist.core"):
         pipeline, cards = asyncio.run(asyncio.wait_for(scenario(), timeout=5))
     assert pipeline.calls == ["q1", "q4"]
     assert [c.utterance for c in cards] == ["q1", "q4"]
@@ -466,7 +466,7 @@ def test_latency_measured_from_receipt_with_fake_clock():
 
 def test_timing_and_no_card_logged_without_long_text(caplog):
     long_q = "Is " + "very " * 40 + "long question?"
-    with caplog.at_level(logging.INFO, logger="dg_link_helper.core"):
+    with caplog.at_level(logging.INFO, logger="live_answer_assist.core"):
         _run(Core(RecordingPipeline(card=False)), [_customer(long_q)])
     assert "card timing: reason=no_card" in caplog.text
     assert "latency_ms=" in caplog.text
@@ -487,7 +487,7 @@ def test_pipeline_exception_gives_no_card():
 # ---------- isolation ----------
 
 def test_core_runs_without_audio_or_deepgram():
-    import dg_link_helper.engine.core as core_mod
+    import live_answer_assist.engine.core as core_mod
 
     source = Path(core_mod.__file__).read_text(encoding="utf-8")
     for banned in ("deepgram", "sounddevice", "capture", "display", "cli", "os.environ"):

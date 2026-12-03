@@ -11,12 +11,12 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.engine.answer import PipelineResult
-from dg_link_helper.engine.core import Core
-from dg_link_helper.engine.docs_index import Chunk, DocsIndex
-from dg_link_helper.engine.search import CallSearch
-from dg_link_helper.events import CardEvent, DebugEvent, TranscriptEvent
+from live_answer_assist import cli
+from live_answer_assist.engine.answer import PipelineResult
+from live_answer_assist.engine.core import Core
+from live_answer_assist.engine.docs_index import Chunk, DocsIndex
+from live_answer_assist.engine.search import CallSearch
+from live_answer_assist.events import CardEvent, DebugEvent, TranscriptEvent
 from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text
 from tests.test_answer import CARD_TEXT, PASS_JSON, WRITER_SYS, _pipeline
 from tests.test_speculative_t46 import (
@@ -53,7 +53,7 @@ class SlowLlm:
         self.calls: list[tuple[str, str]] = []
 
     async def complete_with_meta(self, *, system: Any, user: str, **kw: Any):
-        from dg_link_helper.engine.llm import LlmResult
+        from live_answer_assist.engine.llm import LlmResult
 
         role = "writer" if instructions_text(system) == WRITER_SYS else "critic"
         self.calls.append((role, user))
@@ -469,7 +469,7 @@ def _used_search_run(speculative: bool, queued_first: bool) -> tuple[dict, list[
 
     class Llm:
         async def complete_with_meta(self, *, system: Any, user: str, **kw: Any):
-            from dg_link_helper.engine.llm import LlmResult
+            from live_answer_assist.engine.llm import LlmResult
 
             if instructions_text(system) == WRITER_SYS:
                 writer_users.append(user)
@@ -514,8 +514,8 @@ def test_used_speculative_run_with_earlier_job_queued_searches_like_the_normal_r
 
 # ---------- retry 1: deferred search effects (engine.speculation) ----------
 
-from dg_link_helper.engine import speculation  # noqa: E402
-from dg_link_helper.engine.llm import LLM_TALLY  # noqa: E402
+from live_answer_assist.engine import speculation  # noqa: E402
+from live_answer_assist.engine.llm import LLM_TALLY  # noqa: E402
 
 
 class SpySearch(CallSearch):

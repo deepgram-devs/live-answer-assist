@@ -7,15 +7,15 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper.engine import stt
-from dg_link_helper.engine.stt import (
+from live_answer_assist.engine import stt
+from live_answer_assist.engine.stt import (
     DeepgramConnection,
     DeepgramStt,
     SttError,
     TranscriptAssembler,
     build_connect_options,
 )
-from dg_link_helper.events import TranscriptEvent
+from live_answer_assist.events import TranscriptEvent
 
 
 def results(
@@ -482,7 +482,7 @@ def test_keyterms_are_normalized_and_capped():
 
 
 def test_keyterms_dropped_for_non_nova3_model(caplog):
-    with caplog.at_level("WARNING", logger="dg_link_helper.engine.stt"):
+    with caplog.at_level("WARNING", logger="live_answer_assist.engine.stt"):
         options = build_connect_options(sample_rate=16000, model="nova-2", keyterms=["SDK"])
     assert "keyterm" not in options
     assert "ignoring 1 keyterm" in caplog.text

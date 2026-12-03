@@ -8,12 +8,12 @@ import pytest
 @pytest.mark.parametrize(
     "name",
     [
-        "dg_link_helper",
-        "dg_link_helper.cli",
-        "dg_link_helper.events",
-        "dg_link_helper.engine",
-        "dg_link_helper.capture",
-        "dg_link_helper.display",
+        "live_answer_assist",
+        "live_answer_assist.cli",
+        "live_answer_assist.events",
+        "live_answer_assist.engine",
+        "live_answer_assist.capture",
+        "live_answer_assist.display",
     ],
 )
 def test_imports(name: str) -> None:
@@ -21,9 +21,9 @@ def test_imports(name: str) -> None:
 
 
 def test_cli_main_prints_help(capsys: pytest.CaptureFixture[str]) -> None:
-    from dg_link_helper.cli import main
+    from live_answer_assist.cli import main
 
     with pytest.raises(SystemExit) as exc:
         main(["--help"])
     assert exc.value.code == 0
-    assert "dg-link-helper" in capsys.readouterr().out
+    assert "live-answer-assist" in capsys.readouterr().out

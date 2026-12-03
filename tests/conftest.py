@@ -11,6 +11,7 @@ Background docs refresh (at Start, and at app launch): no test starts it unless 
 
 from __future__ import annotations
 
+import os
 import shutil
 import wave
 from pathlib import Path
@@ -18,10 +19,10 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper import cli, keychain, packages
-from dg_link_helper.engine.docs_index import Chunk, DocsIndex, LoadedDocs
-from dg_link_helper.eval import scorecard
-from dg_link_helper.events import TranscriptEvent
+from live_answer_assist import cli, keychain, packages, settings_store
+from live_answer_assist.engine.docs_index import Chunk, DocsIndex, LoadedDocs
+from live_answer_assist.eval import scorecard
+from live_answer_assist.events import TranscriptEvent
 from tests.fakes import FakeKeychain, FakeLlm, critic_json
 
 REPO = Path(__file__).resolve().parent.parent
@@ -63,19 +64,32 @@ def _session_log_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) -> Pa
 @pytest.fixture(autouse=True)
 def _settings_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) -> Path:
     """Every test's user settings file (T62) is a fresh temp path, never the real
-    ~/Library/Application Support/dg-link-helper/settings.json."""
-    path = tmp_path_factory.mktemp("settings") / "dg-link-helper" / "settings.json"
-    monkeypatch.setenv("DG_LINK_HELPER_SETTINGS", str(path))
+    ~/Library/Application Support/live-answer-assist/settings.json."""
+    path = tmp_path_factory.mktemp("settings") / "live-answer-assist" / "settings.json"
+    monkeypatch.setenv("LIVE_ANSWER_ASSIST_SETTINGS", str(path))
     return path
 
 
 @pytest.fixture(autouse=True)
 def _user_knowledge_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) -> Path:
     """Every test's user knowledge folder (T65: uploaded files, added approved URLs) is a fresh
-    temp folder, never the real ~/Library/Application Support/dg-link-helper/knowledge."""
+    temp folder, never the real ~/Library/Application Support/live-answer-assist/knowledge."""
     folder = tmp_path_factory.mktemp("user-knowledge") / "knowledge"
-    monkeypatch.setenv("DG_LINK_HELPER_KNOWLEDGE", str(folder))
+    monkeypatch.setenv("LIVE_ANSWER_ASSIST_KNOWLEDGE", str(folder))
     return folder
+
+
+@pytest.fixture(autouse=True)
+def _user_folders_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) -> Path:
+    """The old-name folder migration never sees the real ~/Library/Application Support
+    folders, and no old-name env var from the shell leaks into a test."""
+    root = tmp_path_factory.mktemp("app-support")
+    monkeypatch.setattr(settings_store, "APP_DIR", root / "live-answer-assist")
+    monkeypatch.setattr(settings_store, "LEGACY_APP_DIR", root / "dg-link-helper")
+    for name in list(os.environ):
+        if name.startswith(settings_store.OLD_ENV_PREFIX):
+            monkeypatch.delenv(name)
+    return root
 
 
 @pytest.fixture(autouse=True)

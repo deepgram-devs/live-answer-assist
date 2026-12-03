@@ -19,19 +19,19 @@ from typing import Any
 import pytest
 from websockets.exceptions import InvalidStatus
 
-from dg_link_helper import cli, knowledge_overlay as ko
-from dg_link_helper.call_control import FINISHED
-from dg_link_helper.display.web.server import (
+from live_answer_assist import cli, knowledge_overlay as ko
+from live_answer_assist.call_control import FINISHED
+from live_answer_assist.display.web.server import (
     MAX_UPLOAD_BYTES,
     UPLOAD_CHUNK_BYTES,
     EventServer,
 )
-from dg_link_helper.engine.answer import format_retrieved
-from dg_link_helper.engine.guards import check_card
-from dg_link_helper.engine.knowledge import FetchResult
-from dg_link_helper.engine.notes import INTERNAL_LINK, is_internal_chunk, load_notes
-from dg_link_helper.engine.sources import Allowlist, Source, load_sources
-from dg_link_helper.knowledge_overlay import (
+from live_answer_assist.engine.answer import format_retrieved
+from live_answer_assist.engine.guards import check_card
+from live_answer_assist.engine.knowledge import FetchResult
+from live_answer_assist.engine.notes import INTERNAL_LINK, is_internal_chunk, load_notes
+from live_answer_assist.engine.sources import Allowlist, Source, load_sources
+from live_answer_assist.knowledge_overlay import (
     APPROVED_HOSTS,
     KnowledgeService,
     OverlayError,
@@ -777,10 +777,10 @@ def test_broadcast_knowledge_reaches_every_page(tmp_path) -> None:
 
 
 def test_display_imports_only_events() -> None:
-    source = (REPO / "dg_link_helper/display/web/server.py").read_text()
+    source = (REPO / "live_answer_assist/display/web/server.py").read_text()
     imports = [line for line in source.splitlines() if line.startswith(("import", "from"))]
-    assert not [line for line in imports if "dg_link_helper" in line
-                and "dg_link_helper.events" not in line]
+    assert not [line for line in imports if "live_answer_assist" in line
+                and "live_answer_assist.events" not in line]
 
 
 # ---------- retry 1: normalized unsafe match, redirects, 0700 root, extraction ----------

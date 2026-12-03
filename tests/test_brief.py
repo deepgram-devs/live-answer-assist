@@ -11,9 +11,9 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.engine.answer import BRIEF_HEADER, CardPipeline, PipelineResult, Prompts
-from dg_link_helper.engine.core import (
+from live_answer_assist import cli
+from live_answer_assist.engine.answer import BRIEF_HEADER, CardPipeline, PipelineResult, Prompts
+from live_answer_assist.engine.core import (
     BRIEF_MAX_LINE_CHARS,
     BRIEF_MAX_LINES,
     CallContext,
@@ -21,7 +21,7 @@ from dg_link_helper.engine.core import (
     aiter_events,
     clean_brief,
 )
-from dg_link_helper.events import CardEvent, TranscriptEvent
+from live_answer_assist.events import CardEvent, TranscriptEvent
 from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text
 from tests.test_cli import (  # noqa: F401  (pytest fixtures)
     FakeStt,
@@ -112,7 +112,7 @@ def test_core_without_brief_keeps_two_arg_pipelines_working():
 
 
 def test_core_never_logs_the_brief(caplog):
-    caplog.set_level(logging.DEBUG, logger="dg_link_helper")
+    caplog.set_level(logging.DEBUG, logger="live_answer_assist")
     cards = _drive(Core(RecordingPipeline(), context=CallContext(brief=BRIEF), debug=True))
     assert _no_brief(caplog.text)
     assert all(_no_brief(json.dumps(asdict(card))) for card in cards)
@@ -170,7 +170,7 @@ def test_no_brief_gives_byte_identical_messages():
 
 
 def test_brief_never_reaches_cards_debug_events_or_logs(caplog):
-    caplog.set_level(logging.DEBUG, logger="dg_link_helper")
+    caplog.set_level(logging.DEBUG, logger="live_answer_assist")
     for critic in (critic_json(), critic_json(score=3, passes=False)):  # card, then redirect
         result = _run(_pipeline(_llm(critic=critic), debug=True), brief=BRIEF)
         assert result.card is not None and result.debug is not None
@@ -231,7 +231,7 @@ def test_brief_directory_and_oversized_text_exit_2(tmp_path: Path, capsys, keys)
 def test_replay_with_brief_reaches_writer_and_critic_but_no_output_or_log(
     fakes, capsys, caplog, tmp_path: Path
 ):
-    caplog.set_level(logging.DEBUG, logger="dg_link_helper")
+    caplog.set_level(logging.DEBUG, logger="live_answer_assist")
     path = tmp_path / "brief.txt"
     path.write_text(BRIEF, encoding="utf-8")
     assert cli.main(_replay_args(fakes, "--brief", str(path), "--debug", "-vv")) == 0

@@ -6,7 +6,7 @@ import logging
 
 import pytest
 
-from dg_link_helper.engine.core import LOG_TEXT_CHARS, is_backchannel
+from live_answer_assist.engine.core import LOG_TEXT_CHARS, is_backchannel
 from tests.test_split_questions import (
     FRAG_1,
     FRAG_2,
@@ -25,7 +25,7 @@ from tests.test_split_questions import (
 )
 from tests.test_split_questions_tester import rep_segment
 
-LOGGER = "dg_link_helper.core"
+LOGGER = "live_answer_assist.core"
 
 
 # ---------- is_backchannel edge cases ----------

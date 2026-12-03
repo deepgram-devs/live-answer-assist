@@ -13,9 +13,9 @@ from typing import Any
 import pytest
 from websockets.exceptions import InvalidStatus
 
-from dg_link_helper import cli, keychain
-from dg_link_helper.display.web.server import STATIC_DIR, EventServer, WebDisplay
-from dg_link_helper.keychain import (
+from live_answer_assist import cli, keychain
+from live_answer_assist.display.web.server import STATIC_DIR, EventServer, WebDisplay
+from live_answer_assist.keychain import (
     KEY_NAMES,
     InvalidKeyError,
     KeychainError,
@@ -94,13 +94,13 @@ def test_set_keeps_the_value_off_every_argv_and_reads_it_back() -> None:
     assert write["argv"] == [TOOL, "-i"]  # the command goes on stdin
     assert SECRET not in write["input"]  # hex only, even on stdin
     assert SECRET.encode().hex() in write["input"]
-    assert "-s dg-link-helper -a ANTHROPIC_API_KEY" in write["input"]
+    assert "-s live-answer-assist -a ANTHROPIC_API_KEY" in write["input"]
     assert "-U" in write["input"].split()  # replace, never "already exists"
     for call in fake.calls:
         argv = " ".join(call["argv"])
         assert SECRET not in argv and SECRET.encode().hex() not in argv
         assert call["capture_output"] is True and call["timeout"] > 0
-    assert fake.calls[1]["argv"] == [TOOL, "find-generic-password", "-s", "dg-link-helper",
+    assert fake.calls[1]["argv"] == [TOOL, "find-generic-password", "-s", "live-answer-assist",
                                      "-a", "ANTHROPIC_API_KEY", "-w"]
 
 
@@ -399,7 +399,7 @@ def test_key_set_stores_broadcasts_status_and_never_sends_values(caplog) -> None
             for ws in (a, b):
                 await _drain(ws, seen)
 
-    with caplog.at_level(logging.DEBUG, logger="dg_link_helper"):
+    with caplog.at_level(logging.DEBUG, logger="live_answer_assist"):
         _serve(store, test)
     assert store.values == {"ANTHROPIC_API_KEY": SECRET}
     assert seen
@@ -432,7 +432,7 @@ def test_bad_key_messages_are_rejected_to_the_sender_only(message, error, caplog
             with pytest.raises(asyncio.TimeoutError):
                 await _recv(b, timeout=0.2)
 
-    with caplog.at_level(logging.DEBUG, logger="dg_link_helper"):
+    with caplog.at_level(logging.DEBUG, logger="live_answer_assist"):
         _serve(store, test)
     # status checks only (T64: presence via `has`, never reading a value for the status)
     assert store.values == {} and not [c for c in store.calls if c[0] not in ("get", "has")]
@@ -455,7 +455,7 @@ def test_keychain_failure_is_an_error_reply_without_value(caplog) -> None:
             data = await _keys_reply(ws, seen)
             assert data["error"]
 
-    with caplog.at_level(logging.DEBUG, logger="dg_link_helper"):
+    with caplog.at_level(logging.DEBUG, logger="live_answer_assist"):
         _serve(store, test)
     for raw in seen:
         assert SECRET not in raw
@@ -498,7 +498,8 @@ def test_server_never_logs_frame_contents(caplog) -> None:
             await ws.send(message)
             await _keys_reply(ws, [])
 
-    with caplog.at_level(logging.DEBUG), caplog.at_level(logging.DEBUG, logger="dg_link_helper"):
+    with caplog.at_level(logging.DEBUG), \
+            caplog.at_level(logging.DEBUG, logger="live_answer_assist"):
         _serve(store, test)
     server_records = [r for r in caplog.records if not r.name.startswith("websockets.client")]
     assert server_records  # the server did log (connection open/close), just no frames
@@ -523,7 +524,7 @@ def test_no_keys_backend_means_no_reply() -> None:
 
 
 def test_settings_snapshot_and_file_never_contain_keys(tmp_path: Path) -> None:
-    from dg_link_helper.settings_store import SettingsService, SettingsStore
+    from live_answer_assist.settings_store import SettingsService, SettingsStore
 
     store = SettingsStore(tmp_path / "settings.json")
     service = SettingsService(store)

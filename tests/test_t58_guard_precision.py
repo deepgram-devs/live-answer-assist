@@ -10,13 +10,13 @@ from pathlib import Path
 
 import pytest
 
-from dg_link_helper.engine.guards import (
+from live_answer_assist.engine.guards import (
     APPROVED_EMAIL_DOMAIN,
     check_card,
     check_commitments,
     find_urls,
 )
-from dg_link_helper.engine.sources import Allowlist, Source, load_sources
+from live_answer_assist.engine.sources import Allowlist, Source, load_sources
 
 REPO_SOURCES = Path(__file__).resolve().parent.parent / "sources.csv"
 

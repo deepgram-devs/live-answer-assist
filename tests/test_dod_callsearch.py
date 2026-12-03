@@ -10,12 +10,12 @@ import re
 
 import pytest
 
-from dg_link_helper.engine.answer import CardPipeline, Prompts
-from dg_link_helper.engine.core import Core, aiter_events
-from dg_link_helper.engine.docs_index import DocsIndex
-from dg_link_helper.engine.guards import check_card
-from dg_link_helper.engine.search import CallSearch
-from dg_link_helper.events import CardEvent, TranscriptEvent
+from live_answer_assist.engine.answer import CardPipeline, Prompts
+from live_answer_assist.engine.core import Core, aiter_events
+from live_answer_assist.engine.docs_index import DocsIndex
+from live_answer_assist.engine.guards import check_card
+from live_answer_assist.engine.search import CallSearch
+from live_answer_assist.events import CardEvent, TranscriptEvent
 from tests.fakes import instructions_text, redirects_only
 from tests.test_dod_retriever import (  # noqa: F401  (module fixtures)
     CRITIC_SYS,

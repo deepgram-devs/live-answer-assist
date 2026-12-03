@@ -7,7 +7,7 @@ from pathlib import Path
 
 import requests
 
-from dg_link_helper.engine.knowledge import (
+from live_answer_assist.engine.knowledge import (
     FETCH_FAILED,
     STATUS_CACHED,
     STATUS_ERROR,
@@ -157,7 +157,7 @@ def test_fetch_failure_logs_one_warning_with_url_and_reason(tmp_path: Path, capl
         }
     )
     summ = _summ(tmp_path, lambda u: fetch_page(u, session=session), Clock())
-    with caplog.at_level(logging.WARNING, logger="dg_link_helper.engine.knowledge"):
+    with caplog.at_level(logging.WARNING, logger="live_answer_assist.engine.knowledge"):
         result = asyncio.run(summ.summarize_with_status(Src(KEYTERM)))
     assert result.status == STATUS_FETCH_FAILED
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
@@ -196,7 +196,7 @@ def test_cached_failure_logs_warning(tmp_path: Path, caplog) -> None:
     summ = _summ(tmp_path, ScriptedFetch({}), clock)
     asyncio.run(summ.summarize_with_status(Src(KEYTERM)))
     caplog.clear()
-    with caplog.at_level(logging.WARNING, logger="dg_link_helper.engine.knowledge"):
+    with caplog.at_level(logging.WARNING, logger="live_answer_assist.engine.knowledge"):
         asyncio.run(summ.summarize_with_status(Src(KEYTERM)))
     assert len(caplog.records) == 1
     assert KEYTERM in caplog.text and "cached" in caplog.text and "HTTP 404" in caplog.text
@@ -234,7 +234,7 @@ def test_successful_fetch_clears_entry_even_if_llm_fails(tmp_path: Path) -> None
 def test_empty_summary_logs_warning(tmp_path: Path, caplog) -> None:
     fetch = ScriptedFetch({KEYTERM: FetchResult("page text")})
     summ = _summ(tmp_path, fetch, Clock(), llm=FakeLlm(responses=[""]))
-    with caplog.at_level(logging.WARNING, logger="dg_link_helper.engine.knowledge"):
+    with caplog.at_level(logging.WARNING, logger="live_answer_assist.engine.knowledge"):
         asyncio.run(summ.summarize_with_status(Src(KEYTERM)))
     assert KEYTERM in caplog.text and "empty summary" in caplog.text
 

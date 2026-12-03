@@ -18,7 +18,7 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper.events import (
+from live_answer_assist.events import (
     CardEvent,
     DebugEvent,
     DraftLink,
@@ -26,8 +26,8 @@ from dg_link_helper.events import (
     StatusEvent,
     TranscriptEvent,
 )
-from dg_link_helper.session_log import SessionLog
-from dg_link_helper.session_view import SessionsService, SessionViewError
+from live_answer_assist.session_log import SessionLog
+from live_answer_assist.session_view import SessionsService, SessionViewError
 from tests.test_session_log_t60 import report
 from tests.test_sessions_t67 import _msg, _serve
 from tests.test_web_display import _connect, _recv, _wait_for
@@ -529,6 +529,6 @@ def test_wrong_types_over_ws_give_a_view_not_an_error(tmp_path: Path) -> None:
 @pytest.mark.parametrize("name", ["２０２６１１２０T１００００0Z.jsonl",
                                   "20261120T100000Z-١.jsonl", "٢٠٢٦١١٢٠T١٠٠٠٠٠Z.jsonl"])
 def test_non_ascii_digits_are_refused(name: str, tmp_path: Path) -> None:
-    from dg_link_helper.session_view import valid_name
+    from live_answer_assist.session_view import valid_name
     with pytest.raises(SessionViewError):
         valid_name(name)

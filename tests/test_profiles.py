@@ -6,11 +6,11 @@ from pathlib import Path
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.engine.answer import DEFAULT_CACHE_TTL, DEFAULT_EFFORT, DEFAULT_MODEL
-from dg_link_helper.engine.answer import load_prompts
-from dg_link_helper.engine.docs_index import DEFAULT_FETCH_DEADLINE_S
-from dg_link_helper.profiles import (
+from live_answer_assist import cli
+from live_answer_assist.engine.answer import DEFAULT_CACHE_TTL, DEFAULT_EFFORT, DEFAULT_MODEL
+from live_answer_assist.engine.answer import load_prompts
+from live_answer_assist.engine.docs_index import DEFAULT_FETCH_DEADLINE_S
+from live_answer_assist.profiles import (
     ProfileError,
     available_profiles,
     default_profiles_dir,
@@ -185,7 +185,7 @@ def test_main_unknown_profile_exits_2_one_line(monkeypatch, capsys):
     err = capsys.readouterr().err.strip()
     assert len(err.splitlines()) == 1
     # --profile is an alias of --package (T35): the error lists the packages.
-    assert err.startswith("dg-link-helper: error: unknown package 'nope'; available: ")
+    assert err.startswith("live-answer-assist: error: unknown package 'nope'; available: ")
     assert "appeng" in err and "sales" in err
 
 

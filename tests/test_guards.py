@@ -4,15 +4,15 @@ from pathlib import Path
 
 import pytest
 
-from dg_link_helper.engine.guards import (
+from live_answer_assist.engine.guards import (
     CardCheck,
     check_card,
     check_commitments,
     filter_links,
     find_urls,
 )
-from dg_link_helper.engine.sources import Allowlist, load_sources
-from dg_link_helper.events import Link
+from live_answer_assist.engine.sources import Allowlist, load_sources
+from live_answer_assist.events import Link
 
 REPO_SOURCES = Path(__file__).resolve().parent.parent / "sources.csv"
 DIARIZATION_URL = "https://developers.deepgram.com/docs/diarization"
@@ -1407,7 +1407,7 @@ def test_real_domains_with_any_tld_still_dropped(allowlist: Allowlist, say: str)
 
 
 def test_tld_list_is_fixed_and_includes_reserved_names() -> None:
-    from dg_link_helper.engine.tlds import TLDS
+    from live_answer_assist.engine.tlds import TLDS
 
     assert {"com", "io", "ai", "dev", "uk", "de", "app", "xn--p1ai"} <= TLDS
     assert {"example", "test", "invalid", "localhost", "local"} <= TLDS
@@ -1453,7 +1453,7 @@ def test_code_tokens_with_tld_label_fail_closed(say: str) -> None:
 
 
 def test_well_known_tlds_present() -> None:
-    from dg_link_helper.engine.tlds import TLDS
+    from live_answer_assist.engine.tlds import TLDS
 
     assert {
         "com", "net", "org", "io", "ai", "co", "dev", "app", "xyz", "me", "uk", "de", "fr",

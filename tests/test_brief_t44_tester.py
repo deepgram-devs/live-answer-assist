@@ -9,8 +9,8 @@ import time
 
 import pytest
 
-from dg_link_helper.cli import BRIEF_MAX_BYTES
-from dg_link_helper.engine.brief import (
+from live_answer_assist.cli import BRIEF_MAX_BYTES
+from live_answer_assist.engine.brief import (
     BRIEF_MAX_LINE_CHARS,
     BRIEF_MAX_LINES,
     BRIEF_MAX_SCAN_CHARS,
@@ -19,7 +19,7 @@ from dg_link_helper.engine.brief import (
     clean_brief_counted,
     neutralize_line,
 )
-from dg_link_helper.engine.text import sanitize_text
+from live_answer_assist.engine.text import sanitize_text
 
 # ---- T43d reference (commit 7135f85), copied verbatim ----
 _T43D_PREFIX_RE = re.compile(r"^(?:#+|>+|\[[^\[\]]*\]|</?[A-Za-z_!?][^<>]*>)\s*")

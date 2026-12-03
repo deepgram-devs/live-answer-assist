@@ -11,11 +11,11 @@ import asyncio
 from collections.abc import AsyncIterator
 from pathlib import Path
 
-from dg_link_helper.engine.answer import CardPipeline, Prompts, load_prompts
-from dg_link_helper.engine.core import Core, transcript_events_from_text
-from dg_link_helper.engine.guards import check_card
-from dg_link_helper.engine.sources import Allowlist, load_sources
-from dg_link_helper.events import CardEvent, TranscriptEvent
+from live_answer_assist.engine.answer import CardPipeline, Prompts, load_prompts
+from live_answer_assist.engine.core import Core, transcript_events_from_text
+from live_answer_assist.engine.guards import check_card
+from live_answer_assist.engine.sources import Allowlist, load_sources
+from live_answer_assist.events import CardEvent, TranscriptEvent
 from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text, is_redirect
 
 REPO = Path(__file__).resolve().parent.parent
@@ -192,7 +192,7 @@ import re  # noqa: E402
 
 import pytest  # noqa: E402
 
-from dg_link_helper.engine.guards import check_commitments  # noqa: E402
+from live_answer_assist.engine.guards import check_commitments  # noqa: E402
 
 
 @pytest.mark.parametrize("say", [

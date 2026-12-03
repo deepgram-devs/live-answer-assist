@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 import tests.retrieval_eval as harness
-from dg_link_helper.engine.answer import (
+from live_answer_assist.engine.answer import (
     DEFAULT_RETRIEVAL_BUDGET_TOKENS,
     NEIGHBOUR_HITS,
     PAGE_OVERVIEW_LABEL,
@@ -24,7 +24,7 @@ from dg_link_helper.engine.answer import (
     Prompts,
     format_retrieved,
 )
-from dg_link_helper.engine.docs_index import (
+from live_answer_assist.engine.docs_index import (
     PAGE_SUMMARY_MAX_CHARS,
     Chunk,
     DocsIndex,
@@ -33,16 +33,16 @@ from dg_link_helper.engine.docs_index import (
     estimate_tokens,
     page_summary,
 )
-from dg_link_helper.engine.faq import FaqHintRetriever
-from dg_link_helper.engine.guards import check_card
-from dg_link_helper.engine.notes import (
+from live_answer_assist.engine.faq import FaqHintRetriever
+from live_answer_assist.engine.guards import check_card
+from live_answer_assist.engine.notes import (
     FAQ_URL_PREFIX,
     NOTE_URL_PREFIX,
     NoteCappedRetriever,
     note_chunks,
 )
-from dg_link_helper.engine.search import CallSearch
-from dg_link_helper.engine.sources import Allowlist, Source, load_sources
+from live_answer_assist.engine.search import CallSearch
+from live_answer_assist.engine.sources import Allowlist, Source, load_sources
 from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text
 
 REPO = Path(__file__).resolve().parent.parent
@@ -414,7 +414,7 @@ def test_writer_and_critic_get_the_same_retrieved_block(snapshot_with_full_diari
 
 def test_app_retriever_chain_exposes_neighbours() -> None:
     """The retriever the app builds (CallSearch, note cap, FAQ hints) passes neighbours on."""
-    from dg_link_helper import cli
+    from live_answer_assist import cli
 
     chunks = _page_chunks()
     index = DocsIndex(chunks)

@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from dg_link_helper.capture.base import AudioSource
-from dg_link_helper.capture.replay import ReplayCapture, mono_to_stereo
+from live_answer_assist.capture.base import AudioSource
+from live_answer_assist.capture.replay import ReplayCapture, mono_to_stereo
 
 RATE = 16000
 

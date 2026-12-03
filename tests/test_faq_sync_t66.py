@@ -23,10 +23,10 @@ import pytest
 import requests
 from websockets.exceptions import InvalidStatus
 
-from dg_link_helper import cli, faq_build, notion_faq
-from dg_link_helper.display.web.server import EventServer
-from dg_link_helper.knowledge_overlay import KnowledgeService
-from dg_link_helper.notion_faq import (
+from live_answer_assist import cli, faq_build, notion_faq
+from live_answer_assist.display.web.server import EventServer
+from live_answer_assist.knowledge_overlay import KnowledgeService
+from live_answer_assist.notion_faq import (
     NO_TOKEN,
     NOTION_VERSION,
     FaqSyncService,
@@ -35,7 +35,7 @@ from dg_link_helper.notion_faq import (
     SyncTarget,
     fetch_rows,
 )
-from dg_link_helper.packages import (
+from live_answer_assist.packages import (
     PackageError,
     default_packages_dir,
     faq_sync_source,
@@ -43,7 +43,7 @@ from dg_link_helper.packages import (
     parse_package,
     read_faq,
 )
-from dg_link_helper.profiles import default_profiles_dir
+from live_answer_assist.profiles import default_profiles_dir
 from tests.fakes import FakeKeychain
 from tests.test_build_package import bp
 from tests.test_cli import _restore_logging, fakes, keys  # noqa: F401  (fixtures)

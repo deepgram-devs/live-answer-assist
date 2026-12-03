@@ -12,15 +12,15 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper.display.terminal import confidence_label, render_card, render_debug
-from dg_link_helper.display.web.server import EventServer, WebDisplay
-from dg_link_helper.engine.answer import (
+from live_answer_assist.display.terminal import confidence_label, render_card, render_debug
+from live_answer_assist.display.web.server import EventServer, WebDisplay
+from live_answer_assist.engine.answer import (
     CONFIDENCE_NOTE_MAX_CHARS,
     card_note,
     confidence_level,
     parse_card,
 )
-from dg_link_helper.events import (
+from live_answer_assist.events import (
     CardEvent,
     DebugEvent,
     EventError,
@@ -32,7 +32,7 @@ from tests.fakes import critic_json
 from tests.test_no_answer import DIAR, _llm, _pipeline, _run, checker  # noqa: F401
 
 REPO = Path(__file__).resolve().parent.parent
-APP_JS = REPO / "dg_link_helper" / "display" / "web" / "static" / "app.js"
+APP_JS = REPO / "live_answer_assist" / "display" / "web" / "static" / "app.js"
 
 
 def _writer(confidence: str, say: str = "Set diarize=true to label speakers.") -> str:

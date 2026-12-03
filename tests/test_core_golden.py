@@ -13,9 +13,9 @@ from pathlib import Path
 
 import pytest
 
-from dg_link_helper.engine import guards, sources
-from dg_link_helper.engine.answer import CardPipeline, load_prompts
-from dg_link_helper.engine.core import Core, aiter_events, transcript_events_from_text
+from live_answer_assist.engine import guards, sources
+from live_answer_assist.engine.answer import CardPipeline, load_prompts
+from live_answer_assist.engine.core import Core, aiter_events, transcript_events_from_text
 from tests.fakes import FakeLlm, LlmCall, instructions_text
 from tests.test_pipeline_golden import PASS_JSON, WRITER
 

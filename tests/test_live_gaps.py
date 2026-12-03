@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper.capture.live import downmix_stereo
+from live_answer_assist.capture.live import downmix_stereo
 from tests.test_live import FRAMES, FakeSoundDevice, FakeStream, make_capture, unpack
 
 

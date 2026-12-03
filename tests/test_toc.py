@@ -10,22 +10,22 @@ from pathlib import Path
 
 import pytest
 
-from dg_link_helper.engine.answer import RETRIEVED_HEADER, CardPipeline, Prompts, load_prompts
-from dg_link_helper.engine.docs_index import (
+from live_answer_assist.engine.answer import RETRIEVED_HEADER, CardPipeline, Prompts, load_prompts
+from live_answer_assist.engine.docs_index import (
     TOPIC_ALIASES,
     canonical_topic,
     estimate_tokens,
     load_docs_index,
 )
-from dg_link_helper.engine.guards import check_card
-from dg_link_helper.engine.sources import Allowlist, load_sources
-from dg_link_helper.engine.toc import (
+from live_answer_assist.engine.guards import check_card
+from live_answer_assist.engine.sources import Allowlist, load_sources
+from live_answer_assist.engine.toc import (
     DEFAULT_TOC_BUDGET_TOKENS,
     OTHER_TOPIC,
     TOC_HEADER,
     build_toc,
 )
-from dg_link_helper.events import Link
+from live_answer_assist.events import Link
 from tests.fakes import FakeLlm, LlmCall, critic_json, is_redirect
 from tests.test_dod_retriever import PAGES, _fake_fetch
 

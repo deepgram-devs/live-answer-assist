@@ -21,8 +21,8 @@ from pathlib import Path
 
 import pytest
 
-from dg_link_helper.engine.search import CallSearch
-from dg_link_helper.engine.sources import load_sources
+from live_answer_assist.engine.search import CallSearch
+from live_answer_assist.engine.sources import load_sources
 import tests.retrieval_eval as harness
 from tests.retrieval_eval import (
     EVAL_FILE,
@@ -261,8 +261,8 @@ def test_real_cache_multiturn_hybrid_report(real_index, real_hybrid, capsys) -> 
 def _pipeline_setup(mode: str, monkeypatch):
     import asyncio  # noqa: PLC0415
 
-    from dg_link_helper import cli  # noqa: PLC0415
-    from dg_link_helper.engine import semantic  # noqa: PLC0415
+    from live_answer_assist import cli  # noqa: PLC0415
+    from live_answer_assist.engine import semantic  # noqa: PLC0415
     from tests import pipeline_retrieval  # noqa: PLC0415
 
     _real_index()  # opt-in + docs cache checks

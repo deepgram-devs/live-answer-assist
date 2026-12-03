@@ -40,8 +40,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-# The build rules live in dg_link_helper/faq_build.py (shared with the app's "Sync FAQ now").
-from dg_link_helper.faq_build import (  # noqa: E402,F401  (re-exported for callers and tests)
+# The build rules live in live_answer_assist/faq_build.py (shared with the app's "Sync FAQ now").
+from live_answer_assist.faq_build import (  # noqa: E402,F401  (re-exported for callers and tests)
     ALLOWED_COLUMNS,
     DOCS_HOST,
     EXCLUDED_STATUSES,
@@ -63,7 +63,7 @@ from dg_link_helper.faq_build import (  # noqa: E402,F401  (re-exported for call
     validate_faq,
     write_atomic,
 )
-from dg_link_helper.packages import (  # noqa: E402
+from live_answer_assist.packages import (  # noqa: E402
     DATA_DIR,
     FAQ_FILE,
     PACKAGE_FILE,

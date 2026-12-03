@@ -6,7 +6,7 @@ import logging
 
 import pytest
 
-from dg_link_helper.engine.core import Core, is_backchannel
+from live_answer_assist.engine.core import Core, is_backchannel
 from tests.test_split_questions import (
     FRAG_1,
     FRAG_2,
@@ -183,7 +183,7 @@ def test_flushed_held_fragment_survives_later_burst_ordinary_jobs_still_coalesce
 
         return pipe, [e async for e in core.run(feed())]
 
-    with caplog.at_level(logging.INFO, logger="dg_link_helper.core"):
+    with caplog.at_level(logging.INFO, logger="live_answer_assist.core"):
         pipe, _ = asyncio.run(asyncio.wait_for(scenario(), timeout=5))
     assert pipe.utterances == ["Hi.", FRAG_1, third]
     assert "coalesced: dropping pending" in caplog.text
@@ -205,7 +205,7 @@ def test_hold_timer_submit_error_is_logged_without_text_and_flushed_later(caplog
         real_submit(turn, keep)
 
     monkeypatch.setattr(core, "_submit", flaky_submit)
-    with caplog.at_level(logging.INFO, logger="dg_link_helper.core"):
+    with caplog.at_level(logging.INFO, logger="live_answer_assist.core"):
         run(core, [customer(FRAG_1, 0.0, 3.0), Advance(1.1), Check(lambda: None)], ft)
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 1

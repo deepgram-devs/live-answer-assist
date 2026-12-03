@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from dg_link_helper.engine.sources import Allowlist, Source, SourcesError, load_sources
+from live_answer_assist.engine.sources import Allowlist, Source, SourcesError, load_sources
 
 REPO_SOURCES = Path(__file__).resolve().parent.parent / "sources.csv"
 DIARIZATION_URL = "https://developers.deepgram.com/docs/diarization"

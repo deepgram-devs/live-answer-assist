@@ -45,16 +45,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from dg_link_helper.engine.docs_index import (
+from live_answer_assist.engine.docs_index import (
     DocsCache,
     DocsIndex,
     build_chunks,
     retrieval_context,
 )
-from dg_link_helper.engine.search import CallSearch
-from dg_link_helper.engine.semantic import EmbeddingStore, FastEmbedder, SemanticSearch
-from dg_link_helper.engine.sources import Source, load_sources
-from dg_link_helper.events import TranscriptEvent
+from live_answer_assist.engine.search import CallSearch
+from live_answer_assist.engine.semantic import EmbeddingStore, FastEmbedder, SemanticSearch
+from live_answer_assist.engine.sources import Source, load_sources
+from live_answer_assist.events import TranscriptEvent
 
 REPO = Path(__file__).resolve().parent.parent
 EVAL_FILE = REPO / "tests" / "fixtures" / "retrieval_eval.json"

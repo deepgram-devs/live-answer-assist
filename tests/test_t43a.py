@@ -13,26 +13,26 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.engine.answer import (
+from live_answer_assist import cli
+from live_answer_assist.engine.answer import (
     WARMUP_CRITIC_USER,
     WARMUP_WRITER_USER,
     CardPipeline,
     Prompts,
 )
-from dg_link_helper.engine.core import (
+from live_answer_assist.engine.core import (
     DEFAULT_MAX_EARLIER_CHARS,
     EARLIER_HEADER,
     EARLIER_LINE_CHARS,
     Core,
 )
-from dg_link_helper.engine.docs_index import Chunk, DocsIndex, retrieval_context
-from dg_link_helper.engine.guards import check_card
-from dg_link_helper.engine.search import CallSearch
-from dg_link_helper.engine.sources import Allowlist, load_sources
-from dg_link_helper.eval import scorecard as sc
-from dg_link_helper.eval import sets as es
-from dg_link_helper.events import CardEvent
+from live_answer_assist.engine.docs_index import Chunk, DocsIndex, retrieval_context
+from live_answer_assist.engine.guards import check_card
+from live_answer_assist.engine.search import CallSearch
+from live_answer_assist.engine.sources import Allowlist, load_sources
+from live_answer_assist.eval import scorecard as sc
+from live_answer_assist.eval import sets as es
+from live_answer_assist.events import CardEvent
 from tests.fakes import FakeLlm, LlmCall, critic_json
 from tests.test_scorecard import (  # noqa: F401 (frozen is a fixture)
     ALLOWLIST,
@@ -133,7 +133,7 @@ def test_max_earlier_chars_validation():
 
 
 def test_call_context_header_comes_first():
-    from dg_link_helper.engine.core import CallContext
+    from live_answer_assist.engine.core import CallContext
 
     core = _conversation_after([("customer", SETTING), ("rep", "a."), ("rep", "b.")],
                                max_turns=2, context=CallContext(customer_name="Acme"))
@@ -225,7 +225,7 @@ def test_close_turn_failure_keeps_held_fragment(caplog, monkeypatch):
     steps = [customer("so for the streaming side", 0.0, 1.0),  # held (no punctuation)
              rep("Let me check on that.", 1.2, 1.8),  # closes the turn: send fails
              customer("does it do diarization?", 2.0, 3.0)]
-    with caplog.at_level(logging.WARNING, logger="dg_link_helper.core"):
+    with caplog.at_level(logging.WARNING, logger="live_answer_assist.core"):
         run(core, steps, ft)
     assert pipe.utterances == ["so for the streaming side does it do diarization?"]
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
@@ -262,7 +262,7 @@ def test_close_turn_failure_at_end_of_input_is_logged_not_raised(caplog, monkeyp
         raise RuntimeError("boom")
 
     monkeypatch.setattr(core, "_submit", always_fails)
-    with caplog.at_level(logging.WARNING, logger="dg_link_helper.core"):
+    with caplog.at_level(logging.WARNING, logger="live_answer_assist.core"):
         events = run(core, [customer("so for the streaming side", 0.0, 1.0)], ft)
     assert events == [] and pipe.calls == []
     assert any("could not send the held fragment: RuntimeError" in r.getMessage()

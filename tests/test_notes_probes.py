@@ -6,8 +6,8 @@ XPASS and fails the run (remove the xfail then).
 
 import pytest
 
-from dg_link_helper.engine.guards import find_urls
-from dg_link_helper.engine.notes import INTERNAL_LINK, neutralize_urls
+from live_answer_assist.engine.guards import find_urls
+from live_answer_assist.engine.notes import INTERNAL_LINK, neutralize_urls
 
 NEUTRALIZED = {
     "upper_scheme": ("HTTPS://SECRET.ACME.IO/X", "SECRET"),

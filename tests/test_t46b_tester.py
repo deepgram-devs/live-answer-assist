@@ -7,11 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.engine import flux
-from dg_link_helper.engine.flux import FluxStt
-from dg_link_helper.engine.stt import DeepgramStt
-from dg_link_helper.profiles import ProfileError, load_profile
+from live_answer_assist import cli
+from live_answer_assist.engine import flux
+from live_answer_assist.engine.flux import FluxStt
+from live_answer_assist.engine.stt import DeepgramStt
+from live_answer_assist.profiles import ProfileError, load_profile
 from tests.test_profiles import BASE, _args, _write
 
 REPO = Path(__file__).resolve().parent.parent
@@ -54,7 +54,7 @@ def test_flux_without_profile_setting_uses_default(tmp_path) -> None:
 
 def test_nova_ignores_threshold_with_one_log_and_unchanged_options(tmp_path, caplog) -> None:
     _write(tmp_path, "p", BASE + "[settings]\nflux_eager_eot_threshold = 0.4\n")
-    with caplog.at_level(logging.WARNING, logger="dg_link_helper.cli"):
+    with caplog.at_level(logging.WARNING, logger="live_answer_assist.cli"):
         args = cli.apply_profile(_args(), load_profile("p", tmp_path), {})
     assert args.stt == "nova"
     assert caplog.text.count("flux_eager_eot_threshold ignored") == 1
@@ -68,7 +68,7 @@ def test_nova_ignores_threshold_with_one_log_and_unchanged_options(tmp_path, cap
 
 
 def test_nova_without_setting_logs_nothing(caplog) -> None:
-    with caplog.at_level(logging.WARNING, logger="dg_link_helper.cli"):
+    with caplog.at_level(logging.WARNING, logger="live_answer_assist.cli"):
         cli.apply_profile(_args(), _shipped(), {})
     assert "flux_eager_eot_threshold" not in caplog.text
 

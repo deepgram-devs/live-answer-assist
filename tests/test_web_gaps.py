@@ -15,17 +15,17 @@ import pytest
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
-from dg_link_helper import cli
-from dg_link_helper.display.terminal import defang, defang_text
-from dg_link_helper.display.web.server import (
+from live_answer_assist import cli
+from live_answer_assist.display.terminal import defang, defang_text
+from live_answer_assist.display.web.server import (
     CARD_BUFFER,
     HOST,
     MAX_CLIENT_MESSAGE_BYTES,
     STATIC_DIR,
     EventServer,
 )
-from dg_link_helper.engine.core import Core
-from dg_link_helper.events import (
+from live_answer_assist.engine.core import Core
+from live_answer_assist.events import (
     CardEvent,
     DebugEvent,
     DraftLink,
@@ -620,7 +620,7 @@ def test_defang_other_schemes_and_nested(url, expected) -> None:
 
 
 def test_info_logs_without_debug_never_carry_draft_say_on_critic_reject(checker, caplog) -> None:
-    caplog.set_level(logging.INFO, logger="dg_link_helper")
+    caplog.set_level(logging.INFO, logger="live_answer_assist")
     draft = "Nova-3 trims Japanese filler words via the zzdraftzz setting."
     llm = _llm(card_text(draft, ""), critic_json(score=3))
     _core_run(Core(_pipeline(llm, checker)), [_customer(UTTERANCE)])
@@ -630,7 +630,7 @@ def test_info_logs_without_debug_never_carry_draft_say_on_critic_reject(checker,
 
 
 def test_info_logs_without_debug_never_carry_rejected_url_in_say(checker, caplog) -> None:
-    caplog.set_level(logging.INFO, logger="dg_link_helper")
+    caplog.set_level(logging.INFO, logger="live_answer_assist")
     llm = _llm(card_text(f"See {EVIL} for the zzdraftzz details.", ""))
     _core_run(Core(_pipeline(llm, checker)), [_customer(UTTERANCE)])
     logs = "\n".join(r.getMessage() for r in caplog.records)
@@ -662,7 +662,7 @@ def test_ui_window_hint_on_live_mode_too(monkeypatch, capsys) -> None:
 def test_terminal_status_accepts_state_and_ignores_it() -> None:
     import io
 
-    from dg_link_helper.display.terminal import TerminalDisplay
+    from live_answer_assist.display.terminal import TerminalDisplay
     stream = io.StringIO()
     display = TerminalDisplay(stream=stream, color=False)
     display.status("listening", state="listening")

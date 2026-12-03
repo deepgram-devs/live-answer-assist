@@ -14,11 +14,11 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.display.terminal import defang
-from dg_link_helper.display.web.server import STATIC_DIR, EventServer
-from dg_link_helper.display.web.window import HEIGHT, PILL_HEIGHT, WIDTH
-from dg_link_helper.events import StatusEvent, parse_event
+from live_answer_assist import cli
+from live_answer_assist.display.terminal import defang
+from live_answer_assist.display.web.server import STATIC_DIR, EventServer
+from live_answer_assist.display.web.window import HEIGHT, PILL_HEIGHT, WIDTH
+from live_answer_assist.events import StatusEvent, parse_event
 from tests.test_cli import (  # noqa: F401  (fixtures)
     FakeStt,
     _replay_args,
@@ -110,7 +110,7 @@ def test_window_close_while_kept_open_closes_server_and_exits_0(
 
 def test_error_after_page_ready_returns_to_start_screen_then_exit_1(
         fakes, monkeypatch, capsys, tmp_path):
-    from dg_link_helper.engine.stt import SttError
+    from live_answer_assist.engine.stt import SttError
 
     statuses: list[StatusEvent] = []
 

@@ -13,29 +13,29 @@ from typing import Any, Sequence
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.answer_store import FILE_VERSION, FileAnswerCache, read_store, store_path
-from dg_link_helper.engine.answer import (
+from live_answer_assist import cli
+from live_answer_assist.answer_store import FILE_VERSION, FileAnswerCache, read_store, store_path
+from live_answer_assist.engine.answer import (
     DEFAULT_RETRIEVAL_BUDGET_TOKENS,
     DEFAULT_RETRIEVAL_K,
     CardPipeline,
     Prompts,
 )
-from dg_link_helper.engine.answer_cache import (
+from live_answer_assist.engine.answer_cache import (
     AnswerCacheStats,
     MemoryAnswerCache,
     answer_key,
     context_dependent,
     normalize_question,
 )
-from dg_link_helper.engine.core import Core
-from dg_link_helper.engine.docs_index import Chunk
-from dg_link_helper.engine.routing import DEFAULT_TEAMS, Routing, Team
-from dg_link_helper.engine.sources import Allowlist, Source
-from dg_link_helper.engine.speculation import SPECULATIVE_EFFECTS, DeferredEffects
-from dg_link_helper.eval import scorecard
-from dg_link_helper.events import CardEvent, DebugEvent, EventError, Link, TranscriptEvent
-from dg_link_helper.profiles import ProfileError, parse_profile
+from live_answer_assist.engine.core import Core
+from live_answer_assist.engine.docs_index import Chunk
+from live_answer_assist.engine.routing import DEFAULT_TEAMS, Routing, Team
+from live_answer_assist.engine.sources import Allowlist, Source
+from live_answer_assist.engine.speculation import SPECULATIVE_EFFECTS, DeferredEffects
+from live_answer_assist.eval import scorecard
+from live_answer_assist.events import CardEvent, DebugEvent, EventError, Link, TranscriptEvent
+from live_answer_assist.profiles import ProfileError, parse_profile
 from tests.fakes import FakeLlm, LlmCall, critic_json, is_redirect
 
 REPO = Path(__file__).resolve().parent.parent
@@ -747,8 +747,8 @@ def test_scorecard_cache_hit_reports_the_storing_runs_retrieval_hash() -> None:
 def test_scorecard_answer_cache_run_counts_hits_as_same_input(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
-    from dg_link_helper.engine.answer import WARMUP_CRITIC_USER, WARMUP_WRITER_USER
-    from dg_link_helper.engine.docs_index import DocsIndex
+    from live_answer_assist.engine.answer import WARMUP_CRITIC_USER, WARMUP_WRITER_USER
+    from live_answer_assist.engine.docs_index import DocsIndex
     from tests.test_scorecard import (
         ALLOWLIST, FAQ, KEYTERM, PROFANITY, _committed, _verdict, es,
     )
@@ -816,13 +816,13 @@ def _cached_card(cached: bool) -> CardEvent:
 
 
 def test_terminal_card_shows_cached_label_only_when_cached() -> None:
-    from dg_link_helper.display.terminal import render_card
+    from live_answer_assist.display.terminal import render_card
     assert render_card(_cached_card(True)).splitlines()[-1] == "High · 0.1s · cached"
     assert "cached" not in render_card(_cached_card(False))
 
 
 def test_terminal_debug_shows_cached_line_only_when_cached() -> None:
-    from dg_link_helper.display.terminal import CACHED_DEBUG_LINE, render_debug
+    from live_answer_assist.display.terminal import CACHED_DEBUG_LINE, render_debug
     event = DebugEvent(id="c1", question=QUESTION, utterance=QUESTION, draft_say=SAY,
                        outcome="card", cached=True)
     assert CACHED_DEBUG_LINE in render_debug(event).splitlines()
@@ -831,7 +831,7 @@ def test_terminal_debug_shows_cached_line_only_when_cached() -> None:
 
 
 def test_web_page_labels_cached_cards_and_debug_panels() -> None:
-    static = REPO / "dg_link_helper" / "display" / "web" / "static"
+    static = REPO / "live_answer_assist" / "display" / "web" / "static"
     js, css = (static / "app.js").read_text(), (static / "app.css").read_text()
     assert 'card.cached === true && card.kind !== "no_answer"' in js
     assert 'el("span", "cached", "cached")' in js

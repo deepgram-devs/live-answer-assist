@@ -10,14 +10,14 @@ from pathlib import Path
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.display.terminal import DEBUG_HEADER, TerminalDisplay, render_debug
-from dg_link_helper.engine import answer as answer_mod
-from dg_link_helper.engine import core as core_mod
-from dg_link_helper.engine.answer import CardPipeline, Prompts, check_min_score
-from dg_link_helper.engine.core import Core, aiter_events
-from dg_link_helper.engine.llm import LlmResult
-from dg_link_helper.events import (
+from live_answer_assist import cli
+from live_answer_assist.display.terminal import DEBUG_HEADER, TerminalDisplay, render_debug
+from live_answer_assist.engine import answer as answer_mod
+from live_answer_assist.engine import core as core_mod
+from live_answer_assist.engine.answer import CardPipeline, Prompts, check_min_score
+from live_answer_assist.engine.core import Core, aiter_events
+from live_answer_assist.engine.llm import LlmResult
+from live_answer_assist.events import (
     CardEvent,
     DebugEvent,
     DraftLink,
@@ -25,7 +25,7 @@ from dg_link_helper.events import (
     TranscriptEvent,
     parse_event,
 )
-from dg_link_helper.profiles import ProfileError, load_profile
+from live_answer_assist.profiles import ProfileError, load_profile
 from tests.fakes import critic_json, is_redirect
 from tests.test_cli import (  # noqa: F401  (fixtures)
     _replay_args,

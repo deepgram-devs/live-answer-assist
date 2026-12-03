@@ -7,9 +7,9 @@ import logging
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.display.terminal import DEBUG_HEADER, render_debug
-from dg_link_helper.events import CardEvent, DebugEvent, parse_event
+from live_answer_assist import cli
+from live_answer_assist.display.terminal import DEBUG_HEADER, render_debug
+from live_answer_assist.events import CardEvent, DebugEvent, parse_event
 from tests.fakes import critic_json, is_redirect
 from tests.test_cli import (  # noqa: F401  (fixtures)
     QUESTION,
@@ -30,7 +30,7 @@ from tests.test_no_answer import (  # noqa: F401  (checker is a fixture)
     card_text,
     checker,
 )
-from dg_link_helper.engine.core import Core
+from live_answer_assist.engine.core import Core
 
 LINKS = f"- Diarization — {DIAR}"
 SECRET = "SECRETDRAFT Nova-3 handles Japanese filler words."
@@ -178,7 +178,7 @@ def test_env_min_score_invalid_exits_2_without_echo(fakes, monkeypatch, capsys,
 
 
 def test_profile_min_score_bool_rejected(tmp_path) -> None:
-    from dg_link_helper.profiles import ProfileError, load_profile
+    from live_answer_assist.profiles import ProfileError, load_profile
     from tests.test_profiles import BASE, _write
 
     _write(tmp_path, "b", BASE + "[settings]\nmin_score = false\n")

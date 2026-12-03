@@ -14,10 +14,10 @@ from pathlib import Path
 
 import pytest
 
-from dg_link_helper.engine import extra_sources as es
-from dg_link_helper.engine.answer import _retrieved_block, format_retrieved
-from dg_link_helper.engine.docs_index import Chunk
-from dg_link_helper.engine.extra_sources import (
+from live_answer_assist.engine import extra_sources as es
+from live_answer_assist.engine.answer import _retrieved_block, format_retrieved
+from live_answer_assist.engine.docs_index import Chunk
+from live_answer_assist.engine.extra_sources import (
     ExtraSource,
     extra_page_url,
     load_extra_sources,
@@ -26,8 +26,8 @@ from dg_link_helper.engine.extra_sources import (
     page_key,
     split_sections,
 )
-from dg_link_helper.engine.knowledge import FetchResult
-from dg_link_helper.engine.sources import load_unsafe_urls
+from live_answer_assist.engine.knowledge import FetchResult
+from live_answer_assist.engine.sources import load_unsafe_urls
 
 HOST = "https://docs.example.com"
 FILLER = " ".join(["Widgets stream results with low latency over a websocket."] * 6)
@@ -240,7 +240,7 @@ def test_blocked_key_edges(variant, match):
 
 
 def test_extras_reload_cancellation_is_not_swallowed():
-    from dg_link_helper.engine.docs_refresh import _reload_extra
+    from live_answer_assist.engine.docs_refresh import _reload_extra
 
     async def cancelled():
         raise asyncio.CancelledError

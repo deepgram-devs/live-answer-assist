@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import requests
 
-from dg_link_helper.engine.sources import Allowlist, load_sources
+from live_answer_assist.engine.sources import Allowlist, load_sources
 
 REPO = Path(__file__).resolve().parent.parent
 LLMS_FIXTURE = REPO / "tests" / "fixtures" / "llms" / "llms.txt"

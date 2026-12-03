@@ -8,11 +8,11 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
-from dg_link_helper.engine.answer import CardPipeline, Prompts
-from dg_link_helper.engine.docs_index import Chunk
-from dg_link_helper.engine.faq import faq_chunks, faq_hints
-from dg_link_helper.engine.guards import check_card
-from dg_link_helper.engine.sources import Allowlist, load_sources
+from live_answer_assist.engine.answer import CardPipeline, Prompts
+from live_answer_assist.engine.docs_index import Chunk
+from live_answer_assist.engine.faq import faq_chunks, faq_hints
+from live_answer_assist.engine.guards import check_card
+from live_answer_assist.engine.sources import Allowlist, load_sources
 from tests.fakes import FakeLlm, critic_json
 
 REPO = Path(__file__).resolve().parent.parent

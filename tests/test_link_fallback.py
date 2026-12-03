@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from dg_link_helper.engine.sources import Allowlist, load_sources
+from live_answer_assist.engine.sources import Allowlist, load_sources
 from tests.fakes import critic_json, redirects_only
 from tests.test_dod_retriever import FAIL_JSON, _card, _customer, _llm, _run
 

@@ -17,8 +17,8 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.events import (
+from live_answer_assist import cli
+from live_answer_assist.events import (
     CardEvent,
     DebugEvent,
     DraftLink,
@@ -27,8 +27,8 @@ from dg_link_helper.events import (
     TranscriptEvent,
     parse_event,
 )
-from dg_link_helper.profiles import ProfileError, parse_profile
-from dg_link_helper.session_log import (
+from live_answer_assist.profiles import ProfileError, parse_profile
+from live_answer_assist.session_log import (
     DIR_MODE,
     FILE_MODE,
     SessionLog,
@@ -483,7 +483,7 @@ GUARD_LLM = FakeLlm(handler=lambda call: (
 def _verbose_run(fake_keys, monkeypatch, capsys, caplog, *extra: str) -> tuple[str, str]:
     """Run with -v; return (stdout, every INFO+ log message, i.e. what -v puts on stderr)."""
     monkeypatch.setattr(cli, "AnthropicLlm", lambda api_key, **kw: GUARD_LLM)
-    with caplog.at_level(logging.INFO, logger="dg_link_helper"):
+    with caplog.at_level(logging.INFO, logger="live_answer_assist"):
         assert cli.main(fake_keys["argv"]("-v", *extra)) == 0
     captured = capsys.readouterr()
     logs = "\n".join(r.getMessage() for r in caplog.records) + captured.err

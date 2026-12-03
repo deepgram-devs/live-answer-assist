@@ -15,10 +15,10 @@ from typing import Any, Sequence
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.engine import semantic as semantic_mod
-from dg_link_helper.engine.answer import CardPipeline, Prompts
-from dg_link_helper.engine.docs_index import (
+from live_answer_assist import cli
+from live_answer_assist.engine import semantic as semantic_mod
+from live_answer_assist.engine.answer import CardPipeline, Prompts
+from live_answer_assist.engine.docs_index import (
     DOC_FETCH_FAILED,
     DOC_FETCHED,
     DOC_LINK_ONLY,
@@ -30,16 +30,16 @@ from dg_link_helper.engine.docs_index import (
     load_docs_index,
     refresh_complete,
 )
-from dg_link_helper.engine.docs_refresh import DAY_S, refresh_docs
-from dg_link_helper.engine.faq import OMITTED_MARKER, faq_chunk, faq_chunks, strip_commitments
-from dg_link_helper.engine.guards import check_card
-from dg_link_helper.engine.knowledge import FetchResult
-from dg_link_helper.engine.notes import NoteCappedRetriever, with_notes
-from dg_link_helper.engine.search import CallSearch
-from dg_link_helper.engine.semantic import EmbeddingStore, SemanticSearch
-from dg_link_helper.engine.sources import Allowlist, Source, load_sources
-from dg_link_helper.events import TranscriptEvent
-from dg_link_helper.redirect_log import redact_links
+from live_answer_assist.engine.docs_refresh import DAY_S, refresh_docs
+from live_answer_assist.engine.faq import OMITTED_MARKER, faq_chunk, faq_chunks, strip_commitments
+from live_answer_assist.engine.guards import check_card
+from live_answer_assist.engine.knowledge import FetchResult
+from live_answer_assist.engine.notes import NoteCappedRetriever, with_notes
+from live_answer_assist.engine.search import CallSearch
+from live_answer_assist.engine.semantic import EmbeddingStore, SemanticSearch
+from live_answer_assist.engine.sources import Allowlist, Source, load_sources
+from live_answer_assist.events import TranscriptEvent
+from live_answer_assist.redirect_log import redact_links
 from tests.fakes import FakeLlm, critic_json
 
 REPO = Path(__file__).resolve().parent.parent
@@ -203,7 +203,7 @@ def test_prepare_semantic_counts_docs_and_internal_chunks() -> None:
 
 
 def test_knowledge_line_says_docs_chunks() -> None:
-    from dg_link_helper.engine.docs_index import LoadedDocs
+    from live_answer_assist.engine.docs_index import LoadedDocs
     docs = LoadedDocs(index=DocsIndex(_chunks(2)), statuses={"a": "cached"}, elapsed_s=0.0)
     assert cli._knowledge_status(docs).endswith("; 2 docs chunks)")
 
@@ -236,7 +236,7 @@ def test_interim_prefetch_waits_for_the_current_index() -> None:
 # ---------- A6: default on, extra not installed ----------
 
 def test_default_is_on_in_source() -> None:
-    source = (REPO / "dg_link_helper" / "cli.py").read_text(encoding="utf-8")
+    source = (REPO / "live_answer_assist" / "cli.py").read_text(encoding="utf-8")
     assert re.search(r"^DEFAULT_SEMANTIC = True$", source, re.MULTILINE)
 
 

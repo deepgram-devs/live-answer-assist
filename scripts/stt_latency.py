@@ -37,9 +37,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"websockets\..*")
 
-from dg_link_helper.capture.replay import ReplayCapture  # noqa: E402
-from dg_link_helper.engine.flux import FluxConnection, FluxStt  # noqa: E402
-from dg_link_helper.engine.stt import DeepgramConnection, DeepgramStt  # noqa: E402
+from live_answer_assist.capture.replay import ReplayCapture  # noqa: E402
+from live_answer_assist.engine.flux import FluxConnection, FluxStt  # noqa: E402
+from live_answer_assist.engine.stt import DeepgramConnection, DeepgramStt  # noqa: E402
 
 CUSTOMER_CHANNEL = 1
 

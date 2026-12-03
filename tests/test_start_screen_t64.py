@@ -17,8 +17,8 @@ from typing import Any
 import pytest
 from websockets.exceptions import InvalidStatus
 
-from dg_link_helper import cli
-from dg_link_helper.call_control import (
+from live_answer_assist import cli
+from live_answer_assist.call_control import (
     BUSY_MESSAGE,
     FAILED,
     FINISHED,
@@ -30,11 +30,11 @@ from dg_link_helper.call_control import (
     STOPPING_MESSAGE,
     CallController,
 )
-from dg_link_helper.display.web.server import STATIC_DIR, EventServer, WebDisplay
-from dg_link_helper.engine.answer import WARMUP_WRITER_USER
-from dg_link_helper.events import CardEvent, StatusEvent
-from dg_link_helper.keychain import NOT_FOUND, KeysService, SecurityKeychain
-from dg_link_helper.settings_store import SettingsService, SettingsStore, UserSettings
+from live_answer_assist.display.web.server import STATIC_DIR, EventServer, WebDisplay
+from live_answer_assist.engine.answer import WARMUP_WRITER_USER
+from live_answer_assist.events import CardEvent, StatusEvent
+from live_answer_assist.keychain import NOT_FOUND, KeysService, SecurityKeychain
+from live_answer_assist.settings_store import SettingsService, SettingsStore, UserSettings
 from tests.fakes import FakeKeychain
 from tests.test_cli import (  # noqa: F401  (fixtures)
     QUESTION,
@@ -372,13 +372,13 @@ def test_presence_check_never_reads_the_value() -> None:
                              platform="darwin")
     assert chain.has("ANTHROPIC_API_KEY") is True
     assert chain.has("DEEPGRAM_API_KEY") is False
-    assert argvs[0] == ["/usr/bin/security", "find-generic-password", "-s", "dg-link-helper",
+    assert argvs[0] == ["/usr/bin/security", "find-generic-password", "-s", "live-answer-assist",
                         "-a", "ANTHROPIC_API_KEY"]
     assert all("-w" not in argv and "-g" not in argv for argv in argvs)
 
 
 def test_presence_check_other_status_is_an_error() -> None:
-    from dg_link_helper.keychain import KeychainError
+    from live_answer_assist.keychain import KeychainError
 
     chain = SecurityKeychain(runner=lambda argv, **kw: SimpleNamespace(returncode=51, stdout=""),
                              which=lambda name: "/usr/bin/security", platform="darwin")
@@ -585,7 +585,7 @@ def test_keys_are_read_again_at_every_start(fakes, monkeypatch, fake_keychain) -
 
 
 def test_error_during_call_shows_on_start_screen_without_secrets(fakes, capsys) -> None:
-    from dg_link_helper.engine.stt import SttError
+    from live_answer_assist.engine.stt import SttError
 
     async def fail() -> None:
         raise SttError(f"connection refused {SECRET_DG}")
@@ -872,7 +872,7 @@ def test_browser_close_twice_lets_the_call_finish_its_cleanup(fakes, monkeypatch
 
 
 def _semantic_counter(monkeypatch) -> list[Any]:
-    from dg_link_helper.engine.semantic import SemanticSearch
+    from live_answer_assist.engine.semantic import SemanticSearch
     from tests.test_semantic import FakeEmbedder
 
     made: list[Any] = []

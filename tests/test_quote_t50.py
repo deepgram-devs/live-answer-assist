@@ -11,9 +11,9 @@ from typing import Any, Sequence
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.display.terminal import render_debug
-from dg_link_helper.engine.answer import (
+from live_answer_assist import cli
+from live_answer_assist.display.terminal import render_debug
+from live_answer_assist.engine.answer import (
     CardPipeline,
     PromptError,
     Prompts,
@@ -24,20 +24,20 @@ from dg_link_helper.engine.answer import (
     load_prompts,
     parse_card,
 )
-from dg_link_helper.engine.docs_index import Chunk, DocsIndex
-from dg_link_helper.engine.guards import check_card, is_deflection
-from dg_link_helper.engine.quote import (
+from live_answer_assist.engine.docs_index import Chunk, DocsIndex
+from live_answer_assist.engine.guards import check_card, is_deflection
+from live_answer_assist.engine.quote import (
     MIN_FRAGMENT_WORDS,
     normalize,
     quote_segments,
     split_quote,
     verify_quote,
 )
-from dg_link_helper.engine.sources import Allowlist, load_sources
-from dg_link_helper.eval import scorecard as sc
-from dg_link_helper.events import DebugEvent, parse_event
-from dg_link_helper.profiles import load_profile
-from dg_link_helper.redirect_log import RedirectLog
+from live_answer_assist.engine.sources import Allowlist, load_sources
+from live_answer_assist.eval import scorecard as sc
+from live_answer_assist.events import DebugEvent, parse_event
+from live_answer_assist.profiles import load_profile
+from live_answer_assist.redirect_log import RedirectLog
 from tests.fakes import FakeLlm, LlmCall, critic_json, is_redirect
 from tests.test_scorecard import _committed, frozen  # noqa: F401
 
@@ -116,12 +116,12 @@ def _run(pipe: CardPipeline, utterance: str = UTTERANCE):
 
 def _block() -> str:
     """The retrieved text the pipeline builds for CHUNKS (what the writer saw)."""
-    from dg_link_helper.engine.answer import format_retrieved
+    from live_answer_assist.engine.answer import format_retrieved
     return format_retrieved(CHUNKS, 3500)[0]
 
 
 def _verify(quote: str, block: str | None = None):
-    from dg_link_helper.engine.answer import EXTRA_PAGE_LABEL, PAGE_OVERVIEW_LABEL
+    from live_answer_assist.engine.answer import EXTRA_PAGE_LABEL, PAGE_OVERVIEW_LABEL
     return verify_quote(quote, _block() if block is None else block,
                         overview_label=PAGE_OVERVIEW_LABEL,
                         header_labels=("URL: ", "Topic: ", EXTRA_PAGE_LABEL))
@@ -272,7 +272,7 @@ def test_parse_without_quote_check_is_as_before_t50(text):
     """Off (the default), `QUOTE:`/`Quote:` is not a heading: the parse equals the pre-T50
     parser's (the QUOTE text stays in the section above it, or is dropped before QUESTION)."""
     import re
-    from dg_link_helper.engine import answer
+    from live_answer_assist.engine import answer
 
     pre_t50 = re.compile(
         r"^\s*\**\s*(QUESTION|SAY THIS|DETAILS|LINKS|CONFIDENCE|ASK)\s*\**\s*:\s*\**\s*(.*)$",
@@ -399,7 +399,7 @@ def test_terminal_debug_panel_shows_quote_only_when_set():
 
 
 def test_web_page_renders_quote_in_debug_panel():
-    js = (REPO / "dg_link_helper/display/web/static/app.js").read_text()
+    js = (REPO / "live_answer_assist/display/web/static/app.js").read_text()
     assert 'debugLine("Quote", event.quote)' in js
 
 
@@ -492,7 +492,7 @@ def test_cli_flag_profile_and_default(monkeypatch):
 
 
 def test_profile_setting_validated(tmp_path: Path):
-    from dg_link_helper.profiles import ProfileError
+    from live_answer_assist.profiles import ProfileError
     folder = tmp_path / "p"
     folder.mkdir()
     (folder / "profile.toml").write_text(
@@ -594,7 +594,7 @@ def _gap_chunks(*seqs: int) -> list[Chunk]:
 
 
 def _verify_quotable(quote: str, chunks: Sequence[Chunk]):
-    from dg_link_helper.engine.answer import format_retrieved_quotable
+    from live_answer_assist.engine.answer import format_retrieved_quotable
     return _verify(quote, format_retrieved_quotable(chunks, 3500)[2])
 
 
@@ -607,8 +607,8 @@ def test_quote_cannot_stitch_headless_chunks_across_a_gap():
     assert _verify_quotable(GAP_2, _gap_chunks(0, 2)).ok
     assert _verify_quotable(f"{GAP_0} ... {GAP_2}", _gap_chunks(0, 2)).ok
     # The block the writer sees is unchanged (no marker sent to the model).
-    from dg_link_helper.engine.answer import format_retrieved, format_retrieved_quotable
-    from dg_link_helper.engine.quote import SEGMENT_BREAK
+    from live_answer_assist.engine.answer import format_retrieved, format_retrieved_quotable
+    from live_answer_assist.engine.quote import SEGMENT_BREAK
     text, urls, quotable = format_retrieved_quotable(_gap_chunks(0, 2), 3500)
     assert (text, urls) == format_retrieved(_gap_chunks(0, 2), 3500)
     assert SEGMENT_BREAK not in text and SEGMENT_BREAK in quotable
@@ -687,8 +687,8 @@ def _max_reply(parts: Sequence[str]) -> str:
 
 
 def test_quote_token_budget_is_derived_and_a_max_reply_fits(checker):
-    from dg_link_helper.engine import answer
-    from dg_link_helper.engine.quote import MAX_PARTS
+    from live_answer_assist.engine import answer
+    from live_answer_assist.engine.quote import MAX_PARTS
     assert answer.QUOTE_EXTRA_MAX_TOKENS == answer.QUOTE_LABEL_TOKENS + MAX_PARTS * (
         answer.QUOTE_PART_MAX_WORDS * answer.QUOTE_TOKENS_PER_WORD
         + answer.QUOTE_SEPARATOR_TOKENS)
@@ -712,7 +712,7 @@ def test_quote_token_budget_is_derived_and_a_max_reply_fits(checker):
 
 
 def test_truncated_quote_check_reply_shows_nothing(checker):
-    from dg_link_helper.engine.llm import LlmResult
+    from live_answer_assist.engine.llm import LlmResult
     parts = [_long_sentence("first", 60)]
     reply = _max_reply(parts)
     cut = reply[: reply.index("SAY THIS:") + 30]

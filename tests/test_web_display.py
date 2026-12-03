@@ -24,9 +24,9 @@ import pytest
 from websockets.asyncio.client import connect
 from websockets.exceptions import InvalidStatus
 
-from dg_link_helper import cli
-from dg_link_helper.display.web import server as server_mod
-from dg_link_helper.display.web.server import (
+from live_answer_assist import cli
+from live_answer_assist.display.web import server as server_mod
+from live_answer_assist.display.web.server import (
     CARD_BUFFER,
     CLIENT_QUEUE,
     HOST,
@@ -35,7 +35,7 @@ from dg_link_helper.display.web.server import (
     EventServer,
     WebDisplay,
 )
-from dg_link_helper.events import (
+from live_answer_assist.events import (
     CardEvent,
     DebugEvent,
     DraftLink,
@@ -57,7 +57,7 @@ from tests.test_cli import (  # noqa: F401  (fixtures)
 )
 
 REPO = Path(__file__).resolve().parent.parent
-WEB_PKG = REPO / "dg_link_helper" / "display" / "web"
+WEB_PKG = REPO / "live_answer_assist" / "display" / "web"
 EVIL = "https://evil.example.com/secret-pricing"
 
 
@@ -407,7 +407,7 @@ def test_static_files_exist_and_are_packaged() -> None:
     for name in STATIC_NAMES:
         assert (STATIC_DIR / name).is_file()
     pyproject = (REPO / "pyproject.toml").read_text(encoding="utf-8")
-    assert '"dg_link_helper.display.web" = ["static/*"]' in pyproject
+    assert '"live_answer_assist.display.web" = ["static/*"]' in pyproject
     assert re.search(r'"websockets>=[\d.]+"', pyproject)
 
 
@@ -525,9 +525,9 @@ def test_web_display_imports_only_events_stdlib_and_websockets() -> None:
                 continue
             for name in names:
                 top = name.split(".")[0]
-                ok = (name == "dg_link_helper.events" or top == "websockets"
+                ok = (name == "live_answer_assist.events" or top == "websockets"
                       or top in sys.stdlib_module_names or top == "__future__"
-                      or (window and name in ("webview", "dg_link_helper.display.web.server")))
+                      or (window and name in ("webview", "live_answer_assist.display.web.server")))
                 assert ok, (path.name, name)
 
 
@@ -546,7 +546,7 @@ def test_ui_window_without_pywebview_exits_2_with_install_hint(fakes, monkeypatc
     monkeypatch.setattr(cli.importlib.util, "find_spec", lambda name: None)
     assert cli.main(_replay_args(fakes, "--ui", "window")) == 2
     err = capsys.readouterr().err.strip().splitlines()
-    assert err == ["dg-link-helper: error: --ui window needs pywebview: "
+    assert err == ["live-answer-assist: error: --ui window needs pywebview: "
                    ".venv/bin/pip install -e '.[ui]'"]
     assert not FakeStt.instances
 
@@ -557,7 +557,7 @@ def test_ui_window_with_broken_pywebview_import_exits_2_with_install_hint(
     monkeypatch.setitem(sys.modules, "webview", None)  # import webview -> ImportError
     assert cli.main(_replay_args(fakes, "--ui", "window")) == 2
     err = capsys.readouterr().err.strip().splitlines()
-    assert err == ["dg-link-helper: error: --ui window needs pywebview: "
+    assert err == ["live-answer-assist: error: --ui window needs pywebview: "
                    ".venv/bin/pip install -e '.[ui]'"]
     assert not FakeStt.instances
 
@@ -678,7 +678,7 @@ def test_ui_browser_ctrl_c_stops_server_cleanly(fakes, monkeypatch, capsys):
 
 
 def test_ui_browser_error_pushes_error_status_and_exits_1(fakes, monkeypatch, capsys):
-    from dg_link_helper.engine.stt import SttError
+    from live_answer_assist.engine.stt import SttError
 
     statuses: list[tuple[str, str]] = []
     real_status = WebDisplay.status

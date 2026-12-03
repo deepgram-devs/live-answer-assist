@@ -18,10 +18,10 @@ import time
 import wave
 from pathlib import Path
 
-from dg_link_helper.engine.answer import CardPipeline, load_prompts
-from dg_link_helper.engine.guards import check_card
-from dg_link_helper.engine.sources import Allowlist, load_sources
-from dg_link_helper.engine.toc import build_toc
+from live_answer_assist.engine.answer import CardPipeline, load_prompts
+from live_answer_assist.engine.guards import check_card
+from live_answer_assist.engine.sources import Allowlist, load_sources
+from live_answer_assist.engine.toc import build_toc
 from tests.fakes import FakeLlm, LlmCall, critic_json
 
 REPO = Path(__file__).resolve().parent.parent
@@ -57,8 +57,8 @@ def test_small_talk_with_toc_gives_no_card_and_no_critic_call() -> None:
 _DRIVER = textwrap.dedent(
     """
     import sys, time
-    from dg_link_helper import cli
-    from dg_link_helper.engine import docs_index
+    from live_answer_assist import cli
+    from live_answer_assist.engine import docs_index
 
     def hung_fetch(url, **kw):
         time.sleep(120)  # a request that never returns

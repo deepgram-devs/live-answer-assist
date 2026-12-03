@@ -4,8 +4,8 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
-from dg_link_helper.engine.answer import CardPipeline, Prompts
-from dg_link_helper.engine.llm import LlmResult
+from live_answer_assist.engine.answer import CardPipeline, Prompts
+from live_answer_assist.engine.llm import LlmResult
 from tests.fakes import FakeLlm, critic_json, is_redirect
 from tests.test_answer import CARD_TEXT, CONVO, KNOWLEDGE, UTTERANCE, FakeChecker
 

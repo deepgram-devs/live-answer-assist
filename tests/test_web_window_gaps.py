@@ -17,11 +17,11 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.display.terminal import _clean, defang
-from dg_link_helper.display.web.server import STATIC_DIR, EventServer
-from dg_link_helper.display.web.window import FloatingWindow, load_prefs, save_prefs
-from dg_link_helper.events import CardEvent, Link
+from live_answer_assist import cli
+from live_answer_assist.display.terminal import _clean, defang
+from live_answer_assist.display.web.server import STATIC_DIR, EventServer
+from live_answer_assist.display.web.window import FloatingWindow, load_prefs, save_prefs
+from live_answer_assist.events import CardEvent, Link
 from tests.test_web_display import _card, _connect, _recv, _wait_for
 from tests.test_web_window import (
     PAGE,

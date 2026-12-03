@@ -6,8 +6,8 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from dg_link_helper.engine.llm import LlmResult
-from dg_link_helper.engine.routing import ROUTING_HEADER
+from live_answer_assist.engine.llm import LlmResult
+from live_answer_assist.engine.routing import ROUTING_HEADER
 
 
 CRITIC_CHECK_NAMES = (
@@ -123,7 +123,7 @@ def ends_stopped(out: str) -> bool:
 
 
 class FakeKeychain:
-    """Stands in for the macOS Keychain (dg_link_helper.keychain.KeyStore); in memory only."""
+    """Stands in for the macOS Keychain (live_answer_assist.keychain.KeyStore); in memory only."""
 
     def __init__(self, values: dict[str, str] | None = None, available: bool = True,
                  fail: bool = False) -> None:
@@ -133,7 +133,7 @@ class FakeKeychain:
         self.calls: list[tuple[str, str]] = []  # (method, key name); never values
 
     def _check(self, method: str, name: str) -> None:
-        from dg_link_helper.keychain import KeychainError
+        from live_answer_assist.keychain import KeychainError
 
         self.calls.append((method, name))
         if self.fail or not self.is_available:

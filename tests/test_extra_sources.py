@@ -9,10 +9,10 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.engine import extra_sources as es
-from dg_link_helper.engine.answer import EXTRA_PAGE_LABEL, format_retrieved
-from dg_link_helper.engine.docs_index import (
+from live_answer_assist import cli
+from live_answer_assist.engine import extra_sources as es
+from live_answer_assist.engine.answer import EXTRA_PAGE_LABEL, format_retrieved
+from live_answer_assist.engine.docs_index import (
     DOC_FETCHED,
     DOC_STALE,
     Chunk,
@@ -20,8 +20,8 @@ from dg_link_helper.engine.docs_index import (
     DocsIndex,
     load_docs_index,
 )
-from dg_link_helper.engine.docs_refresh import DAY_S, refresh_docs
-from dg_link_helper.engine.extra_sources import (
+from live_answer_assist.engine.docs_refresh import DAY_S, refresh_docs
+from live_answer_assist.engine.extra_sources import (
     EXTRA_URL_PREFIX,
     ExtraSource,
     extra_page_url,
@@ -35,10 +35,10 @@ from dg_link_helper.engine.extra_sources import (
     split_llms_full,
     split_sections,
 )
-from dg_link_helper.engine.guards import check_card
-from dg_link_helper.engine.knowledge import FetchResult
-from dg_link_helper.engine.sources import Allowlist, Source
-from dg_link_helper.packages import PackageError, load_package
+from live_answer_assist.engine.guards import check_card
+from live_answer_assist.engine.knowledge import FetchResult
+from live_answer_assist.engine.sources import Allowlist, Source
+from live_answer_assist.packages import PackageError, load_package
 from tests.fakes import critic_json
 from tests.test_cli import FakeStt, _customer, _replay_args, fakes, keys  # noqa: F401
 from tests.test_packages import PROFILES, write_package
@@ -358,7 +358,7 @@ def _args(tmp_path: Path, extra: tuple[ExtraSource, ...] = ()) -> Any:
 def _docs_only(monkeypatch) -> None:
     async def fake_docs(sources, **kw):
         chunk = Chunk(url=APPROVED, title="Approved", text="Approved fact.")
-        from dg_link_helper.engine.docs_index import LoadedDocs
+        from live_answer_assist.engine.docs_index import LoadedDocs
 
         return LoadedDocs(index=DocsIndex([chunk]), statuses={APPROVED: "cached"})
 

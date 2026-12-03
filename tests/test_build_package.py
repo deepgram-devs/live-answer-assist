@@ -15,9 +15,9 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper.engine.faq import faq_chunks
-from dg_link_helper.eval.sets import load_faq
-from dg_link_helper.packages import read_faq
+from live_answer_assist.engine.faq import faq_chunks
+from live_answer_assist.eval.sets import load_faq
+from live_answer_assist.packages import read_faq
 
 REPO = Path(__file__).resolve().parent.parent
 DOC = "https://developers.deepgram.com/docs/widgets"

@@ -12,10 +12,10 @@ import time
 from pathlib import Path
 from typing import Any
 
-from dg_link_helper import cli
-from dg_link_helper.call_control import FAILED, FINISHED
-from dg_link_helper.display.web.server import EventServer
-from dg_link_helper.keychain import KEY_NAMES, KeysService
+from live_answer_assist import cli
+from live_answer_assist.call_control import FAILED, FINISHED
+from live_answer_assist.display.web.server import EventServer
+from live_answer_assist.keychain import KEY_NAMES, KeysService
 from tests.fakes import FakeKeychain
 from tests.test_cli import (  # noqa: F401  (fixtures)
     _restore_logging,

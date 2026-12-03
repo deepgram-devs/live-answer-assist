@@ -11,10 +11,10 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.engine import flux
-from dg_link_helper.engine.core import Core
-from dg_link_helper.engine.flux import (
+from live_answer_assist import cli
+from live_answer_assist.engine import flux
+from live_answer_assist.engine.core import Core
+from live_answer_assist.engine.flux import (
     FLUX_MODEL,
     ChannelSplitter,
     FluxConnection,
@@ -23,9 +23,9 @@ from dg_link_helper.engine.flux import (
     build_flux_options,
     split_channels,
 )
-from dg_link_helper.engine.stt import SttError
-from dg_link_helper.events import EventError, TranscriptEvent, parse_event
-from dg_link_helper.profiles import ProfileError, parse_profile
+from live_answer_assist.engine.stt import SttError
+from live_answer_assist.events import EventError, TranscriptEvent, parse_event
+from live_answer_assist.profiles import ProfileError, parse_profile
 from tests.test_core import RecordingPipeline
 
 REPO = Path(__file__).resolve().parent.parent
@@ -214,7 +214,7 @@ def test_assembler_accepts_sdk_message_objects():
     from deepgram.core.unchecked_base_model import construct_type
     from deepgram.listen.v2.socket_client import V2SocketClientResponse
 
-    from dg_link_helper.engine.stt import _message_to_dict
+    from live_answer_assist.engine.stt import _message_to_dict
 
     model = construct_type(type_=V2SocketClientResponse, object_=question_turn())
     [final] = FluxTurnAssembler("customer").handle(_message_to_dict(model))
@@ -568,7 +568,7 @@ def test_speculative_flag_and_profile_resolution(caplog):
     assert cli.resolve_speculative(False, None, "nova") is False
     with pytest.raises(cli.SettingError, match="--speculative needs --stt flux"):
         cli.resolve_speculative(True, None, "nova")
-    with caplog.at_level(logging.WARNING, logger="dg_link_helper.cli"):
+    with caplog.at_level(logging.WARNING, logger="live_answer_assist.cli"):
         assert cli.resolve_speculative(None, True, "nova") is False  # profile: ignored
     assert "speculative ignored" in caplog.text
 
@@ -619,7 +619,7 @@ def test_profile_has_no_other_flux_eot_settings(tmp_path):
 def test_eager_eot_threshold_resolution(caplog):
     assert cli.resolve_eager_eot_threshold(None, "flux") == flux.DEFAULT_EAGER_EOT_THRESHOLD
     assert cli.resolve_eager_eot_threshold(0.3, "flux") == 0.3
-    with caplog.at_level(logging.WARNING, logger="dg_link_helper.cli"):
+    with caplog.at_level(logging.WARNING, logger="live_answer_assist.cli"):
         assert cli.resolve_eager_eot_threshold(None, "nova") == 0.5
         assert "ignored" not in caplog.text
         assert cli.resolve_eager_eot_threshold(0.3, "nova") == 0.3  # unused by Nova

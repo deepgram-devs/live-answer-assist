@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper.engine.answer import (
+from live_answer_assist.engine.answer import (
     ANSWERED_HEADER,
     ANSWERED_MAX_CHARS,
     ANSWERED_MAX_ITEMS,
@@ -17,7 +17,7 @@ from dg_link_helper.engine.answer import (
     answered_lines,
     writer_message,
 )
-from dg_link_helper.engine.core import Core
+from live_answer_assist.engine.core import Core
 from tests.fakes import FakeLlm, critic_json
 from tests.test_core import _customer, _rep, _run_paced
 

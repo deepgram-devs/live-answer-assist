@@ -9,12 +9,12 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.engine import extra_sources as es
-from dg_link_helper.engine.answer import EXTRA_PAGE_LABEL, format_retrieved
-from dg_link_helper.engine.docs_index import Chunk, DocsIndex
-from dg_link_helper.engine.docs_refresh import DAY_S, refresh_docs
-from dg_link_helper.engine.extra_sources import (
+from live_answer_assist import cli
+from live_answer_assist.engine import extra_sources as es
+from live_answer_assist.engine.answer import EXTRA_PAGE_LABEL, format_retrieved
+from live_answer_assist.engine.docs_index import Chunk, DocsIndex
+from live_answer_assist.engine.docs_refresh import DAY_S, refresh_docs
+from live_answer_assist.engine.extra_sources import (
     EXTRA_URL_PREFIX,
     MAX_FULL_BYTES,
     MAX_INDEX_BYTES,
@@ -25,11 +25,11 @@ from dg_link_helper.engine.extra_sources import (
     split_llms_full,
     split_sections,
 )
-from dg_link_helper.engine.guards import check_card
-from dg_link_helper.engine.knowledge import FetchResult
-from dg_link_helper.engine.semantic import SemanticSearch
-from dg_link_helper.engine.sources import Allowlist, Source, load_sources
-from dg_link_helper.packages import PackageError, load_package
+from live_answer_assist.engine.guards import check_card
+from live_answer_assist.engine.knowledge import FetchResult
+from live_answer_assist.engine.semantic import SemanticSearch
+from live_answer_assist.engine.sources import Allowlist, Source, load_sources
+from live_answer_assist.packages import PackageError, load_package
 from tests.fakes import critic_json
 from tests.test_cli import FakeStt, _customer, _replay_args, fakes, keys  # noqa: F401
 from tests.test_packages import PROFILES, write_package
@@ -418,14 +418,14 @@ DOC_URL = "https://developers.deepgram.com/docs/diarization"
 
 
 def test_refresh_carries_extras_and_internal_chunks_in_order(tmp_path):
-    from dg_link_helper.engine.docs_index import load_docs_index
+    from live_answer_assist.engine.docs_index import load_docs_index
 
     doc_sources = [Source(url=DOC_URL, title="Diarization", type="docs")]
     pages = {DOC_URL: "# Diarization\n\nSet diarize=true.\n"}
     loaded = asyncio.run(load_docs_index(doc_sources, cache_dir=tmp_path,
                                          fetch=FakeFetch(pages)))
     extra = split_sections(f"# G\n\n{FILLER}", url=f"{HOST}/g", title="G")
-    from dg_link_helper.engine.notes import is_internal_chunk
+    from live_answer_assist.engine.notes import is_internal_chunk
 
     note = Chunk(url="note:abc", title="Note", text="internal", seq=0)
     current = DocsIndex([*loaded.index.chunks, *extra, note])
@@ -445,7 +445,7 @@ def test_refresh_carries_extras_and_internal_chunks_in_order(tmp_path):
 
 
 def test_refresh_with_unchanged_extras_and_docs_does_not_swap(tmp_path):
-    from dg_link_helper.engine.docs_index import load_docs_index
+    from live_answer_assist.engine.docs_index import load_docs_index
 
     doc_sources = [Source(url=DOC_URL, title="Diarization", type="docs")]
     pages = {DOC_URL: "# Diarization\n\nSet diarize=true.\n"}

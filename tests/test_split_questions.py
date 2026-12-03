@@ -8,17 +8,17 @@ from typing import Any, Callable
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.engine.answer import CardPipeline, PipelineResult, Prompts
-from dg_link_helper.engine.core import (
+from live_answer_assist import cli
+from live_answer_assist.engine.answer import CardPipeline, PipelineResult, Prompts
+from live_answer_assist.engine.core import (
     DEFAULT_HOLD_S,
     DEFAULT_MERGE_GAP_S,
     Core,
     ends_sentence,
 )
-from dg_link_helper.engine.docs_index import Chunk, DocsIndex
-from dg_link_helper.eval import scorecard as sc
-from dg_link_helper.events import CardEvent, DebugEvent, Link, TranscriptEvent
+from live_answer_assist.engine.docs_index import Chunk, DocsIndex
+from live_answer_assist.eval import scorecard as sc
+from live_answer_assist.events import CardEvent, DebugEvent, Link, TranscriptEvent
 from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text
 
 WRITER_SYS = "WRITER INSTRUCTIONS"
@@ -489,7 +489,7 @@ def test_pending_fragment_superseded_by_continuation(caplog):
 
         return pipe, [e async for e in core.run(feed())]
 
-    with caplog.at_level(logging.INFO, logger="dg_link_helper.core"):
+    with caplog.at_level(logging.INFO, logger="live_answer_assist.core"):
         pipe, _ = asyncio.run(asyncio.wait_for(scenario(), timeout=5))
     # newest job wins (as before T42); the continuation superseded its own pending fragment
     assert pipe.utterances == ["Hi.", third]

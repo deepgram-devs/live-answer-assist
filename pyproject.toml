@@ -3,9 +3,9 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "dg-link-helper"
+name = "live-answer-assist"
 version = "0.1.0"
-description = "Private in-call copilot for Deepgram reps: live transcription to answer/link cards."
+description = "In-call copilot only the Deepgram rep sees: live transcription to answer/link cards."
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -31,13 +31,13 @@ ui = ["pywebview>=6.2.1"]
 semantic = ["fastembed>=0.9.1"]
 
 [project.scripts]
-dg-link-helper = "dg_link_helper.cli:main"
+live-answer-assist = "live_answer_assist.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["dg_link_helper*"]
+include = ["live_answer_assist*"]
 
 [tool.setuptools.package-data]
-"dg_link_helper.display.web" = ["static/*"]
+"live_answer_assist.display.web" = ["static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

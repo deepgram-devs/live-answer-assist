@@ -7,8 +7,8 @@ import io
 
 import pytest
 
-from dg_link_helper.display.terminal import TerminalDisplay, render_card
-from dg_link_helper.events import CardEvent, Link
+from live_answer_assist.display.terminal import TerminalDisplay, render_card
+from live_answer_assist.events import CardEvent, Link
 
 LONG_URL = "https://developers.deepgram.com/docs/" + "very-long-path-segment-" * 6 + "end"
 

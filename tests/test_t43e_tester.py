@@ -8,10 +8,10 @@ import random
 
 import pytest
 
-from dg_link_helper.engine import search as search_module
-from dg_link_helper.engine.docs_index import DocsIndex
-from dg_link_helper.engine.search import CallSearch
-from dg_link_helper.engine.semantic import SemanticSearch, rrf_merge
+from live_answer_assist.engine import search as search_module
+from live_answer_assist.engine.docs_index import DocsIndex
+from live_answer_assist.engine.search import CallSearch
+from live_answer_assist.engine.semantic import SemanticSearch, rrf_merge
 from tests import retrieval_eval as harness
 from tests.test_semantic import CHUNKS, FakeEmbedder, built
 from tests.test_t43c import _say

@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from dg_link_helper.engine import docs_index as di
-from dg_link_helper.engine.answer import (
+from live_answer_assist.engine import docs_index as di
+from live_answer_assist.engine.answer import (
     DEFAULT_RETRIEVAL_BUDGET_TOKENS,
     NO_RETRIEVED,
     RETRIEVED_HEADER,
@@ -22,7 +22,7 @@ from dg_link_helper.engine.answer import (
     Prompts,
     format_retrieved,
 )
-from dg_link_helper.engine.docs_index import (
+from live_answer_assist.engine.docs_index import (
     DOC_CACHED,
     DOC_FETCH_FAILED,
     DOC_FETCH_FAILED_CACHED,
@@ -37,9 +37,9 @@ from dg_link_helper.engine.docs_index import (
     retrieval_context,
     tokenize,
 )
-from dg_link_helper.engine.knowledge import FetchResult
-from dg_link_helper.engine.routing import Routing
-from dg_link_helper.events import Link
+from live_answer_assist.engine.knowledge import FetchResult
+from live_answer_assist.engine.routing import Routing
+from live_answer_assist.events import Link
 from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text
 
 REPO = Path(__file__).resolve().parent.parent

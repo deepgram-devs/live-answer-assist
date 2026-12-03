@@ -17,14 +17,14 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.call_control import FINISHED
-from dg_link_helper.display.web.server import EventServer, WebDisplay
-from dg_link_helper.engine import docs_index
-from dg_link_helper.engine.docs_index import MANIFEST_FILE, Chunk, DocsCache, DocsIndex
-from dg_link_helper.engine.docs_refresh import RefreshOutcome, check_error, refresh_docs
-from dg_link_helper.engine.extra_sources import EXTRA_URL_PREFIX
-from dg_link_helper.engine.sources import load_sources
+from live_answer_assist import cli
+from live_answer_assist.call_control import FINISHED
+from live_answer_assist.display.web.server import EventServer, WebDisplay
+from live_answer_assist.engine import docs_index
+from live_answer_assist.engine.docs_index import MANIFEST_FILE, Chunk, DocsCache, DocsIndex
+from live_answer_assist.engine.docs_refresh import RefreshOutcome, check_error, refresh_docs
+from live_answer_assist.engine.extra_sources import EXTRA_URL_PREFIX
+from live_answer_assist.engine.sources import load_sources
 from tests.test_cli import (  # noqa: F401  (fixtures)
     _replay_args,
     _restore_logging,
@@ -36,7 +36,7 @@ from tests.test_start_screen_t64 import _count_docs_loads, _one_call, _ui_calls
 from tests.test_web_display import _wait_for
 
 REPO = Path(__file__).resolve().parent.parent
-STATIC = REPO / "dg_link_helper" / "display" / "web" / "static"
+STATIC = REPO / "live_answer_assist" / "display" / "web" / "static"
 
 
 # ---------- helpers ----------

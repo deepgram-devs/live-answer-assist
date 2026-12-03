@@ -22,11 +22,11 @@ from dataclasses import dataclass, field
 
 import pytest
 
-from dg_link_helper.engine.docs_index import CONTEXT_WEIGHT, DocsIndex
-from dg_link_helper.engine.search import SETTING_TURNS, TOPIC_DECAY, CallSearch
-from dg_link_helper.engine.semantic import SemanticSearch
-from dg_link_helper.events import CardEvent, DebugEvent, TranscriptEvent
-from dg_link_helper.engine.answer import PipelineResult
+from live_answer_assist.engine.docs_index import CONTEXT_WEIGHT, DocsIndex
+from live_answer_assist.engine.search import SETTING_TURNS, TOPIC_DECAY, CallSearch
+from live_answer_assist.engine.semantic import SemanticSearch
+from live_answer_assist.events import CardEvent, DebugEvent, TranscriptEvent
+from live_answer_assist.engine.answer import PipelineResult
 from tests import retrieval_eval as harness
 from tests.test_semantic import FakeEmbedder
 from tests.test_split_questions import Advance, Check, FakeTime, customer, make_core, rep, run
@@ -277,7 +277,7 @@ def test_idle_false_while_in_flight_and_queued_then_true() -> None:
 
 
 def test_idle_true_after_hold_expiry_and_run() -> None:
-    from dg_link_helper.engine.core import DEFAULT_HOLD_S  # noqa: PLC0415
+    from live_answer_assist.engine.core import DEFAULT_HOLD_S  # noqa: PLC0415
 
     pipe = GatedPipe(gate=asyncio.Event())
     pipe.gate.set()

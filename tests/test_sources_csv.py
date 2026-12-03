@@ -4,7 +4,7 @@ import csv
 from pathlib import Path
 from urllib.parse import urlparse
 
-from dg_link_helper.engine.sources import Allowlist, load_sources
+from live_answer_assist.engine.sources import Allowlist, load_sources
 
 REPO = Path(__file__).resolve().parent.parent
 SOURCES = REPO / "sources.csv"

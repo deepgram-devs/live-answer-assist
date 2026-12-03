@@ -29,14 +29,14 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 from unittest import mock
 
-from dg_link_helper import cli
-from dg_link_helper.engine.docs_index import DocsCache, DocsIndex
-from dg_link_helper.engine.llm import LlmResult
-from dg_link_helper.engine.notes import load_notes, with_notes
-from dg_link_helper.engine.search import CallSearch
-from dg_link_helper.engine.sources import Allowlist, load_sources
-from dg_link_helper.engine.toc import build_toc
-from dg_link_helper.eval import scorecard
+from live_answer_assist import cli
+from live_answer_assist.engine.docs_index import DocsCache, DocsIndex
+from live_answer_assist.engine.llm import LlmResult
+from live_answer_assist.engine.notes import load_notes, with_notes
+from live_answer_assist.engine.search import CallSearch
+from live_answer_assist.engine.sources import Allowlist, load_sources
+from live_answer_assist.engine.toc import build_toc
+from live_answer_assist.eval import scorecard
 from tests import retrieval_eval as harness
 
 PACKAGE = "appeng"

@@ -10,17 +10,17 @@ import time
 
 import pytest
 
-from dg_link_helper.engine.docs_index import Chunk, DocsIndex
-from dg_link_helper.engine import search as search_module
-from dg_link_helper.engine.search import (
+from live_answer_assist.engine.docs_index import Chunk, DocsIndex
+from live_answer_assist.engine import search as search_module
+from live_answer_assist.engine.search import (
     SETTING_EMBED_TURNS,
     SETTING_SEMANTIC_WEIGHT,
     SETTING_TURNS,
     CallSearch,
 )
-from dg_link_helper.engine.semantic import SemanticSearch, rrf_merge
-from dg_link_helper.engine.sources import load_sources
-from dg_link_helper.events import TranscriptEvent
+from live_answer_assist.engine.semantic import SemanticSearch, rrf_merge
+from live_answer_assist.engine.sources import load_sources
+from live_answer_assist.events import TranscriptEvent
 from tests import retrieval_eval as harness
 from tests.test_search import _synthetic_index
 from tests.test_semantic import FakeEmbedder, built

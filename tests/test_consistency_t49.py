@@ -10,10 +10,10 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.engine.answer import WARMUP_CRITIC_USER, WARMUP_WRITER_USER
-from dg_link_helper.engine.docs_index import Chunk, DocsIndex
-from dg_link_helper.eval import scorecard as sc
+from live_answer_assist import cli
+from live_answer_assist.engine.answer import WARMUP_CRITIC_USER, WARMUP_WRITER_USER
+from live_answer_assist.engine.docs_index import Chunk, DocsIndex
+from live_answer_assist.eval import scorecard as sc
 from tests.fakes import FakeLlm, LlmCall, critic_json
 from tests.test_scorecard import KEYTERM, PROFANITY, _committed, _verdict, frozen  # noqa: F401
 

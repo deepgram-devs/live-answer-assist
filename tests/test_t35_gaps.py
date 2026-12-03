@@ -13,26 +13,26 @@ from pathlib import Path
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.engine.answer import format_retrieved
-from dg_link_helper.engine.docs_index import Chunk, DocsIndex
-from dg_link_helper.engine.faq import faq_chunk, faq_chunks
-from dg_link_helper.engine.guards import check_card
-from dg_link_helper.engine.notes import (
+from live_answer_assist import cli
+from live_answer_assist.engine.answer import format_retrieved
+from live_answer_assist.engine.docs_index import Chunk, DocsIndex
+from live_answer_assist.engine.faq import faq_chunk, faq_chunks
+from live_answer_assist.engine.guards import check_card
+from live_answer_assist.engine.notes import (
     FAQ_URL_PREFIX,
     NoteCappedRetriever,
     is_internal_chunk,
     with_notes,
 )
-from dg_link_helper.engine.sources import Allowlist, load_sources
-from dg_link_helper.packages import (
+from live_answer_assist.engine.sources import Allowlist, load_sources
+from live_answer_assist.packages import (
     MAX_FAQ_BYTES,
     LoadedFaq,
     Package,
     faq_status,
     read_faq,
 )
-from dg_link_helper.profiles import load_profile
+from live_answer_assist.profiles import load_profile
 from tests.test_build_package import bp
 
 REPO = Path(__file__).resolve().parent.parent

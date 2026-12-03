@@ -5,7 +5,7 @@ Usage:
     .venv/bin/python scripts/scorecard.py lock-garbled
     .venv/bin/python scripts/scorecard.py run [options]
 
-`-h` on each subcommand lists the options. The logic lives in dg_link_helper/eval/.
+`-h` on each subcommand lists the options. The logic lives in live_answer_assist/eval/.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from dg_link_helper.eval.scorecard import main  # noqa: E402
+from live_answer_assist.eval.scorecard import main  # noqa: E402
 
 if __name__ == "__main__":
     sys.exit(main())

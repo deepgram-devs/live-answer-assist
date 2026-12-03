@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from dg_link_helper.packages import MAX_LOCAL_FAQ_SYNC_BYTES, faq_sync_source, load_package
-from dg_link_helper.profiles import default_profiles_dir
+from live_answer_assist.packages import MAX_LOCAL_FAQ_SYNC_BYTES, faq_sync_source, load_package
+from live_answer_assist.profiles import default_profiles_dir
 
 FAKE = "abcdef01-2345-4678-9abc-def012345678"  # fake id
 HINT = "set the Notion FAQ id"

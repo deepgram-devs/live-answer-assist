@@ -20,12 +20,12 @@ from pathlib import Path
 
 import pytest
 
-from dg_link_helper.engine import guards, sources
-from dg_link_helper.engine.answer import CardPipeline, Prompts
-from dg_link_helper.engine.core import Core, transcript_events_from_text
-from dg_link_helper.engine.docs_index import load_docs_index
-from dg_link_helper.engine.search import CallSearch
-from dg_link_helper.events import TranscriptEvent
+from live_answer_assist.engine import guards, sources
+from live_answer_assist.engine.answer import CardPipeline, Prompts
+from live_answer_assist.engine.core import Core, transcript_events_from_text
+from live_answer_assist.engine.docs_index import load_docs_index
+from live_answer_assist.engine.search import CallSearch
+from live_answer_assist.events import TranscriptEvent
 from tests.fakes import FakeLlm, LlmCall, instructions_text
 from tests.test_dod_retriever import PAGES, _fake_fetch
 from tests.test_pipeline_golden import PASS_JSON, WRITER

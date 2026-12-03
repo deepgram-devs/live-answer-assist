@@ -7,8 +7,8 @@ import time
 
 import pytest
 
-from dg_link_helper.engine.answer import BRIEF_HEADER, brief_section, writer_message
-from dg_link_helper.engine.brief import (
+from live_answer_assist.engine.answer import BRIEF_HEADER, brief_section, writer_message
+from live_answer_assist.engine.brief import (
     BRIEF_MAX_LINE_CHARS,
     BRIEF_MAX_LINES,
     BRIEF_MAX_SCAN_CHARS,

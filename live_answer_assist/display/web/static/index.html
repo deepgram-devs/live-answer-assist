@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>live-answer-assist</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="app.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div id="panel" class="panel">
+    <header class="bar">
+      <!-- pywebview-drag-region: in the floating window, drag the window by its status area -->
+      <div class="state pywebview-drag-region">
+        <span id="orb" class="orb" aria-hidden="true"></span>
+        <span id="status" class="status" role="status" aria-live="polite">connecting…</span>
+      </div>
+      <div class="tools">
+        <label id="opacity-wrap" class="opacity" title="Panel opacity" hidden>
+          <span class="sr">Panel opacity</span>
+          <input id="opacity" type="range" min="20" max="100" step="5" value="35">
+        </label>
+        <button id="btn-see-through" class="icon-btn" type="button" aria-pressed="false"
+                title="See-through (⌘T)" aria-label="Toggle see-through">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 3.5 4 8l8 4.5L20 8z"/>
+            <path d="m4 12 8 4.5 8-4.5"/>
+            <path d="m4 16 8 4.5 8-4.5"/>
+          </svg>
+        </button>
+        <button id="btn-transcript" class="icon-btn" type="button" aria-pressed="false"
+                title="Live transcript" aria-label="Toggle live transcript">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M20 15a2 2 0 0 1-2 2H8l-4 4V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2z"/>
+            <path d="M8 8h8"/>
+            <path d="M8 12h5"/>
+          </svg>
+        </button>
+        <button id="btn-collapse" class="icon-btn" type="button" aria-pressed="false"
+                title="Collapse" aria-label="Collapse to a pill">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="m6 15 6-6 6 6"/>
+          </svg>
+        </button>
+        <button id="btn-stop" class="text-btn stop-btn" type="button" title="Stop this call"
+                aria-label="Stop this call" hidden>Stop</button>
+        <button id="btn-home" class="icon-btn" type="button" aria-pressed="false"
+                title="Home and settings" aria-label="Open home and settings" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/>
+            <circle cx="12" cy="12" r="3"/>
+          </svg>
+        </button>
+        <button id="btn-close" class="icon-btn" type="button" title="Close (quits the app)"
+                aria-label="Close and stop" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M18 6 6 18"/>
+            <path d="m6 6 12 12"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Start screen (T64): shown between calls when the app offers Start / Stop. Built by
+         app.js from the server's "app" message; Start and Stop are checked again in Python. -->
+    <section id="start" class="start" aria-label="Start a call" hidden>
+      <h2 class="start-title">Ready for a call</h2>
+      <p id="start-error" class="start-error" role="alert" hidden></p>
+      <p id="start-notice" class="hint" role="status" hidden></p>
+      <dl id="start-info" class="start-info"></dl>
+      <p id="start-keys" class="start-keys" hidden></p>
+      <div class="start-actions">
+        <button id="btn-start" class="start-btn" type="button">Start</button>
+      </div>
+      <p id="start-last" class="hint"></p>
+    </section>
+
+    <section id="transcript" class="transcript" aria-label="Live transcript" hidden>
+      <h2 class="label">Transcript</h2>
+      <ol id="transcript-lines" class="lines"></ol>
+    </section>
+
+    <!-- Home view (gear): settings, each labelled "applies now" or "next call". Built by
+         app.js from the server's settings message; every value is checked again in Python. -->
+    <section id="home" class="home" aria-label="Home and settings" hidden>
+      <div class="home-head">
+        <h2 class="home-title">Settings</h2>
+        <button id="btn-home-done" class="text-btn" type="button">Back to cards</button>
+      </div>
+      <p id="home-error" class="home-error" role="alert" hidden></p>
+      <div id="home-sections" class="home-sections">
+        <p class="empty">Loading settings…</p>
+      </div>
+      <!-- Keys (T63): write-only fields; the server only ever reports set / not set. -->
+      <div id="home-keys" class="home-sections home-keys" hidden></div>
+      <!-- Knowledge (T65): docs status + Refresh, your files (knowledge only, never links),
+           added approved URLs. Every value is checked again in Python. -->
+      <div id="home-knowledge" class="home-sections home-keys" hidden></div>
+      <!-- Recent sessions (T67): your local session logs. Draft text in them is NOT approved
+           and stays hidden until "Show drafts"; it is plain text, never a link. -->
+      <div id="home-sessions" class="home-sections home-keys" hidden></div>
+      <p id="home-path" class="home-path"></p>
+    </section>
+
+    <main id="cards" class="cards" aria-live="polite">
+      <p id="empty" class="empty">Cards appear here when the customer asks something.</p>
+    </main>
+  </div>
+
+  <template id="icon-link">
+    <svg class="link-icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M15 3h6v6"/>
+      <path d="M10 14 21 3"/>
+      <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
+    </svg>
+  </template>
+</body>
+</html>

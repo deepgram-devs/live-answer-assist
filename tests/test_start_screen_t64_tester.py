@@ -12,11 +12,11 @@ import json
 import threading
 from typing import Any
 
-from dg_link_helper import cli
-from dg_link_helper.call_control import FINISHED, IDLE, STOPPED, CallController
-from dg_link_helper.display.web.server import EventServer, WebDisplay
-from dg_link_helper.engine.answer import WARMUP_WRITER_USER
-from dg_link_helper.events import TranscriptEvent
+from live_answer_assist import cli
+from live_answer_assist.call_control import FINISHED, IDLE, STOPPED, CallController
+from live_answer_assist.display.web.server import EventServer, WebDisplay
+from live_answer_assist.engine.answer import WARMUP_WRITER_USER
+from live_answer_assist.events import TranscriptEvent
 from tests.fakes import FakeKeychain
 from tests.test_cli import (  # noqa: F401  (fixtures)
     QUESTION,

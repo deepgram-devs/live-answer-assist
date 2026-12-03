@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from dg_link_helper.engine.knowledge import (
+from live_answer_assist.engine.knowledge import (
     FETCH_FAILED,
     STATUS_CACHED,
     STATUS_ERROR,
@@ -19,7 +19,7 @@ from dg_link_helper.engine.knowledge import (
     fetch_text,
     load_knowledge,
 )
-from dg_link_helper.engine.llm import LlmResult
+from live_answer_assist.engine.llm import LlmResult
 from tests.fakes import FakeLlm as _BaseFakeLlm
 from tests.fakes import LlmCall
 
@@ -290,7 +290,7 @@ def test_unfinished_summary_not_cached_and_logged(tmp_path: Path, caplog, stop) 
     llm = FakeLlm(responses=[LlmResult(text="cut off mid", stop_reason=stop), "Full summary"])
     fetch = FakeFetch({DOCS_URL: "page text"})
     summ = _summarizer(tmp_path, llm, fetch)
-    with caplog.at_level("WARNING", logger="dg_link_helper.engine.knowledge"):
+    with caplog.at_level("WARNING", logger="live_answer_assist.engine.knowledge"):
         first = asyncio.run(summ.summarize_with_status(Src(DOCS_URL)))
     assert first.status == STATUS_ERROR and first.summary == SUMMARY_FAILED
     assert not summ.cache_path(DOCS_URL).exists()
@@ -300,7 +300,7 @@ def test_unfinished_summary_not_cached_and_logged(tmp_path: Path, caplog, stop) 
 
 
 def test_summary_max_tokens_raised_and_cache_version_bumped(tmp_path: Path) -> None:
-    from dg_link_helper.engine import knowledge
+    from live_answer_assist.engine import knowledge
 
     assert knowledge.SUMMARY_MAX_TOKENS >= 900
     assert knowledge.CACHE_VERSION != "v1"

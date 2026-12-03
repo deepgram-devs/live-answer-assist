@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from dg_link_helper.engine.docs_index import Chunk, DocsIndex, _stem, tokenize
+from live_answer_assist.engine.docs_index import Chunk, DocsIndex, _stem, tokenize
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -60,7 +60,7 @@ def test_tokenize_is_consistent_for_query_and_doc_forms() -> None:
 
 @pytest.mark.parametrize("module", ["guards.py", "sources.py"])
 def test_safety_modules_do_not_use_search_stemmer(module: str) -> None:
-    tree = ast.parse((REPO / "dg_link_helper" / "engine" / module).read_text(encoding="utf-8"))
+    tree = ast.parse((REPO / "live_answer_assist" / "engine" / module).read_text(encoding="utf-8"))
     imported = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module:

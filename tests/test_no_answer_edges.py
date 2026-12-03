@@ -7,10 +7,10 @@ import json
 
 import pytest
 
-from dg_link_helper.display.terminal import render_card
-from dg_link_helper.engine.answer import CardPipeline, Prompts, parse_card
-from dg_link_helper.engine.routing import DEFAULT_TEAM, Routing
-from dg_link_helper.events import EventError, parse_event
+from live_answer_assist.display.terminal import render_card
+from live_answer_assist.engine.answer import CardPipeline, Prompts, parse_card
+from live_answer_assist.engine.routing import DEFAULT_TEAM, Routing
+from live_answer_assist.events import EventError, parse_event
 from tests.fakes import FakeLlm, LlmCall, critic_json, is_redirect
 from tests.test_no_answer import (  # noqa: F401  (checker is a fixture)
     CRITIC_SYS,

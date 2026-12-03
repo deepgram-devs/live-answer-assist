@@ -16,11 +16,11 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.call_control import FAILED, FINISHED
-from dg_link_helper.display.web.server import EventServer, WebDisplay
-from dg_link_helper.engine.semantic import SemanticSearch
-from dg_link_helper.settings_store import SettingsStore
+from live_answer_assist import cli
+from live_answer_assist.call_control import FAILED, FINISHED
+from live_answer_assist.display.web.server import EventServer, WebDisplay
+from live_answer_assist.engine.semantic import SemanticSearch
+from live_answer_assist.settings_store import SettingsStore
 from tests.fakes import FakeKeychain
 from tests.test_cli import (  # noqa: F401  (fixtures)
     DIAR,

@@ -12,11 +12,11 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.call_control import FINISHED
-from dg_link_helper.engine.docs_index import Chunk, DocsIndex
-from dg_link_helper.engine.docs_refresh import RefreshOutcome
-from dg_link_helper.engine.extra_sources import EXTRA_URL_PREFIX
+from live_answer_assist import cli
+from live_answer_assist.call_control import FINISHED
+from live_answer_assist.engine.docs_index import Chunk, DocsIndex
+from live_answer_assist.engine.docs_refresh import RefreshOutcome
+from live_answer_assist.engine.extra_sources import EXTRA_URL_PREFIX
 from tests.test_cli import _restore_logging, fakes, keys  # noqa: F401  (fixtures)
 from tests.test_start_screen_t64 import _count_docs_loads, _one_call, _ui_calls
 from tests.test_web_display import _wait_for

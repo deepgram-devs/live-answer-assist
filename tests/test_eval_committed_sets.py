@@ -11,8 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from dg_link_helper.engine.sources import Allowlist, load_sources
-from dg_link_helper.eval import sets as es
+from live_answer_assist.engine.sources import Allowlist, load_sources
+from live_answer_assist.eval import sets as es
 
 ROOT = Path(__file__).resolve().parent.parent
 COMMITTED = ROOT / "tests" / "eval"

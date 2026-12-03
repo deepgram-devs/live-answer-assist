@@ -1,8 +1,9 @@
-# dg-link-helper
+# live-answer-assist
 
-A private copilot for the Deepgram rep during live customer calls.
+A copilot for the Deepgram rep during live customer calls, private in the sense that only the
+rep sees it: nothing joins the call and the customer never sees the cards.
 
-dg-link-helper listens to the call on your Mac and transcribes it in real time with Deepgram
+live-answer-assist listens to the call on your Mac and transcribes it in real time with Deepgram
 streaming. When the customer asks a question or asks for something ("can you send me the docs
 for that?"), it shows **you** a short card within a few seconds:
 
@@ -81,7 +82,7 @@ python3.12 -m venv .venv
 .venv/bin/pip install -e '.[semantic]'  # recommended: semantic docs search (fastembed; on when installed)
 ```
 
-Always run the tool and tests through `.venv/bin/...` (for example `.venv/bin/dg-link-helper`,
+Always run the tool and tests through `.venv/bin/...` (for example `.venv/bin/live-answer-assist`,
 `.venv/bin/python -m pytest`), not a system `python3`/`pip`.
 
 ### API keys
@@ -110,7 +111,7 @@ by **Sync FAQ now**, see [FAQ sync from the app](#faq-sync-from-the-app)). Paste
 Save:
 
 - It is stored in your **macOS login Keychain** as a generic password (service
-  `dg-link-helper`, account = the key name), using the `security` tool that ships with macOS.
+  `live-answer-assist`, account = the key name), using the `security` tool that ships with macOS.
   You can see or delete it in Keychain Access.
 - The fields are **write-only**: the field clears as soon as you press Save, and the page only
   ever shows **set / not set** and where the key comes from. A key value is never sent back to
@@ -208,7 +209,7 @@ restart the terminal. Without it the mic channel records silence.
 ### 6. Verify
 
 ```sh
-.venv/bin/dg-link-helper --list-devices
+.venv/bin/live-answer-assist --list-devices
 ```
 
 You should see your microphone and **BlackHole 2ch** listed as input devices. By default the tool
@@ -229,7 +230,7 @@ substring).
 ## Usage
 
 ```
-dg-link-helper --replay call.wav | --live | --list-devices | --list-profiles | --list-packages
+live-answer-assist --replay call.wav | --live | --list-devices | --list-profiles | --list-packages
   --package NAME           knowledge package from packages/NAME/: a profile's settings plus
                            an internal FAQ on top of the docs (default: appeng; see Packages)
   --profile NAME           alias of --package (a profile with no package runs docs only)
@@ -295,7 +296,7 @@ dg-link-helper --replay call.wav | --live | --list-devices | --list-profiles | -
   -vv                      also log raw writer/critic output (DEBUG)
 ```
 
-You can also run `.venv/bin/python -m dg_link_helper ...`. In the terminal UI it starts listening
+You can also run `.venv/bin/python -m live_answer_assist ...`. In the terminal UI it starts listening
 right away; start it manually before or during the call and stop it with Ctrl-C. The card window
 and card page open on a [start screen](#start-screen) instead: press **Start** for each call and
 **Stop** to end it.
@@ -303,9 +304,9 @@ and card page open on a [start screen](#start-screen) instead: press **Start** f
 ### Live call
 
 ```sh
-.venv/bin/dg-link-helper --live
-.venv/bin/dg-link-helper --live --mic-device "MacBook Pro Microphone" --system-device "BlackHole"
-.venv/bin/dg-link-helper --live --package sales -v
+.venv/bin/live-answer-assist --live
+.venv/bin/live-answer-assist --live --mic-device "MacBook Pro Microphone" --system-device "BlackHole"
+.venv/bin/live-answer-assist --live --package sales -v
 ```
 
 ### Testing solo
@@ -313,7 +314,7 @@ and card page open on a [start screen](#start-screen) instead: press **Start** f
 To try it alone, without a customer or BlackHole, speak questions into your own mic:
 
 ```sh
-.venv/bin/dg-link-helper --live --mic-as-customer
+.venv/bin/live-answer-assist --live --mic-as-customer
 ```
 
 Your mic (the default input, or `--mic-device`) is sent as the customer channel and the rep channel is
@@ -323,7 +324,7 @@ or `--replay`.
 To test the window, redirect cards and drafts in one go (needs the `ui` extra):
 
 ```sh
-.venv/bin/dg-link-helper --live --mic-as-customer --ui window --debug
+.venv/bin/live-answer-assist --live --mic-as-customer --ui window --debug
 ```
 
 Press **Start**, then ask a question the docs cover (a card), one they can't answer, such as "why is that limit what it
@@ -340,8 +341,8 @@ cat > brief.txt <<'TXT'
 Contact-center platform, ~5k hours/month
 Evaluating Nova-3 streaming, interested in self-hosted
 TXT
-.venv/bin/dg-link-helper --live --brief brief.txt
-.venv/bin/dg-link-helper --live --brief-text "Contact-center platform, evaluating Nova-3 streaming"
+.venv/bin/live-answer-assist --live --brief brief.txt
+.venv/bin/live-answer-assist --live --brief-text "Contact-center platform, evaluating Nova-3 streaming"
 ```
 
 - **Context only.** The writer and critic see it under "Rep's pre-call notes (context only, not a
@@ -413,7 +414,7 @@ word timings are counted as "fallback" and left out of the percentiles.
 ### Replay a recording (no live call needed)
 
 ```sh
-.venv/bin/dg-link-helper --replay call.wav
+.venv/bin/live-answer-assist --replay call.wav
 ```
 
 The file is streamed to Deepgram at **real-time speed**, so it behaves like a live call.
@@ -436,7 +437,7 @@ Status lines still print in the terminal in every mode.
 ### Card window (`--ui window`)
 
 ```sh
-.venv/bin/dg-link-helper --live --ui window
+.venv/bin/live-answer-assist --live --ui window
 ```
 
 A small dark window (about 380×560) opens at the top right of the screen and stays on top of the
@@ -562,7 +563,7 @@ last call ended with an error (or the app itself couldn't run); 2 for bad flags,
 ### Card page (`--ui browser`)
 
 ```sh
-.venv/bin/dg-link-helper --live --ui browser
+.venv/bin/live-answer-assist --live --ui browser
 ```
 
 Instead of printing cards in the terminal, this opens the same card page in your default browser
@@ -598,10 +599,20 @@ The view also shows what the current call is running with and names any flag or 
 overrides a saved choice this run. When nothing is saved for Model or Strictness, the option that
 applies anyway (the package's own setting, else the built-in default) is marked **default**.
 
-Settings are saved to `~/Library/Application Support/dg-link-helper/settings.json` (never in the
-repo; file mode 0600, folder 0700; set `DG_LINK_HELPER_SETTINGS` to use another path). The file
-is versioned (`"v": 1`); unknown keys are ignored and an invalid value is ignored with a warning,
-so a bad file never stops the app. Values are checked again in Python before they are saved.
+Settings are saved to `~/Library/Application Support/live-answer-assist/settings.json` (never in
+the repo; file mode 0600, folder 0700; set `LIVE_ANSWER_ASSIST_SETTINGS` to use another path).
+The file is versioned (`"v": 1`); unknown keys are ignored and an invalid value is ignored
+with a warning, so a bad file never stops the app. Values are checked again in Python before
+they are saved.
+
+**Upgrading from the old name (dg-link-helper).** Re-run the install so the
+`live-answer-assist` command exists: `.venv/bin/pip install -e '.[test]'` (add `,ui` and/or
+`,semantic` inside the brackets if you use the window or semantic search, e.g.
+`'.[test,ui,semantic]'`). Your data keeps working: the settings folder is moved to the new name
+at startup (one status line; if it can't be moved, the old folder keeps being used), each
+Keychain key is moved the first time it is read, and the old `DG_LINK_HELPER_SETTINGS` /
+`DG_LINK_HELPER_KNOWLEDGE` env vars are still read (with a deprecation note at startup) until you
+rename them to the `LIVE_ANSWER_ASSIST_*` names.
 
 Precedence: **CLI flag > env var > settings file > profile/package > built-in default.** For
 example `--min-score 7` or `MIN_CRITIC_SCORE` beat Strictness, `WRITER_MODEL` / `CRITIC_MODEL`
@@ -682,7 +693,7 @@ For reviewing a test call afterwards: what was said, which cards appeared, and w
 didn't. **Off by default.**
 
 ```sh
-.venv/bin/dg-link-helper --replay call.wav --session-log
+.venv/bin/live-answer-assist --replay call.wav --session-log
 .venv/bin/python scripts/session_report.py            # the newest session
 .venv/bin/python scripts/session_report.py .cache/sessions/20261129T103000Z.jsonl
 ```
@@ -723,7 +734,7 @@ redirects and customer turns, and package. Click one to read its timeline in the
 Customer lines, each card with its outcome and reason, links, `score N / threshold M`, failed
 checks, confidence and note, and latency. Info status lines are behind **Show status lines**;
 errors are always shown. The page and `scripts/session_report.py` use the same code
-(`dg_link_helper/session_view.py`), so they show the same things.
+(`live_answer_assist/session_view.py`), so they show the same things.
 
 - **Drafts are hidden by default.** The log holds drafts the critic or the guards did NOT
   approve. They stay in Python until you tick **Show drafts (not approved)** for the session you
@@ -751,7 +762,7 @@ errors are always shown. The page and `scripts/session_report.py` use the same c
 **For testing only: it shows drafts that were NOT approved.** Don't use it on a customer call.
 
 ```sh
-.venv/bin/dg-link-helper --replay call.wav --debug
+.venv/bin/live-answer-assist --replay call.wav --debug
 ```
 
 For every customer utterance the writer handles, a "DEBUG — draft, not approved" block shows the
@@ -808,8 +819,8 @@ Shipped profiles:
 - `sales`: plain-language answers (`prompts/audience_sales.md`), the same approved sources.
 
 ```sh
-.venv/bin/dg-link-helper --list-profiles
-.venv/bin/dg-link-helper --live --profile sales
+.venv/bin/live-answer-assist --list-profiles
+.venv/bin/live-answer-assist --live --profile sales
 ```
 
 **Precedence:** command-line flag > environment variable > profile setting > built-in default.
@@ -875,8 +886,8 @@ committed. Shipped packages:
 - `sales`: docs only until a sales FAQ exists.
 
 ```sh
-.venv/bin/dg-link-helper --list-packages
-.venv/bin/dg-link-helper --live --package sales
+.venv/bin/live-answer-assist --list-packages
+.venv/bin/live-answer-assist --live --package sales
 ```
 
 `--profile NAME` still works as an alias of `--package NAME`: a name with a package loads the
@@ -914,7 +925,7 @@ To sync it, use **Sync FAQ now** in the app with your own read-only Notion token
 Time-sensitive; never Accounts or rollups). If it fails, the last good `faq.json` stays in
 place.
 
-The build rules live in one shared implementation (`dg_link_helper/faq_build.py`), also used by
+The build rules live in one shared implementation (`live_answer_assist/faq_build.py`), also used by
 a stdlib-only build script you can run yourself on a raw rows JSON, e.g.
 `.cache/faq-raw/questions_raw.json`: `{source, fetched_at, rows: [{question, current_answer,
 sources, answer_status, topic, segment, last_verified, time_sensitive}]}` (an export of the
@@ -1078,7 +1089,7 @@ Internal knowledge, such as Notion pages exported as Markdown, can inform answer
    profile's `profile.toml` (relative to the profile directory). The flag wins over the profile.
 
 ```sh
-.venv/bin/dg-link-helper --live --notes-dir notes
+.venv/bin/live-answer-assist --live --notes-dir notes
 ```
 
 Every `.md` file (nested folders too) is read at startup. Notion's ` <32-hex id>` suffix is
@@ -1156,10 +1167,10 @@ Where they are kept (user level, never in the repo; files 0600 in 0700 folders):
 
 | What | Where |
 |---|---|
-| Your files | `~/Library/Application Support/dg-link-helper/knowledge/<package>/` (one `.md` per file) |
-| Added URLs | `~/Library/Application Support/dg-link-helper/knowledge/approved_urls.csv` (sources.csv columns, all `customer_safe=yes`) |
+| Your files | `~/Library/Application Support/live-answer-assist/knowledge/<package>/` (one `.md` per file) |
+| Added URLs | `~/Library/Application Support/live-answer-assist/knowledge/approved_urls.csv` (sources.csv columns, all `customer_safe=yes`) |
 
-Set `DG_LINK_HELPER_KNOWLEDGE` to use another folder (default: `knowledge/` next to the
+Set `LIVE_ANSWER_ASSIST_KNOWLEDGE` to use another folder (default: `knowledge/` next to the
 settings file). The terminal UI (`--ui terminal`) reads the same folder at start. A hand-edited
 `approved_urls.csv` is checked again on every read: rows on other hosts, not `https`, or not
 `customer_safe=yes` are ignored.
@@ -1167,7 +1178,7 @@ settings file). The terminal UI (`--ui terminal`) reads the same folder at start
 ### List audio devices
 
 ```sh
-.venv/bin/dg-link-helper --list-devices
+.venv/bin/live-answer-assist --list-devices
 ```
 
 ### First run
@@ -1463,7 +1474,7 @@ counts as "same input" in the consistency split, not "input unknown".
 
 **Cost:** about 3 model calls per question per run; a full run of every set (3 runs each) costs
 roughly $8–11. The run prints an approximate cost from token counts and list prices
-(`PRICES_PER_MTOK` in `dg_link_helper/eval/scorecard.py`). Use the per-set limit option for a
+(`PRICES_PER_MTOK` in `live_answer_assist/eval/scorecard.py`). Use the per-set limit option for a
 cheap dry run first.
 
 **Never tune on held-out.** Change mechanisms on what tune, the redirect log and the docs tell
@@ -1475,7 +1486,7 @@ gets worse.
 ## Architecture and extending
 
 ```
-dg_link_helper/
+live_answer_assist/
   events.py            TranscriptEvent, CardEvent, DebugEvent, StatusEvent: shared by every component
   cli.py               the only place that wires capture → engine → display
   profiles.py          load profiles/<name>/profile.toml (used only by cli.py)
@@ -1591,7 +1602,7 @@ same shell you run the tool from, or save it in Settings → Keys (see API keys 
 are not read.
 
 **"no system-audio input device matching 'BlackHole'".** BlackHole isn't installed or isn't visible
-yet. Install it, log out and back in, and check `dg-link-helper --list-devices`. If you use a
+yet. Install it, log out and back in, and check `live-answer-assist --list-devices`. If you use a
 different loopback device, pass `--system-device NAME`.
 
 **Device sample-rate error on `--live`.** Set BlackHole 2ch (and the Multi-Output Device) to 48000 Hz

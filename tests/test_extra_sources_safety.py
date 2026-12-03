@@ -15,10 +15,10 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.engine import extra_sources as es
-from dg_link_helper.engine.answer import format_retrieved
-from dg_link_helper.engine.docs_index import (
+from live_answer_assist import cli
+from live_answer_assist.engine import extra_sources as es
+from live_answer_assist.engine.answer import format_retrieved
+from live_answer_assist.engine.docs_index import (
     MANIFEST_FILE,
     Chunk,
     DocsCache,
@@ -26,8 +26,8 @@ from dg_link_helper.engine.docs_index import (
     LoadedDocs,
     load_docs_index,
 )
-from dg_link_helper.engine.docs_refresh import DAY_S, refresh_docs
-from dg_link_helper.engine.extra_sources import (
+from live_answer_assist.engine.docs_refresh import DAY_S, refresh_docs
+from live_answer_assist.engine.extra_sources import (
     ExtraSource,
     extra_page_url,
     extras_status,
@@ -38,9 +38,9 @@ from dg_link_helper.engine.extra_sources import (
     one_line,
     split_sections,
 )
-from dg_link_helper.engine.knowledge import FetchResult
-from dg_link_helper.engine.sources import Source, SourcesError, load_unsafe_urls
-from dg_link_helper.packages import load_package
+from live_answer_assist.engine.knowledge import FetchResult
+from live_answer_assist.engine.sources import Source, SourcesError, load_unsafe_urls
+from live_answer_assist.packages import load_package
 from tests.test_packages import PROFILES, write_package
 
 HOST = "https://docs.example.com"

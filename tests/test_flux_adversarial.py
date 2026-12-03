@@ -13,17 +13,17 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.engine.core import Core
-from dg_link_helper.engine.flux import (
+from live_answer_assist import cli
+from live_answer_assist.engine.core import Core
+from live_answer_assist.engine.flux import (
     ChannelSplitter,
     FluxStt,
     FluxTurnAssembler,
     build_flux_options,
     split_channels,
 )
-from dg_link_helper.engine.stt import SttError, build_connect_options
-from dg_link_helper.events import EventError, TranscriptEvent, parse_event
+from live_answer_assist.engine.stt import SttError, build_connect_options
+from live_answer_assist.events import EventError, TranscriptEvent, parse_event
 from tests.test_core import RecordingPipeline
 from tests.test_flux import (
     QUESTION_WORDS,

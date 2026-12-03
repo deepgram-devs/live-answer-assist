@@ -10,11 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from dg_link_helper.display.terminal import defang, defang_text, render_debug
-from dg_link_helper.engine.core import Core
-from dg_link_helper.engine.guards import reason_code
-from dg_link_helper.events import DebugEvent, DraftLink
-from dg_link_helper.profiles import load_profile
+from live_answer_assist.display.terminal import defang, defang_text, render_debug
+from live_answer_assist.engine.core import Core
+from live_answer_assist.engine.guards import reason_code
+from live_answer_assist.events import DebugEvent, DraftLink
+from live_answer_assist.profiles import load_profile
 from tests.fakes import critic_json, is_redirect
 from tests.test_debug import _core_run, _customer
 from tests.test_no_answer import (  # noqa: F401  (checker is a fixture)
@@ -143,7 +143,7 @@ def test_reason_code_strips_urls_and_quoted_text() -> None:
 
 
 def _guard_drop_logs(checker, caplog, *, debug: bool, level: int) -> str:
-    caplog.set_level(level, logger="dg_link_helper")
+    caplog.set_level(level, logger="live_answer_assist")
     text = card_text(PROMISE, f"- Secret — {EVIL}\n{LINKS}")
     pipe = _pipeline(_llm(text), checker, debug=debug)
     _core_run(Core(pipe, debug=debug), [_customer(UTTERANCE)])
@@ -167,7 +167,7 @@ def test_debug_or_vv_logs_keep_the_detail(checker, caplog, debug, level) -> None
 
 
 def test_non_guard_reasons_are_logged_unchanged(checker, caplog) -> None:
-    caplog.set_level(logging.INFO, logger="dg_link_helper")
+    caplog.set_level(logging.INFO, logger="live_answer_assist")
     _run(_pipeline(_llm(card_text("Diarization labels speakers.", LINKS), critic_json(score=2)),
                    checker))
     assert "card pipeline: reason=critic_rejected: score=2 < min_score=8" in caplog.text

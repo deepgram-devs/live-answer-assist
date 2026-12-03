@@ -15,10 +15,10 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.display.terminal import _clean, defang
-from dg_link_helper.display.web.server import STATIC_DIR, EventServer
-from dg_link_helper.display.web.window import PILL_HEIGHT, WIDTH
+from live_answer_assist import cli
+from live_answer_assist.display.terminal import _clean, defang
+from live_answer_assist.display.web.server import STATIC_DIR, EventServer
+from live_answer_assist.display.web.window import PILL_HEIGHT, WIDTH
 from tests.test_cli import (  # noqa: F401  (fixtures)
     REPO,
     _restore_logging,
@@ -137,7 +137,7 @@ def test_watchdog_started_once_for_repeated_closes(monkeypatch) -> None:
     app.close()
     window.user_close()  # a window close after the page close: still one watchdog
     assert window.hidden >= 2 and app._watchdog_started
-    assert started.count("dg-link-helper-watchdog") == 1
+    assert started.count("live-answer-assist-watchdog") == 1
     app._done.set()  # let the watchdog thread exit
 
 

@@ -9,14 +9,14 @@ from pathlib import Path
 
 import pytest
 
-from dg_link_helper.engine.answer import CardPipeline, Prompts
-from dg_link_helper.display.terminal import render_card
-from dg_link_helper.engine.core import Core, aiter_events, transcript_events_from_text
-from dg_link_helper.events import CardEvent, TranscriptEvent
+from live_answer_assist.engine.answer import CardPipeline, Prompts
+from live_answer_assist.display.terminal import render_card
+from live_answer_assist.engine.core import Core, aiter_events, transcript_events_from_text
+from live_answer_assist.events import CardEvent, TranscriptEvent
 from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text, redirects_only
 
-guards = pytest.importorskip("dg_link_helper.engine.guards")
-sources = pytest.importorskip("dg_link_helper.engine.sources")
+guards = pytest.importorskip("live_answer_assist.engine.guards")
+sources = pytest.importorskip("live_answer_assist.engine.sources")
 
 REPO = Path(__file__).resolve().parent.parent
 FIXTURES = REPO / "tests" / "fixtures" / "transcripts"

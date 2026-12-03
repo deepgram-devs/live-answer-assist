@@ -12,11 +12,11 @@ from pathlib import Path
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.engine.answer import CardPipeline, Prompts, format_retrieved
-from dg_link_helper.engine.docs_index import Chunk, DocsIndex
-from dg_link_helper.engine.guards import check_card, find_urls
-from dg_link_helper.engine.notes import (
+from live_answer_assist import cli
+from live_answer_assist.engine.answer import CardPipeline, Prompts, format_retrieved
+from live_answer_assist.engine.docs_index import Chunk, DocsIndex
+from live_answer_assist.engine.guards import check_card, find_urls
+from live_answer_assist.engine.notes import (
     INTERNAL_LINK,
     MAX_TOKEN_CHARS,
     NOTE_URL_PREFIX,
@@ -28,10 +28,10 @@ from dg_link_helper.engine.notes import (
     note_title,
     with_notes,
 )
-from dg_link_helper.engine.search import CallSearch
-from dg_link_helper.engine.sources import Allowlist, load_sources
-from dg_link_helper.events import TranscriptEvent
-from dg_link_helper.profiles import ProfileError, load_profile, parse_profile
+from live_answer_assist.engine.search import CallSearch
+from live_answer_assist.engine.sources import Allowlist, load_sources
+from live_answer_assist.events import TranscriptEvent
+from live_answer_assist.profiles import ProfileError, load_profile, parse_profile
 from tests.fakes import FakeLlm, LlmCall, critic_json, is_redirect
 
 REPO = Path(__file__).resolve().parent.parent
@@ -236,7 +236,7 @@ def test_caps_skip_and_log(tmp_path, caplog):
     for i in range(4):
         _write(root / f"Note {i}.md", f"# Note {i}\n\nbody {i}\n")
     _write(root / "Big.md", "# Big\n\n" + "x" * 500)
-    caplog.set_level(logging.INFO, logger="dg_link_helper.engine.notes")
+    caplog.set_level(logging.INFO, logger="live_answer_assist.engine.notes")
 
     loaded = load_notes(root, max_files=3)
     assert loaded.files == 3
@@ -246,7 +246,7 @@ def test_caps_skip_and_log(tmp_path, caplog):
     assert "skipped 2 file(s)" in warnings[0] and "2 max files reached" in warnings[0]
     assert "Note 2.md" not in warnings[0]  # paths may name customers: DEBUG only
     caplog.clear()
-    caplog.set_level(logging.DEBUG, logger="dg_link_helper.engine.notes")
+    caplog.set_level(logging.DEBUG, logger="live_answer_assist.engine.notes")
     load_notes(root, max_files=3)
     debug = [r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG]
     assert "notes: skipped Note 2.md (max files reached)" in debug
@@ -401,7 +401,7 @@ def test_retrieved_log_line_counts_notes_separately(caplog):
         def search(self, query, k=6, *, context="", topics=()):
             return [_docs_index().chunks[0], _note_chunk(1), _note_chunk(2)]
 
-    caplog.set_level(logging.INFO, logger="dg_link_helper.engine.answer")
+    caplog.set_level(logging.INFO, logger="live_answer_assist.engine.answer")
     llm = FakeLlm(responses=["NO_CARD"])
     allowlist = Allowlist(load_sources(REPO / "sources.csv"))
     asyncio.run(_pipeline(llm, Fixed(), allowlist).run(f"[Customer] {QUESTION}", QUESTION))
@@ -422,7 +422,7 @@ def test_non_utf8_and_unreadable_notes_do_not_crash(tmp_path, monkeypatch, caplo
         return real(self, *a, **k)
 
     monkeypatch.setattr(Path, "read_text", read_text)
-    caplog.set_level(logging.WARNING, logger="dg_link_helper.engine.notes")
+    caplog.set_level(logging.WARNING, logger="live_answer_assist.engine.notes")
     loaded = load_notes(root)
     assert loaded.files == 2
     assert loaded.skipped == [("Locked.md", "unreadable: Permission denied")]

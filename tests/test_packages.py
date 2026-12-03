@@ -13,8 +13,8 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.packages import (
+from live_answer_assist import cli
+from live_answer_assist.packages import (
     FAQ_FILE,
     LoadedFaq,
     Package,
@@ -27,7 +27,7 @@ from dg_link_helper.packages import (
     read_faq,
     resolve_package,
 )
-from dg_link_helper.profiles import load_profile
+from live_answer_assist.profiles import load_profile
 from tests.fakes import critic_json
 from tests.test_cli import FakeStt, _customer, _replay_args, fakes, keys  # noqa: F401
 
@@ -168,7 +168,7 @@ def test_main_bad_package_exits_2_one_line(argv, monkeypatch, capsys):
         monkeypatch.delenv(name, raising=False)
     assert cli.main(argv) == 2
     err = capsys.readouterr().err.strip()
-    assert len(err.splitlines()) == 1 and err.startswith("dg-link-helper: error: ")
+    assert len(err.splitlines()) == 1 and err.startswith("live-answer-assist: error: ")
 
 
 def test_list_packages_needs_no_keys_and_shows_faq_state(monkeypatch, capsys, tmp_path):

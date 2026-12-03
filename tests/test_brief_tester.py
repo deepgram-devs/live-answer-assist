@@ -14,9 +14,9 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.engine.answer import BRIEF_HEADER, CardPipeline, Prompts
-from dg_link_helper.engine.core import (
+from live_answer_assist import cli
+from live_answer_assist.engine.answer import BRIEF_HEADER, CardPipeline, Prompts
+from live_answer_assist.engine.core import (
     BRIEF_MAX_LINE_CHARS,
     BRIEF_MAX_LINES,
     EARLIER_HEADER,
@@ -25,8 +25,8 @@ from dg_link_helper.engine.core import (
     aiter_events,
     clean_brief,
 )
-from dg_link_helper.engine.docs_index import Chunk
-from dg_link_helper.events import TranscriptEvent
+from live_answer_assist.engine.docs_index import Chunk
+from live_answer_assist.events import TranscriptEvent
 from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text
 from tests.test_brief import CARD_TEXT, CRITIC_SYS, DIAR, WRITER_SYS, _Check
 from tests.test_cli import (  # noqa: F401  (pytest fixtures)
@@ -243,8 +243,8 @@ def test_ui_browser_brief_not_in_ws_messages_replay_buffer_or_status(
     fakes, monkeypatch, capsys, caplog, tmp_path: Path
 ):
     from tests.test_web_display import _browser_run
-    from dg_link_helper.events import parse_event
-    from dg_link_helper.events import StatusEvent
+    from live_answer_assist.events import parse_event
+    from live_answer_assist.events import StatusEvent
 
     caplog.set_level(logging.DEBUG)
     folder = tmp_path / "redirects"

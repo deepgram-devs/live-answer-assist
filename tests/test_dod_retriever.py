@@ -10,13 +10,13 @@ from pathlib import Path
 
 import pytest
 
-from dg_link_helper.engine.answer import NO_RETRIEVED, CardPipeline, Prompts
-from dg_link_helper.engine.core import Core, aiter_events, transcript_events_from_text
-from dg_link_helper.engine.docs_index import Chunk, DocsIndex, load_docs_index
-from dg_link_helper.engine.guards import check_card
-from dg_link_helper.engine.knowledge import FetchResult
-from dg_link_helper.engine.sources import Allowlist, load_sources
-from dg_link_helper.events import CardEvent, TranscriptEvent
+from live_answer_assist.engine.answer import NO_RETRIEVED, CardPipeline, Prompts
+from live_answer_assist.engine.core import Core, aiter_events, transcript_events_from_text
+from live_answer_assist.engine.docs_index import Chunk, DocsIndex, load_docs_index
+from live_answer_assist.engine.guards import check_card
+from live_answer_assist.engine.knowledge import FetchResult
+from live_answer_assist.engine.sources import Allowlist, load_sources
+from live_answer_assist.events import CardEvent, TranscriptEvent
 from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text, redirects_only
 
 REPO = Path(__file__).resolve().parent.parent

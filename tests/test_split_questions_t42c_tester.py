@@ -7,7 +7,7 @@ import random
 
 import pytest
 
-from dg_link_helper.engine.core import DEFAULT_MAX_KEPT_AGE_S, is_backchannel
+from live_answer_assist.engine.core import DEFAULT_MAX_KEPT_AGE_S, is_backchannel
 from tests.test_split_questions import (
     FRAG_1,
     FRAG_2,
@@ -24,7 +24,7 @@ from tests.test_split_questions import (
     settle,
 )
 
-LOGGER = "dg_link_helper.core"
+LOGGER = "live_answer_assist.core"
 SECRET = "ZetaCorpConfidential forty thousand calls"
 
 

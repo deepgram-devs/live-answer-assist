@@ -12,8 +12,8 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.display.web.window import FloatingWindow
+from live_answer_assist import cli
+from live_answer_assist.display.web.window import FloatingWindow
 from tests.test_cli import REPO
 from tests.test_web_window import PAGE, FakeWindow, fake_webview
 
@@ -23,13 +23,14 @@ README = (REPO / "README.md").read_text(encoding="utf-8")
 # ---------- README commands vs argparse ----------
 
 def _readme_commands() -> list[str]:
-    """Every `dg-link-helper ...` invocation inside README code blocks."""
+    """Every `live-answer-assist ...` invocation inside README code blocks."""
     blocks = re.findall(r"```(?:sh)?\n(.*?)```", README, re.DOTALL)
     commands = []
     for block in blocks:
         for line in block.splitlines():
             line = line.split("#", 1)[0].strip()
-            m = re.match(r"^\.venv/bin/(?:dg-link-helper|python -m dg_link_helper)\s+(.*)$", line)
+            m = re.match(
+                r"^\.venv/bin/(?:live-answer-assist|python -m live_answer_assist)\s+(.*)$", line)
             if m:
                 commands.append(m.group(1))
     return commands
@@ -80,7 +81,7 @@ def test_readme_min_score_range_is_enforced(bad: str) -> None:
 
 
 def test_readme_default_routing_table_matches_shipped_default() -> None:
-    from dg_link_helper import profiles
+    from live_answer_assist import profiles
 
     text = repr(vars(profiles))
     for team in ("Product / Engineering", "Research", "Account team", "Security / Compliance",
@@ -91,10 +92,10 @@ def test_readme_default_routing_table_matches_shipped_default() -> None:
 
 
 def test_readme_window_claims_match_code() -> None:
-    js = (REPO / "dg_link_helper" / "display" / "web" / "static" / "app.js").read_text(
+    js = (REPO / "live_answer_assist" / "display" / "web" / "static" / "app.js").read_text(
         encoding="utf-8")
     assert "the last 10 are kept" in README and "const MAX_ITEMS = 10;" in js
-    window_src = (REPO / "dg_link_helper" / "display" / "web" / "window.py").read_text(
+    window_src = (REPO / "live_answer_assist" / "display" / "web" / "window.py").read_text(
         encoding="utf-8")
     assert "NSWindow.sharingType = none" in README and "setSharingType_" in window_src
     assert "share a single window or tab, never the entire screen" in README

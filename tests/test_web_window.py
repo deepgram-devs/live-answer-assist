@@ -23,16 +23,16 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from websockets.asyncio.client import connect
 
-from dg_link_helper import cli
-from dg_link_helper.display.web import window as window_mod
-from dg_link_helper.display.web.server import (
+from live_answer_assist import cli
+from live_answer_assist.display.web import window as window_mod
+from live_answer_assist.display.web.server import (
     HOST,
     OPEN_DEDUPE_S,
     STATIC_DIR,
     EventServer,
     valid_prefs,
 )
-from dg_link_helper.display.web.window import (
+from live_answer_assist.display.web.window import (
     HEIGHT,
     MARGIN,
     PILL_HEIGHT,
@@ -44,7 +44,7 @@ from dg_link_helper.display.web.window import (
     load_prefs,
     save_prefs,
 )
-from dg_link_helper.events import CardEvent, DebugEvent, Link, StatusEvent, parse_event
+from live_answer_assist.events import CardEvent, DebugEvent, Link, StatusEvent, parse_event
 from tests.fakes import ends_stopped
 from tests.test_cli import (  # noqa: F401  (fixtures)
     DIAR,
@@ -59,7 +59,7 @@ from tests.test_web_display import _card, _connect, _debug, _no_answer, _recv, _
 
 REPO = Path(__file__).resolve().parent.parent
 PAGE = "http://127.0.0.1:5555/?token=tok"
-THREAD_NAME = "dg-link-helper-pipeline"
+THREAD_NAME = "live-answer-assist-pipeline"
 
 
 # ---------- fake pywebview ----------
@@ -199,7 +199,7 @@ def test_window_created_with_expected_kwargs_url_and_top_right_position(tmp_path
     assert app.run(pipeline) is False  # the pipeline finished on its own
     (window,) = module.created
     kw = window.kwargs
-    assert window.title == "dg-link-helper"
+    assert window.title == "live-answer-assist"
     assert kw["url"] == PAGE + "&ui=window"
     assert (kw["width"], kw["height"]) == (WIDTH, HEIGHT) == (380, 560)
     assert kw["x"] == 1440 - WIDTH - MARGIN and kw["y"] == TOP
@@ -455,7 +455,7 @@ def test_missing_pywebview_raises_import_error(monkeypatch) -> None:
 # ---------- screen sharing ----------
 
 def test_sharing_type_none_applied_before_first_show(caplog) -> None:
-    caplog.set_level(logging.INFO, logger="dg_link_helper")
+    caplog.set_level(logging.INFO, logger="live_answer_assist")
     module = fake_webview()
     app = _app(module)
 
@@ -469,7 +469,7 @@ def test_sharing_type_none_applied_before_first_show(caplog) -> None:
 
 @pytest.mark.parametrize("native", [None, object(), FakeNative(fail=True)])
 def test_sharing_type_skipped_safely_without_a_cocoa_window(native, caplog) -> None:
-    caplog.set_level(logging.INFO, logger="dg_link_helper")
+    caplog.set_level(logging.INFO, logger="live_answer_assist")
     module = fake_webview(native=native)
     app = _app(module)
 
@@ -603,7 +603,7 @@ def test_valid_prefs(mode, opacity, ok) -> None:
 
 def test_window_and_cli_import_without_pywebview() -> None:
     code = ("import sys; sys.modules['webview'] = None; "
-            "import dg_link_helper.display.web.window, dg_link_helper.cli; "
+            "import live_answer_assist.display.web.window, live_answer_assist.cli; "
             "assert sys.modules['webview'] is None; print('ok')")
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                           timeout=60, cwd=REPO)
@@ -612,7 +612,7 @@ def test_window_and_cli_import_without_pywebview() -> None:
 
 def test_importing_window_module_does_not_import_webview() -> None:
     # `is not None`: a run that hides pywebview with sys.modules['webview'] = None still passes.
-    code = ("import sys, dg_link_helper.cli; "
+    code = ("import sys, live_answer_assist.cli; "
             "print(sys.modules.get('webview') is not None)")
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                           timeout=60, cwd=REPO)
@@ -787,7 +787,7 @@ def test_cli_ui_window_call_error_back_on_start_screen_then_close_exits_1(
         fakes, monkeypatch, capsys, tmp_path):
     """T64: a failed call returns to the start screen (the app keeps running); closing the
     window afterwards exits 1 because the last call failed."""
-    from dg_link_helper.engine.stt import SttError
+    from live_answer_assist.engine.stt import SttError
 
     async def page(url: str, server: EventServer) -> None:
         raise SttError("boom dg-test-SECRET-123")
@@ -804,7 +804,7 @@ def test_cli_ui_window_missing_pywebview_exits_2_before_keys(monkeypatch, capsys
     monkeypatch.setitem(sys.modules, "webview", None)
     code = cli.main(["--replay", str(tmp_path / "x.wav"), "--ui", "window"])
     err = capsys.readouterr().err
-    assert code == 2 and err.strip() == ("dg-link-helper: error: --ui window needs pywebview: "
+    assert code == 2 and err.strip() == ("live-answer-assist: error: --ui window needs pywebview: "
                                          ".venv/bin/pip install -e '.[ui]'")
 
 
@@ -1165,6 +1165,6 @@ def test_real_window_opens_and_closes() -> None:  # pragma: no cover - needs a d
     ("/relative/path.html", "/relative/path.html"),
 ])
 def test_defang_leading_space_and_protocol_relative(url, expected) -> None:
-    from dg_link_helper.display.terminal import defang
+    from live_answer_assist.display.terminal import defang
 
     assert defang(url) == expected

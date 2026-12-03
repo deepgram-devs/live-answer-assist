@@ -14,8 +14,8 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper.engine.answer import CardPipeline, Prompts
-from dg_link_helper.engine.core import (
+from live_answer_assist.engine.answer import CardPipeline, Prompts
+from live_answer_assist.engine.core import (
     DEFAULT_MAX_EARLIER_CHARS,
     EARLIER_HEADER,
     EARLIER_LINE_CHARS,
@@ -24,10 +24,10 @@ from dg_link_helper.engine.core import (
     aiter_events,
     is_backchannel,
 )
-from dg_link_helper.engine.docs_index import Chunk, DocsIndex, retrieval_context
-from dg_link_helper.engine.search import CallSearch
-from dg_link_helper.events import CardEvent, DebugEvent, TranscriptEvent
-from dg_link_helper.redirect_log import LogContext, RedirectLog
+from live_answer_assist.engine.docs_index import Chunk, DocsIndex, retrieval_context
+from live_answer_assist.engine.search import CallSearch
+from live_answer_assist.events import CardEvent, DebugEvent, TranscriptEvent
+from live_answer_assist.redirect_log import LogContext, RedirectLog
 from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text
 from tests.test_no_answer import DIAR, checker  # noqa: F401 (fixture)
 from tests.test_split_questions import (

@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.engine.answer import load_prompts
-from dg_link_helper.profiles import ProfileError, load_profile
+from live_answer_assist import cli
+from live_answer_assist.engine.answer import load_prompts
+from live_answer_assist.profiles import ProfileError, load_profile
 from tests.test_cli import _restore_logging, _replay_args, fakes, keys  # noqa: F401
 
 REPO = Path(__file__).resolve().parent.parent

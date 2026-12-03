@@ -15,16 +15,16 @@ from typing import Any
 import pytest
 from websockets.exceptions import ConnectionClosed
 
-from dg_link_helper import cli, knowledge_overlay as ko
-from dg_link_helper.display.web.server import (
+from live_answer_assist import cli, knowledge_overlay as ko
+from live_answer_assist.display.web.server import (
     MAX_CLIENT_MESSAGE_BYTES,
     UPLOAD_CHUNK_BYTES,
     EventServer,
 )
-from dg_link_helper.engine.guards import check_card
-from dg_link_helper.engine.notes import is_internal_chunk, load_notes
-from dg_link_helper.engine.sources import Allowlist, Source
-from dg_link_helper.knowledge_overlay import (
+from live_answer_assist.engine.guards import check_card
+from live_answer_assist.engine.notes import is_internal_chunk, load_notes
+from live_answer_assist.engine.sources import Allowlist, Source
+from live_answer_assist.knowledge_overlay import (
     KnowledgeService,
     OverlayError,
     PdfText,
@@ -366,7 +366,7 @@ def test_large_non_upload_messages_are_handled_and_stay_small(tmp_path, message)
     fetched: list[str] = []
 
     def fetch(url: str):
-        from dg_link_helper.engine.knowledge import FetchResult
+        from live_answer_assist.engine.knowledge import FetchResult
         fetched.append(url)
         return FetchResult("# Page\ntext")
 
@@ -405,7 +405,7 @@ def test_upload_folder_follows_the_package_not_the_page(tmp_path) -> None:
 
 
 def test_terminal_main_sets_the_user_knowledge_folder_from_env(monkeypatch, tmp_path) -> None:
-    """main() points terminal runs at $DG_LINK_HELPER_KNOWLEDGE (tmp in tests, never
+    """main() points terminal runs at $LIVE_ANSWER_ASSIST_KNOWLEDGE (tmp in tests, never
     ~/Library) and the overlay only adds host-checked URLs."""
     root = Path(cli.os.environ[ko.ENV_DIR])
     assert "Library" not in root.parts

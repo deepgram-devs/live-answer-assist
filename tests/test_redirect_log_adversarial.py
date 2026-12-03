@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.events import CardEvent, DebugEvent, EventError
+from live_answer_assist import cli
+from live_answer_assist.events import CardEvent, DebugEvent, EventError
 from tests.fakes import FakeLlm, critic_json
 from tests.test_no_answer import DIAR, EVIL, _llm, _pipeline, card_text, checker  # noqa: F401
 from tests.test_redirect_log import NOW, _core_events, _feed
@@ -161,7 +161,7 @@ def test_run_web_logs_redirects(cli_replay, monkeypatch) -> None:
     """--ui browser (and window, which calls run_web) log through the same run()."""
     import asyncio
 
-    from dg_link_helper.display.web.server import EventServer, WebDisplay
+    from live_answer_assist.display.web.server import EventServer, WebDisplay
 
     monkeypatch.setattr(cli, "AnthropicLlm", lambda api_key, **kw: FakeLlm(handler=lambda c: (
         critic_json(score=5, passes=False) if "# Card to review" in c.user

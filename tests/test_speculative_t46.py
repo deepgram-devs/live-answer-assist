@@ -14,18 +14,18 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.engine import guards, sources
-from dg_link_helper.engine.answer import CardPipeline, PipelineResult, load_prompts
-from dg_link_helper.engine.core import (
+from live_answer_assist import cli
+from live_answer_assist.engine import guards, sources
+from live_answer_assist.engine.answer import CardPipeline, PipelineResult, load_prompts
+from live_answer_assist.engine.core import (
     Core,
     SpecStats,
     aiter_events,
     normalize_turn_text,
     transcript_events_from_text,
 )
-from dg_link_helper.engine.llm import LLM_TALLY, LlmResult, LlmTally, complete_with_meta
-from dg_link_helper.events import CardEvent, DebugEvent, TranscriptEvent
+from live_answer_assist.engine.llm import LLM_TALLY, LlmResult, LlmTally, complete_with_meta
+from live_answer_assist.events import CardEvent, DebugEvent, TranscriptEvent
 from tests.fakes import FakeLlm, LlmCall, instructions_text
 from tests.test_answer import CARD_TEXT, PASS_JSON, WRITER_SYS, _pipeline
 from tests.test_core_golden import FIXTURES, GOLDEN, NAMES, REPO
@@ -532,13 +532,13 @@ def test_prediction_leaves_state_and_logs_untouched(caplog) -> None:
             pipe.release(0)
             await settle()
             before = (core.conversation(), list(core._pending), core._seq, core.earlier())
-            with caplog.at_level(logging.INFO, logger="dg_link_helper.core"):
+            with caplog.at_level(logging.INFO, logger="live_answer_assist.core"):
                 await h.send(eager("and what about media streams?", 1.5, 2.5))
             after = (core.conversation(), list(core._pending), core._seq, core.earlier())
             assert before == after
             assert "merged customer fragments" not in caplog.text
             assert "speculative run started" in caplog.text
-            assert not logging.getLogger("dg_link_helper.core").disabled
+            assert not logging.getLogger("live_answer_assist.core").disabled
             await h.send(resumed("and what about media streams?", 1.5, 2.5))
             await h.finish()
 
@@ -805,8 +805,8 @@ def test_search_of_the_utterance_in_progress_uses_its_live_candidates() -> None:
     """A speculative run searches before the utterance end: it gets the interim candidates
     the utterance end would have recorded (same ranking as the committed search), without
     consuming them. Any other query (or none in progress) gets none."""
-    from dg_link_helper.engine.docs_index import Chunk, DocsIndex
-    from dg_link_helper.engine.search import CallSearch
+    from live_answer_assist.engine.docs_index import Chunk, DocsIndex
+    from live_answer_assist.engine.search import CallSearch
 
     chunks = [
         Chunk(url="https://d/a", title="Page one", text="beta delta"),
@@ -847,7 +847,7 @@ def _latency_script():
 def test_flux_word_end_tap_matches_emitted_finals() -> None:
     from collections import deque
 
-    from dg_link_helper.engine.flux import FluxTurnAssembler
+    from live_answer_assist.engine.flux import FluxTurnAssembler
     from tests.test_flux import turn
 
     module = _latency_script()
@@ -898,7 +898,7 @@ def test_latency_summary_reports_fallback_turns() -> None:
 # ---------- Flux keep-alive failure is logged (type only) ----------
 
 def test_flux_keepalive_failure_is_logged_with_type_only(caplog) -> None:
-    from dg_link_helper.engine.flux import FluxStt
+    from live_answer_assist.engine.flux import FluxStt
     from tests.test_flux import FakeFlux, _stereo, chunks
 
     class BrokenKeepAlive(FakeFlux):
@@ -915,7 +915,7 @@ def test_flux_keepalive_failure_is_logged_with_type_only(caplog) -> None:
         async for _ in adapter.stream(chunks(_stereo([0], [0]), _stereo([0], [0]), pause=0.1)):
             pass
 
-    with caplog.at_level(logging.WARNING, logger="dg_link_helper.engine.flux"):
+    with caplog.at_level(logging.WARNING, logger="live_answer_assist.engine.flux"):
         asyncio.run(asyncio.wait_for(go(), 5))
     assert "Flux rep keep-alive failed: RuntimeError" in caplog.text
     assert "Flux customer keep-alive failed: RuntimeError" in caplog.text
@@ -927,8 +927,8 @@ def test_flux_keepalive_failure_is_logged_with_type_only(caplog) -> None:
 
 def _search_core(speculative_end: str):
     """eager "beta" (search runs, gated LLM) then a committed `speculative_end`."""
-    from dg_link_helper.engine.docs_index import Chunk, DocsIndex
-    from dg_link_helper.engine.search import CallSearch
+    from live_answer_assist.engine.docs_index import Chunk, DocsIndex
+    from live_answer_assist.engine.search import CallSearch
 
     chunks = [Chunk(url=f"https://d/{i}", title=f"P{i}", topic=f"t{i}", text=text)
               for i, text in enumerate(["beta delta", "beta gamma", "alpha"])]
@@ -1007,7 +1007,7 @@ def test_speculative_pipeline_log_line_is_tagged(caplog) -> None:
             await h.send(final("Something else entirely?", 5.0, 6.0))
             await h.finish()
 
-    with caplog.at_level(logging.INFO, logger="dg_link_helper.engine.answer"):
+    with caplog.at_level(logging.INFO, logger="live_answer_assist.engine.answer"):
         asyncio.run(go())
     lines = [r.getMessage() for r in caplog.records if "card pipeline: reason" in r.getMessage()]
     assert len(lines) == 2
@@ -1017,7 +1017,7 @@ def test_speculative_pipeline_log_line_is_tagged(caplog) -> None:
 def test_is_speculative_only_inside_a_speculative_context() -> None:
     from contextvars import copy_context
 
-    from dg_link_helper.engine.speculation import (
+    from live_answer_assist.engine.speculation import (
         SPECULATIVE_EFFECTS,
         DeferredEffects,
         is_speculative,

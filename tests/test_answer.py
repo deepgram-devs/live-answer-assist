@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from dg_link_helper.engine.answer import (
+from live_answer_assist.engine.answer import (
     CardParseError,
     CardPipeline,
     PromptError,
@@ -18,7 +18,7 @@ from dg_link_helper.engine.answer import (
     parse_critic,
     redact_urls,
 )
-from dg_link_helper.events import CardEvent, Link
+from live_answer_assist.events import CardEvent, Link
 from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text, is_redirect
 
 REPO = Path(__file__).resolve().parent.parent
@@ -619,7 +619,7 @@ def _sdk_block(type_: str, **kw):
 def _sdk_pipeline(writer, critic=None, **kw):
     from types import SimpleNamespace
 
-    from dg_link_helper.engine.llm import AnthropicLlm
+    from live_answer_assist.engine.llm import AnthropicLlm
 
     critic = critic or _sdk_response([_sdk_block("text", text=PASS_JSON)])
     messages = _SdkMessages(writer, critic)
@@ -630,13 +630,13 @@ def _sdk_pipeline(writer, critic=None, **kw):
 def test_thinking_only_writer_response_is_truncated_with_warning(caplog):
     writer = _sdk_response([_sdk_block("thinking", thinking="")], stop_reason="max_tokens")
     pipeline, messages = _sdk_pipeline(writer)
-    with caplog.at_level("WARNING", logger="dg_link_helper.llm"):
+    with caplog.at_level("WARNING", logger="live_answer_assist.llm"):
         result = _run(pipeline)
     assert result.card is None
     assert result.reason == "writer_truncated"
     assert len(messages.calls) == 1  # no critic call
     warnings = [r.getMessage() for r in caplog.records
-                if r.name == "dg_link_helper.llm" and r.levelname == "WARNING"]
+                if r.name == "live_answer_assist.llm" and r.levelname == "WARNING"]
     assert len(warnings) == 1 and "stop_reason=max_tokens" in warnings[0]
 
 
@@ -697,11 +697,11 @@ def test_empty_writer_text_at_end_turn_is_parse_error():
 # ---------- truncation ----------
 
 def test_truncated_writer_card_dropped_before_checks_and_critic(caplog):
-    from dg_link_helper.engine.llm import LlmResult
+    from live_answer_assist.engine.llm import LlmResult
 
     checker = FakeChecker()
     llm = FakeLlm(responses=[LlmResult(text=CARD_TEXT, stop_reason="max_tokens")])
-    with caplog.at_level("WARNING", logger="dg_link_helper.engine.answer"):
+    with caplog.at_level("WARNING", logger="live_answer_assist.engine.answer"):
         result = _run(_pipeline(llm, checker))
     assert result.card is None
     assert result.reason == "writer_truncated"
@@ -711,7 +711,7 @@ def test_truncated_writer_card_dropped_before_checks_and_critic(caplog):
 
 
 def test_truncated_critic_gives_redirect_even_if_json_parses():
-    from dg_link_helper.engine.llm import LlmResult
+    from live_answer_assist.engine.llm import LlmResult
 
     llm = FakeLlm(responses=[CARD_TEXT, LlmResult(text=PASS_JSON, stop_reason="max_tokens")])
     result = _run(_pipeline(llm))
@@ -729,7 +729,7 @@ def test_truncated_critic_via_sdk_response():
 
 
 def test_other_stop_reasons_are_not_truncation():
-    from dg_link_helper.engine.llm import LlmResult
+    from live_answer_assist.engine.llm import LlmResult
 
     llm = FakeLlm(responses=[LlmResult(text=CARD_TEXT, stop_reason="stop_sequence"),
                              LlmResult(text=PASS_JSON, stop_reason=None)])
@@ -785,7 +785,7 @@ def test_live_card_without_details_gives_card_and_critic_sees_no_details():
 
 
 def test_render_keeps_details_when_present():
-    from dg_link_helper.engine.answer import render_card
+    from live_answer_assist.engine.answer import render_card
 
     text = render_card(parse_card(CARD_TEXT), [Link(title="D", url=DIAR)])
     assert "DETAILS:\n- Works for pre-recorded and streaming\nLINKS:" in text
@@ -827,7 +827,7 @@ def test_small_talk_no_card_skips_checks_and_critic(closing):
 # ---------- T17: latest utterance, answered list, stop reasons, critic checks ----------
 
 def test_writer_message_lists_answered_questions_before_latest_utterance():
-    from dg_link_helper.engine.answer import writer_message
+    from live_answer_assist.engine.answer import writer_message
 
     text = writer_message("[Customer] a\n[Customer] b", "b?", ["Q one", "  ", "Q two"])
     assert text == (
@@ -849,7 +849,7 @@ def test_run_passes_answered_to_writer_only():
 
 @pytest.mark.parametrize("stop", ["refusal", "pause_turn", "model_context_window_exceeded"])
 def test_writer_abnormal_stop_reason_gives_no_card(stop):
-    from dg_link_helper.engine.llm import LlmResult
+    from live_answer_assist.engine.llm import LlmResult
 
     checker = FakeChecker()
     llm = FakeLlm(responses=[LlmResult(text=CARD_TEXT, stop_reason=stop)])
@@ -861,7 +861,7 @@ def test_writer_abnormal_stop_reason_gives_no_card(stop):
 
 @pytest.mark.parametrize("stop", ["refusal", "pause_turn"])
 def test_critic_abnormal_stop_reason_gives_redirect(stop):
-    from dg_link_helper.engine.llm import LlmResult
+    from live_answer_assist.engine.llm import LlmResult
 
     llm = FakeLlm(responses=[CARD_TEXT, LlmResult(text=PASS_JSON, stop_reason=stop)])
     result = _run(_pipeline(llm))
@@ -908,13 +908,13 @@ def test_critic_check_must_be_exactly_true():
 
 
 def test_raw_writer_and_critic_logged_only_at_debug(caplog):
-    with caplog.at_level("INFO", logger="dg_link_helper.answer"):
+    with caplog.at_level("INFO", logger="live_answer_assist.answer"):
         _run(_pipeline(_llm(CARD_TEXT)))
-    assert not [r for r in caplog.records if r.name == "dg_link_helper.answer"]
+    assert not [r for r in caplog.records if r.name == "live_answer_assist.answer"]
     caplog.clear()
-    with caplog.at_level("DEBUG", logger="dg_link_helper.answer"):
+    with caplog.at_level("DEBUG", logger="live_answer_assist.answer"):
         _run(_pipeline(_llm(CARD_TEXT)))
-    raw = [r.getMessage() for r in caplog.records if r.name == "dg_link_helper.answer"]
+    raw = [r.getMessage() for r in caplog.records if r.name == "live_answer_assist.answer"]
     assert len(raw) == 2
     assert raw[0].startswith("writer raw (stop_reason=end_turn):") and "SAY THIS:" in raw[0]
     assert raw[1].startswith("critic raw (stop_reason=end_turn):") and '"checks"' in raw[1]

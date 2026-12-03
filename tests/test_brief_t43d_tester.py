@@ -12,18 +12,18 @@ import time
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.display.web.server import STATUS_BUFFER, EventServer
-from dg_link_helper.engine.answer import BRIEF_HEADER, brief_section
-from dg_link_helper.engine.brief import (
+from live_answer_assist import cli
+from live_answer_assist.display.web.server import STATUS_BUFFER, EventServer
+from live_answer_assist.engine.answer import BRIEF_HEADER, brief_section
+from live_answer_assist.engine.brief import (
     BRIEF_MAX_LINE_CHARS,
     BRIEF_MAX_LINES,
     clean_brief,
     clean_brief_counted,
     neutralize_line,
 )
-from dg_link_helper.engine.core import CallContext, Core
-from dg_link_helper.events import CardEvent, StatusEvent, TranscriptEvent, parse_event
+from live_answer_assist.engine.core import CallContext, Core
+from live_answer_assist.events import CardEvent, StatusEvent, TranscriptEvent, parse_event
 from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text
 from tests.test_brief import CARD_TEXT, WRITER_SYS, _llm, _pipeline, _run
 from tests.test_brief_tester import TURNS, _drive, _events

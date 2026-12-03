@@ -9,9 +9,9 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.display.web.server import EventServer
-from dg_link_helper.keychain import KeysService, read_key
+from live_answer_assist import cli
+from live_answer_assist.display.web.server import EventServer
+from live_answer_assist.keychain import KeysService, read_key
 from tests.fakes import FakeKeychain
 from tests.test_cli import (  # noqa: F401  (fixtures)
     FakeStt,

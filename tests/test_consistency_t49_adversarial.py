@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 
-from dg_link_helper.eval import scorecard as sc
+from live_answer_assist.eval import scorecard as sc
 from tests.fakes import FakeLlm
 from tests.test_consistency_t49 import SECRET, _r
 

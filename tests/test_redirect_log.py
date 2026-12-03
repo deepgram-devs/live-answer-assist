@@ -16,11 +16,11 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.engine.answer import redirect_reason
-from dg_link_helper.engine.core import Core, aiter_events
-from dg_link_helper.events import CardEvent, DebugEvent, EventError, Link, TranscriptEvent
-from dg_link_helper.redirect_log import (
+from live_answer_assist import cli
+from live_answer_assist.engine.answer import redirect_reason
+from live_answer_assist.engine.core import Core, aiter_events
+from live_answer_assist.events import CardEvent, DebugEvent, EventError, Link, TranscriptEvent
+from live_answer_assist.redirect_log import (
     UNKNOWN_REASON,
     LogContext,
     RedirectLog,
@@ -29,10 +29,10 @@ from dg_link_helper.redirect_log import (
     prune,
     redact_links,
 )
-from dg_link_helper.engine import guards
-from dg_link_helper.engine.docs_index import DOCS_CACHE_VERSION
-from dg_link_helper.engine.sources import Allowlist, load_sources
-from dg_link_helper.packages import LoadedFaq
+from live_answer_assist.engine import guards
+from live_answer_assist.engine.docs_index import DOCS_CACHE_VERSION
+from live_answer_assist.engine.sources import Allowlist, load_sources
+from live_answer_assist.packages import LoadedFaq
 from tests.fakes import FakeLlm, critic_json
 from tests.test_no_answer import DIAR, EVIL, _llm, _pipeline, card_text, checker  # noqa: F401
 

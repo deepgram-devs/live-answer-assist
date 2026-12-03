@@ -22,10 +22,10 @@ import pytest
 import requests
 from requests.adapters import HTTPAdapter
 
-from dg_link_helper import cli, faq_build, notion_faq
-from dg_link_helper.display.web.server import EventServer
-from dg_link_helper.knowledge_overlay import KnowledgeService
-from dg_link_helper.notion_faq import FaqSyncService, NotionClient, NotionError, SyncTarget
+from live_answer_assist import cli, faq_build, notion_faq
+from live_answer_assist.display.web.server import EventServer
+from live_answer_assist.knowledge_overlay import KnowledgeService
+from live_answer_assist.notion_faq import FaqSyncService, NotionClient, NotionError, SyncTarget
 from tests.test_cli import _restore_logging, fakes, keys  # noqa: F401  (fixtures)
 from tests.test_faq_sync_t66 import (
     CUSTOMER,
@@ -185,7 +185,7 @@ def _local_session() -> requests.Session:
 def test_real_requests_and_urllib3_debug_logs_carry_no_token_or_accounts(
         tmp_path, caplog, monkeypatch, fail) -> None:
     caplog.set_level(logging.DEBUG)
-    for name in ("urllib3", "urllib3.connectionpool", "requests", "dg_link_helper"):
+    for name in ("urllib3", "urllib3.connectionpool", "requests", "live_answer_assist"):
         logging.getLogger(name).setLevel(logging.DEBUG)
     script = ({("POST", f"/data_sources/{SOURCE}/query"): [
         FakeResponse(401, {"object": "error", "status": 401, "code": "unauthorized",

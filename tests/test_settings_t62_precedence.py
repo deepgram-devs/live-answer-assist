@@ -10,8 +10,8 @@ from __future__ import annotations
 import argparse
 import dataclasses
 
-from dg_link_helper import cli
-from dg_link_helper.settings_store import SettingsStore, UserSettings
+from live_answer_assist import cli
+from live_answer_assist.settings_store import SettingsStore, UserSettings
 
 PROFILE_SETTINGS = {"min_score": 6, "writer_model": "w-profile", "critic_model": "c-profile",
                     "session_log": True}

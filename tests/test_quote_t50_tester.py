@@ -13,10 +13,10 @@ from typing import Sequence
 
 import pytest
 
-from dg_link_helper.engine.answer import format_retrieved, format_retrieved_quotable
-from dg_link_helper.engine.docs_index import Chunk
-from dg_link_helper.engine.guards import is_deflection
-from dg_link_helper.engine.quote import MIN_FRAGMENT_WORDS, SEGMENT_BREAK
+from live_answer_assist.engine.answer import format_retrieved, format_retrieved_quotable
+from live_answer_assist.engine.docs_index import Chunk
+from live_answer_assist.engine.guards import is_deflection
+from live_answer_assist.engine.quote import MIN_FRAGMENT_WORDS, SEGMENT_BREAK
 from tests.fakes import is_redirect
 from tests.test_quote_t50 import (  # noqa: F401  (checker is a fixture)
     FakeRetriever,

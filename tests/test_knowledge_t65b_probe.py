@@ -9,9 +9,9 @@ import asyncio
 
 import pytest
 
-from dg_link_helper import cli, knowledge_overlay as ko
-from dg_link_helper.engine.sources import Allowlist, Source
-from dg_link_helper.knowledge_overlay import KnowledgeService, OverlayError, merge_sources
+from live_answer_assist import cli, knowledge_overlay as ko
+from live_answer_assist.engine.sources import Allowlist, Source
+from live_answer_assist.knowledge_overlay import KnowledgeService, OverlayError, merge_sources
 from tests.test_knowledge_t65_probe import REPO, SECRET
 
 D = "https://developers.deepgram.com"

@@ -12,19 +12,19 @@ from pathlib import Path
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.display.terminal import render_card as render_terminal
-from dg_link_helper.engine.answer import (
+from live_answer_assist import cli
+from live_answer_assist.display.terminal import render_card as render_terminal
+from live_answer_assist.engine.answer import (
     CardPipeline,
     Prompts,
     is_not_covered,
     load_prompts,
     parse_card,
 )
-from dg_link_helper.engine.core import Core, aiter_events
-from dg_link_helper.engine.guards import check_card
-from dg_link_helper.engine.llm import LlmResult
-from dg_link_helper.engine.routing import (
+from live_answer_assist.engine.core import Core, aiter_events
+from live_answer_assist.engine.guards import check_card
+from live_answer_assist.engine.llm import LlmResult
+from live_answer_assist.engine.routing import (
     DEFAULT_TEAM,
     DEFAULT_TEAMS,
     ROUTING_HEADER,
@@ -32,9 +32,9 @@ from dg_link_helper.engine.routing import (
     RoutingError,
     Team,
 )
-from dg_link_helper.engine.sources import Allowlist, load_sources
-from dg_link_helper.events import CardEvent, EventError, Link, TranscriptEvent, parse_event
-from dg_link_helper.profiles import ProfileError, load_profile
+from live_answer_assist.engine.sources import Allowlist, load_sources
+from live_answer_assist.events import CardEvent, EventError, Link, TranscriptEvent, parse_event
+from live_answer_assist.profiles import ProfileError, load_profile
 from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text, is_redirect
 from tests.test_cli import _replay_args, _restore_logging, fakes, keys  # noqa: F401
 

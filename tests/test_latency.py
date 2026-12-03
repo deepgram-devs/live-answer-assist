@@ -17,13 +17,13 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper.capture.replay import ReplayCapture
-from dg_link_helper.engine.answer import CardPipeline, Prompts, parse_card
-from dg_link_helper.engine.core import Core
-from dg_link_helper.engine.guards import check_card
-from dg_link_helper.engine.sources import Allowlist, load_sources
-from dg_link_helper.engine.stt import DeepgramStt
-from dg_link_helper.events import CardEvent
+from live_answer_assist.capture.replay import ReplayCapture
+from live_answer_assist.engine.answer import CardPipeline, Prompts, parse_card
+from live_answer_assist.engine.core import Core
+from live_answer_assist.engine.guards import check_card
+from live_answer_assist.engine.sources import Allowlist, load_sources
+from live_answer_assist.engine.stt import DeepgramStt
+from live_answer_assist.events import CardEvent
 from tests.fakes import critic_json, instructions_text
 
 REPO = Path(__file__).resolve().parent.parent

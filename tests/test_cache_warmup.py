@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from dg_link_helper.engine import docs_index as di
-from dg_link_helper.engine.answer import (
+from live_answer_assist.engine import docs_index as di
+from live_answer_assist.engine.answer import (
     WARMUP_CRITIC_USER,
     WARMUP_MAX_TOKENS,
     WARMUP_WRITER_USER,
@@ -19,12 +19,12 @@ from dg_link_helper.engine.answer import (
     Prompts,
     cache_control,
 )
-from dg_link_helper.engine.core import Core, aiter_events
-from dg_link_helper.engine.docs_index import DocsCache, load_docs_index
-from dg_link_helper.engine.llm import LlmResult
-from dg_link_helper.engine.routing import Routing
-from dg_link_helper.engine.toc import build_toc, toc_page_count
-from dg_link_helper.events import CardEvent, Link, TranscriptEvent
+from live_answer_assist.engine.core import Core, aiter_events
+from live_answer_assist.engine.docs_index import DocsCache, load_docs_index
+from live_answer_assist.engine.llm import LlmResult
+from live_answer_assist.engine.routing import Routing
+from live_answer_assist.engine.toc import build_toc, toc_page_count
+from live_answer_assist.events import CardEvent, Link, TranscriptEvent
 from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text
 
 WRITER_SYS = "WRITER INSTRUCTIONS"
@@ -222,7 +222,7 @@ def test_warm_up_then_core_emits_cards_only_for_the_call() -> None:
 def test_warm_up_logs_cache_tokens_and_timing(caplog) -> None:
     usage = {"cache_creation_input_tokens": 5000, "cache_read_input_tokens": 0}
     llm = _llm(usage=usage)
-    with caplog.at_level(logging.INFO, logger="dg_link_helper.engine.answer"):
+    with caplog.at_level(logging.INFO, logger="live_answer_assist.engine.answer"):
         result = asyncio.run(_pipeline(llm).warm_up())
     assert result.cache_tokens == {
         "writer": {"cache_creation": 5000, "cache_read": 0},
@@ -241,7 +241,7 @@ def test_warm_up_unknown_usage_is_none() -> None:
 
 def test_warm_up_error_is_logged_not_raised(caplog) -> None:
     llm = _llm(writer=RuntimeError("overloaded sk-secret"))
-    with caplog.at_level(logging.INFO, logger="dg_link_helper.engine.answer"):
+    with caplog.at_level(logging.INFO, logger="live_answer_assist.engine.answer"):
         result = asyncio.run(_pipeline(llm).warm_up())
     assert not result.ok and result.reason == "error"
     assert len(llm.calls) == 1  # critic skipped after the writer failed
@@ -286,7 +286,7 @@ def test_warm_up_works_with_complete_only_client() -> None:
 def test_card_calls_log_cache_tokens(caplog) -> None:
     usage = {"cache_creation_input_tokens": 0, "cache_read_input_tokens": 4321}
     llm = _llm(usage=usage)
-    with caplog.at_level(logging.INFO, logger="dg_link_helper.engine.answer"):
+    with caplog.at_level(logging.INFO, logger="live_answer_assist.engine.answer"):
         result = asyncio.run(_pipeline(llm).run("[Customer] q?", "q?"))
     assert result.reason == "card"
     messages = [r.getMessage() for r in caplog.records]
@@ -297,7 +297,7 @@ def test_card_calls_log_cache_tokens(caplog) -> None:
 def test_cache_tokens_logged_once_per_real_call(caplog) -> None:
     from types import SimpleNamespace
 
-    from dg_link_helper.engine.llm import AnthropicLlm
+    from live_answer_assist.engine.llm import AnthropicLlm
 
     usage = SimpleNamespace(input_tokens=11, output_tokens=3,
                             cache_creation_input_tokens=0, cache_read_input_tokens=4321)
@@ -345,7 +345,7 @@ def test_toc_page_count_counts_entries_in_the_toc() -> None:
 
 
 def test_toc_page_count_matches_repo_sources() -> None:
-    from dg_link_helper.engine.sources import load_sources
+    from live_answer_assist.engine.sources import load_sources
 
     sources = load_sources(Path(__file__).resolve().parent.parent / "sources.csv")
     toc = build_toc(sources)
@@ -393,7 +393,7 @@ def test_temp_name_pattern_matches_what_atomic_write_creates(tmp_path) -> None:
 def test_load_docs_index_cleans_temp_files_at_startup(tmp_path, caplog) -> None:
     docs = _seed(tmp_path)
     source = _Src("https://developers.deepgram.com/docs/x", "X", "notes")
-    with caplog.at_level(logging.INFO, logger="dg_link_helper.engine.docs_index"):
+    with caplog.at_level(logging.INFO, logger="live_answer_assist.engine.docs_index"):
         loaded = asyncio.run(load_docs_index(
             [source], cache_dir=tmp_path, fetch=lambda url: "# X\nbody text", deadline_s=None,
         ))

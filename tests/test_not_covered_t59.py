@@ -14,10 +14,10 @@ from pathlib import Path
 
 import pytest
 
-from dg_link_helper.engine.answer import CardPipeline, Prompts, is_not_covered
-from dg_link_helper.engine.answer_cache import MemoryAnswerCache
-from dg_link_helper.engine.guards import check_card
-from dg_link_helper.engine.sources import Allowlist, load_sources
+from live_answer_assist.engine.answer import CardPipeline, Prompts, is_not_covered
+from live_answer_assist.engine.answer_cache import MemoryAnswerCache
+from live_answer_assist.engine.guards import check_card
+from live_answer_assist.engine.sources import Allowlist, load_sources
 from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text, is_redirect
 
 REPO = Path(__file__).resolve().parent.parent

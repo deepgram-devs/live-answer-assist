@@ -15,10 +15,16 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper import notion_faq
-from dg_link_helper.knowledge_overlay import KnowledgeService
-from dg_link_helper.notion_faq import BAD_TOKEN, NO_TOKEN, FaqSyncService, SyncCancel, fetch_rows
-from dg_link_helper.display.web.server import EventServer
+from live_answer_assist import notion_faq
+from live_answer_assist.knowledge_overlay import KnowledgeService
+from live_answer_assist.notion_faq import (
+    BAD_TOKEN,
+    NO_TOKEN,
+    FaqSyncService,
+    SyncCancel,
+    fetch_rows,
+)
+from live_answer_assist.display.web.server import EventServer
 from tests.test_faq_sync_t66 import (
     CUSTOMER,
     SCHEMA,

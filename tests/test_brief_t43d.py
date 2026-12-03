@@ -9,11 +9,11 @@ import inspect
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.display.web.server import STATUS_BUFFER, EventServer
-from dg_link_helper.engine import answer, brief as brief_mod, core
-from dg_link_helper.engine.answer import BRIEF_HEADER, brief_section, writer_message
-from dg_link_helper.engine.brief import (
+from live_answer_assist import cli
+from live_answer_assist.display.web.server import STATUS_BUFFER, EventServer
+from live_answer_assist.engine import answer, brief as brief_mod, core
+from live_answer_assist.engine.answer import BRIEF_HEADER, brief_section, writer_message
+from live_answer_assist.engine.brief import (
     BRIEF_MAX_LINE_CHARS,
     BRIEF_MAX_LINES,
     BriefEdits,
@@ -21,7 +21,7 @@ from dg_link_helper.engine.brief import (
     clean_brief_counted,
     neutralize_line,
 )
-from dg_link_helper.events import CardEvent, StatusEvent, parse_event
+from live_answer_assist.events import CardEvent, StatusEvent, parse_event
 from tests.test_brief import CONVO, UTTERANCE, _llm, _pipeline, _run
 from tests.test_cli import keys  # noqa: F401  (pytest fixture)
 from tests.test_web_display import _connect, _serve
@@ -109,7 +109,7 @@ def test_core_re_exports_the_shared_brief_helpers():
 def test_brief_module_imports_only_engine_text():
     tree = ast.parse(inspect.getsource(brief_mod))
     imported = {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
-    assert imported <= {"__future__", "dg_link_helper.engine.text", "dataclasses"}
+    assert imported <= {"__future__", "live_answer_assist.engine.text", "dataclasses"}
 
 
 # ---------- brief_section / pipeline ----------

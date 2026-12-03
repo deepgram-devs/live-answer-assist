@@ -18,8 +18,8 @@ from typing import Any
 import pytest
 import requests
 
-from dg_link_helper import notion_faq
-from dg_link_helper.notion_faq import (
+from live_answer_assist import notion_faq
+from live_answer_assist.notion_faq import (
     BAD_TOKEN,
     NO_TOKEN,
     FaqSyncService,
@@ -44,7 +44,7 @@ from tests.test_faq_sync_t66 import (
 from tests.test_web_display import _wait_for
 
 PERSON = "Wanda Personname"
-APP_JS = (Path(__file__).resolve().parent.parent / "dg_link_helper" / "display" / "web"
+APP_JS = (Path(__file__).resolve().parent.parent / "live_answer_assist" / "display" / "web"
           / "static" / "app.js")
 
 

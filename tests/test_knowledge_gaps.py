@@ -4,7 +4,7 @@ import asyncio
 import logging
 from pathlib import Path
 
-from dg_link_helper.engine.knowledge import (
+from live_answer_assist.engine.knowledge import (
     STATUS_ERROR,
     STATUS_SUMMARIZED,
     SUMMARY_FAILED,

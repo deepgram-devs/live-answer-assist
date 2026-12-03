@@ -9,13 +9,13 @@ from typing import Any, Sequence
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.engine import semantic as semantic_mod
-from dg_link_helper.engine.docs_index import Chunk, DocsIndex
-from dg_link_helper.engine.faq import OMITTED_MARKER, strip_commitments
-from dg_link_helper.engine.semantic import EmbeddingStore, SemanticSearch
-from dg_link_helper.eval import scorecard as sc
-from dg_link_helper.redirect_log import redact_links
+from live_answer_assist import cli
+from live_answer_assist.engine import semantic as semantic_mod
+from live_answer_assist.engine.docs_index import Chunk, DocsIndex
+from live_answer_assist.engine.faq import OMITTED_MARKER, strip_commitments
+from live_answer_assist.engine.semantic import EmbeddingStore, SemanticSearch
+from live_answer_assist.eval import scorecard as sc
+from live_answer_assist.redirect_log import redact_links
 from tests.fakes import FakeLlm
 from tests.test_scorecard import PROFANITY, _committed, _handler, frozen  # noqa: F401
 

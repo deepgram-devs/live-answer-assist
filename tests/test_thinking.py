@@ -10,16 +10,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from dg_link_helper.engine.answer import WARMUP_MAX_TOKENS, CardPipeline, Prompts
-from dg_link_helper.engine.knowledge import SourceSummarizer
-from dg_link_helper.engine.llm import (
+from live_answer_assist.engine.answer import WARMUP_MAX_TOKENS, CardPipeline, Prompts
+from live_answer_assist.engine.knowledge import SourceSummarizer
+from live_answer_assist.engine.llm import (
     AUTO_THINKING,
     AnthropicLlm,
     resolve_thinking,
     thinking_off,
 )
-from dg_link_helper.eval import scorecard as sc
-from dg_link_helper.events import CardEvent, Link
+from live_answer_assist.eval import scorecard as sc
+from live_answer_assist.events import CardEvent, Link
 from tests.fakes import FakeLlm, critic_json, instructions_text
 
 HAIKU = "claude-haiku-5-5"

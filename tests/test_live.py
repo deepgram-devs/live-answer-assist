@@ -9,8 +9,8 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper.capture.base import AudioSource
-from dg_link_helper.capture.live import (
+from live_answer_assist.capture.base import AudioSource
+from live_answer_assist.capture.live import (
     LiveCapture,
     downmix_stereo,
     interleave,

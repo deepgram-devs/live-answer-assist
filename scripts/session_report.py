@@ -3,7 +3,7 @@
 Usage:
     .venv/bin/python scripts/session_report.py [FILE] [-l] [-a] [--dir DIR]
 
-Reads one `.cache/sessions/<UTC time>.jsonl` file (written with `dg-link-helper --session-log`,
+Reads one `.cache/sessions/<UTC time>.jsonl` file (written with `live-answer-assist --session-log`,
 see README "Session log"); with no FILE (or `-l`) the newest one in `--dir`. Prints the run's
 settings, then in order: elapsed time, You / Customer lines, and for each card or draft its
 outcome and reason, answer and links, the draft, `score N / threshold M`, failed checks, guard
@@ -25,7 +25,7 @@ from typing import TextIO
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 # One implementation, shared with the Home view's "Recent sessions" (T67).
-from dg_link_helper.session_view import (  # noqa: E402,F401
+from live_answer_assist.session_view import (  # noqa: E402,F401
     FILE_RE,
     INDENT,
     card_lines,

@@ -4,9 +4,9 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from dg_link_helper.display.terminal import render_card
-from dg_link_helper.engine.guards import check_commitments
-from dg_link_helper.events import CardEvent
+from live_answer_assist.display.terminal import render_card
+from live_answer_assist.engine.guards import check_commitments
+from live_answer_assist.events import CardEvent
 
 PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
 REP_ACTIONS = ("on my screen", "here's the doc", "let me show you", "walk you through",

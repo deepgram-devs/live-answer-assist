@@ -14,8 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from dg_link_helper.engine.answer import CardPipeline, load_prompts
-from dg_link_helper.events import Link
+from live_answer_assist.engine.answer import CardPipeline, load_prompts
+from live_answer_assist.events import Link
 from tests.fakes import FakeLlm, critic_json
 
 REPO = Path(__file__).resolve().parent.parent

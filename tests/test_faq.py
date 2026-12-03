@@ -10,10 +10,10 @@ import ast
 import asyncio
 from pathlib import Path
 
-from dg_link_helper import cli
-from dg_link_helper.engine.answer import CardPipeline, Prompts, format_retrieved
-from dg_link_helper.engine.docs_index import Chunk, DocsIndex
-from dg_link_helper.engine.faq import (
+from live_answer_assist import cli
+from live_answer_assist.engine.answer import CardPipeline, Prompts, format_retrieved
+from live_answer_assist.engine.docs_index import Chunk, DocsIndex
+from live_answer_assist.engine.faq import (
     MAX_ANSWER_CHARS,
     FaqHintRetriever,
     faq_chunk,
@@ -21,8 +21,8 @@ from dg_link_helper.engine.faq import (
     faq_hints,
     verified_marker,
 )
-from dg_link_helper.engine.guards import check_card
-from dg_link_helper.engine.notes import (
+from live_answer_assist.engine.guards import check_card
+from live_answer_assist.engine.notes import (
     FAQ_URL_PREFIX,
     INTERNAL_LINK,
     NOTE_URL_PREFIX,
@@ -32,8 +32,8 @@ from dg_link_helper.engine.notes import (
     is_note_chunk,
     with_notes,
 )
-from dg_link_helper.engine.search import CallSearch
-from dg_link_helper.engine.sources import Allowlist, load_sources
+from live_answer_assist.engine.search import CallSearch
+from live_answer_assist.engine.sources import Allowlist, load_sources
 from tests.fakes import FakeLlm, LlmCall, critic_json, is_redirect
 
 REPO = Path(__file__).resolve().parent.parent
@@ -183,7 +183,7 @@ def test_engine_answers_from_docs_when_no_faq_row_matches():
 
 def test_faq_module_reads_no_files_and_no_env():
     """Package data reaches the engine as constructor args: engine/faq.py never opens files."""
-    source = (REPO / "dg_link_helper" / "engine" / "faq.py").read_text(encoding="utf-8")
+    source = (REPO / "live_answer_assist" / "engine" / "faq.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
     names = {node.attr if isinstance(node, ast.Attribute) else node.id
              for node in ast.walk(tree) if isinstance(node, (ast.Attribute, ast.Name))}
@@ -212,7 +212,7 @@ def test_faq_rules_live_in_their_own_files_not_in_the_main_addenda():
 
 
 def test_load_prompts_reads_optional_faq_files(tmp_path):
-    from dg_link_helper.engine.answer import load_prompts
+    from live_answer_assist.engine.answer import load_prompts
     loaded = load_prompts(REPO / "prompts")
     assert loaded.writer_faq.startswith("# Internal FAQ entries")
     assert loaded.critic_faq.startswith("# Internal FAQ entries")

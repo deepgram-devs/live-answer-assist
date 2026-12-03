@@ -7,11 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from dg_link_helper.display.terminal import render_card
-from dg_link_helper.engine.answer import CardPipeline, Prompts, redact_urls
-from dg_link_helper.engine.guards import check_card, check_commitments, find_urls
-from dg_link_helper.engine.sources import Allowlist, load_sources
-from dg_link_helper.engine.text import sanitize_text
+from live_answer_assist.display.terminal import render_card
+from live_answer_assist.engine.answer import CardPipeline, Prompts, redact_urls
+from live_answer_assist.engine.guards import check_card, check_commitments, find_urls
+from live_answer_assist.engine.sources import Allowlist, load_sources
+from live_answer_assist.engine.text import sanitize_text
 from tests.fakes import FakeLlm, LlmCall, critic_json, instructions_text
 
 REPO = Path(__file__).resolve().parent.parent

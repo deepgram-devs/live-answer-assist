@@ -13,20 +13,20 @@ from typing import Any
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.engine.docs_index import (
+from live_answer_assist import cli
+from live_answer_assist.engine.docs_index import (
     MANIFEST_FILE,
     Chunk,
     DocsCache,
     DocsIndex,
     load_docs_index,
 )
-from dg_link_helper.engine.docs_refresh import DAY_S, REFRESH_CONCURRENCY, refresh_docs
-from dg_link_helper.engine.faq import FaqHintRetriever, faq_chunks, faq_hints
-from dg_link_helper.engine.knowledge import FetchResult
-from dg_link_helper.engine.search import CallSearch
-from dg_link_helper.engine.sources import Source
-from dg_link_helper.events import TranscriptEvent
+from live_answer_assist.engine.docs_refresh import DAY_S, REFRESH_CONCURRENCY, refresh_docs
+from live_answer_assist.engine.faq import FaqHintRetriever, faq_chunks, faq_hints
+from live_answer_assist.engine.knowledge import FetchResult
+from live_answer_assist.engine.search import CallSearch
+from live_answer_assist.engine.sources import Source
+from live_answer_assist.events import TranscriptEvent
 
 DIAR = "https://developers.deepgram.com/docs/diarization"
 REDACT = "https://developers.deepgram.com/docs/redaction"

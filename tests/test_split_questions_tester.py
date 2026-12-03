@@ -5,9 +5,9 @@ import json
 
 import pytest
 
-from dg_link_helper import cli
-from dg_link_helper.engine.core import DEFAULT_HOLD_S, Core
-from dg_link_helper.events import CardEvent, DebugEvent, TranscriptEvent
+from live_answer_assist import cli
+from live_answer_assist.engine.core import DEFAULT_HOLD_S, Core
+from live_answer_assist.events import CardEvent, DebugEvent, TranscriptEvent
 from tests.conftest import CLI_DIAR
 from tests.fakes import FakeLlm, critic_json
 from tests.test_split_questions import (
@@ -451,8 +451,8 @@ def test_harness_core_uses_cli_options(monkeypatch):
         real(self, *args, **kw)
 
     monkeypatch.setattr(Core, "__init__", spy)
-    from dg_link_helper.eval import scorecard as sc
-    from dg_link_helper.engine.docs_index import Chunk, DocsIndex
+    from live_answer_assist.eval import scorecard as sc
+    from live_answer_assist.engine.docs_index import Chunk, DocsIndex
 
     pipe = RecordingPipe()
     harness = sc.Harness.__new__(sc.Harness)
